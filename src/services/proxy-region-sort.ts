@@ -3,6 +3,8 @@ import {
   type ConnectivityScoreContext,
 } from "./proxy-connectivity-stats";
 
+export { buildConnectivityScoreContext, type ConnectivityScoreContext };
+
 export const CUSTOM_PROXY_ORDER_STORAGE_KEY = "profiles.customProxyOrder";
 
 export const DEFAULT_CUSTOM_PROXY_ORDER = [

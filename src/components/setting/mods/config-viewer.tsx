@@ -1,10 +1,9 @@
 import { QrCode2 } from "@mui/icons-material";
 import { Box, Chip, IconButton } from "@mui/material";
-import { forwardRef, Fragment, useImperativeHandle, useState } from "react";
+import { forwardRef, Fragment, lazy, Suspense, useImperativeHandle, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { DialogRef } from "@/components/base";
-import { EditorViewer } from "@/components/profile/editor-viewer";
 import {
   getRuntimeYaml,
   startRuntimeConfigLanShare,
@@ -13,6 +12,12 @@ import {
 import { showNotice } from "@/services/notice-service";
 
 import { RuntimeLanShareDialog } from "./runtime-lan-share-dialog";
+
+const EditorViewer = lazy(() =>
+  import("@/components/profile/editor-viewer").then((m) => ({
+    default: m.EditorViewer,
+  })),
+);
 
 export const ConfigViewer = forwardRef<DialogRef>((_, ref) => {
   const { t } = useTranslation();
@@ -68,29 +73,31 @@ export const ConfigViewer = forwardRef<DialogRef>((_, ref) => {
   if (!open) return null;
   return (
     <Fragment>
-      <EditorViewer
-        open={true}
-        title={
-          <Box display="flex" alignItems="center" gap={2} flexWrap="wrap">
-            {t("settings.components.verge.advanced.fields.runtimeConfig")}
-            <Chip label={t("shared.labels.readOnly")} size="small" />
-            <IconButton
-              size="small"
-              color="inherit"
-              aria-label={t("profiles.modals.runtimeShare.shareActionTitle")}
-              title={t("profiles.modals.runtimeShare.shareActionTitle")}
-              onClick={() => void handleLanQrClick()}
-            >
-              <QrCode2 />
-            </IconButton>
-          </Box>
-        }
-        initialData={() => Promise.resolve(runtimeConfig)}
-        dataKey="runtime-config"
-        readOnly
-        language="yaml"
-        onClose={() => void handleViewerClose()}
-      />
+      <Suspense fallback={null}>
+        <EditorViewer
+          open={true}
+          title={
+            <Box display="flex" alignItems="center" gap={2} flexWrap="wrap">
+              {t("settings.components.verge.advanced.fields.runtimeConfig")}
+              <Chip label={t("shared.labels.readOnly")} size="small" />
+              <IconButton
+                size="small"
+                color="inherit"
+                aria-label={t("profiles.modals.runtimeShare.shareActionTitle")}
+                title={t("profiles.modals.runtimeShare.shareActionTitle")}
+                onClick={() => void handleLanQrClick()}
+              >
+                <QrCode2 />
+              </IconButton>
+            </Box>
+          }
+          initialData={() => Promise.resolve(runtimeConfig)}
+          dataKey="runtime-config"
+          readOnly
+          language="yaml"
+          onClose={() => void handleViewerClose()}
+        />
+      </Suspense>
       <RuntimeLanShareDialog
         open={shareDialogOpen}
         info={shareInfo}

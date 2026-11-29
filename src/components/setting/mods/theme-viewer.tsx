@@ -14,6 +14,8 @@ import {
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLockFn } from "ahooks";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -24,11 +26,16 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { BaseDialog, DialogRef } from "@/components/base";
-import { EditorViewer } from "@/components/profile/editor-viewer";
 import { useVerge } from "@/hooks/use-verge";
 import { defaultDarkTheme, defaultTheme } from "@/pages/_theme";
 import { clearUiBackground, copyUiBackground, downloadUiWallpapersWebdav, removeUiBackground, uploadUiWallpapersWebdav } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
+
+const EditorViewer = lazy(() =>
+  import("@/components/profile/editor-viewer").then((m) => ({
+    default: m.EditorViewer,
+  })),
+);
 
 export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
   const { ref } = props;
@@ -368,23 +375,25 @@ export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
             {t("settings.components.verge.theme.actions.editCss")}
           </Button>
           {editorOpen && (
-            <EditorViewer
-              open={true}
-              title={t("settings.components.verge.theme.dialogs.editCssTitle")}
-              initialData={loadCss}
-              dataKey="theme-css"
-              language="css"
-              onSave={async (_prev, curr) => {
-                // Only stage the CSS change locally. Persistence happens
-                // when the outer Theme dialog's Save button is pressed.
-                const prevTheme = themeRef.current || {};
-                const nextCss = curr ?? "";
-                setTheme({ ...prevTheme, css_injection: nextCss });
-              }}
-              onClose={() => {
-                setEditorOpen(false);
-              }}
-            />
+            <Suspense fallback={null}>
+              <EditorViewer
+                open={true}
+                title={t("settings.components.verge.theme.dialogs.editCssTitle")}
+                initialData={loadCss}
+                dataKey="theme-css"
+                language="css"
+                onSave={async (_prev, curr) => {
+                  // Only stage the CSS change locally. Persistence happens
+                  // when the outer Theme dialog's Save button is pressed.
+                  const prevTheme = themeRef.current || {};
+                  const nextCss = curr ?? "";
+                  setTheme({ ...prevTheme, css_injection: nextCss });
+                }}
+                onClose={() => {
+                  setEditorOpen(false);
+                }}
+              />
+            </Suspense>
           )}
         </Item>
       </List>

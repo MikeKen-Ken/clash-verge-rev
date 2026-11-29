@@ -440,6 +440,7 @@ pub fn run() {
                 return;
             }
             event_handlers::handle_ready_resumed(app_handle);
+            #[cfg(not(windows))]
             module::network_recovery::recover_after_resume();
         }
         #[cfg(target_os = "macos")]

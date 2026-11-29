@@ -220,24 +220,27 @@ export const ProxyGroups = (props: Props) => {
     [],
   );
 
-  // Selector / URLTest / Fallback 组且 profile 的 current.selected 与 core 当前 now 一致时显示「手动选择」
+  // Selector / URLTest / Fallback 组且 profile 的 current.selected 或 core fixed 与当前 now 一致时显示「手动选择」
   const getManualSelectionForGroup = useCallback(
     (groupName: string): string | undefined => {
       const group = groups?.find(
-        (g: { name: string; type: string }) => g.name === groupName,
+        (g: { name: string; type: string; now?: string; fixed?: string }) =>
+          g.name === groupName,
       );
       const typeLower = group?.type?.toLowerCase();
       const entry = (current?.selected ?? []).find((s) => s.name === groupName);
-      const profileNow = entry?.now;
-      const coreNow = selectedByGroupRef.current.get(groupName);
+      const pinnedName = entry?.now || group?.fixed;
+      const coreNow = selectedByGroupRef.current.get(groupName) ?? group?.now;
 
       if (
         !group ||
-        !["selector", "url-test", "fallback"].includes(typeLower ?? "")
+        !["selector", "select", "url-test", "urltest", "fallback"].includes(
+          typeLower ?? "",
+        )
       )
         return undefined;
-      if (profileNow == null) return undefined;
-      return coreNow === profileNow ? profileNow : undefined;
+      if (!pinnedName) return undefined;
+      return coreNow === pinnedName ? pinnedName : undefined;
     },
     [groups, current?.selected],
   );

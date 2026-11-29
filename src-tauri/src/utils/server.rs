@@ -30,13 +30,6 @@ static SHUTDOWN_SENDER: OnceCell<Mutex<Option<oneshot::Sender<()>>>> = OnceCell:
 /// check whether there is already exists
 pub async fn check_singleton() -> Result<()> {
     let port = IVerge::get_singleton_port();
-    // Opening the app again replaces a frozen window. The old process can
-    // still answer its health port, and its sidecar keeps the core ports,
-    // so a health check alone still leaves the user killing both by hand.
-    #[cfg(windows)]
-    if plain_launch() {
-        return replace_previous_instance(port).await;
-    }
     if !is_port_in_use(port) {
         return Ok(());
     }
@@ -55,17 +48,6 @@ pub async fn check_singleton() -> Result<()> {
         "Replacing a stuck instance that held the singleton port {port}"
     );
     replace_previous_instance(port).await
-}
-
-#[cfg(windows)]
-fn plain_launch() -> bool {
-    std::env::args().skip(1).all(|arg| !is_scheme_arg(&arg))
-}
-
-#[cfg(windows)]
-fn is_scheme_arg(arg: &str) -> bool {
-    let arg = arg.to_ascii_lowercase();
-    arg.starts_with("clash:") || arg.starts_with("clash-verge:")
 }
 
 async fn replace_previous_instance(port: u16) -> Result<()> {
@@ -111,9 +93,11 @@ async fn notify_existing(port: u16) -> Result<()> {
         #[cfg(not(target_os = "macos"))]
         {
             let param = argvs[1].as_str();
-            if param.starts_with("clash:") {
+            if param.starts_with("clash:") || param.starts_with("clash-verge:") {
+                let encoded =
+                    percent_encoding::utf8_percent_encode(param, percent_encoding::NON_ALPHANUMERIC);
                 client
-                    .get(format!("http://127.0.0.1:{port}/commands/scheme?param={param}"))
+                    .get(format!("http://127.0.0.1:{port}/commands/scheme?param={encoded}"))
                     .send()
                     .await?;
                 return Ok(());

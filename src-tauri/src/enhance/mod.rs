@@ -2,6 +2,7 @@ mod chain;
 pub mod connectivity_order;
 pub mod field;
 mod merge;
+mod mode_override;
 mod script;
 pub mod seq;
 mod tun;
@@ -819,13 +820,10 @@ fn apply_direct_global_overrides(mut config: Mapping, mode: ClashMode) -> Mappin
     // 强制 rule 模式，否则核心会按 mode: global/direct 用内置 GLOBAL/DIRECT，忽略我们的 MATCH 规则
     config.insert("mode".into(), Value::from("rule"));
 
-    // rules: 直连只保留 MATCH,Direct（走策略 Direct）；全局只保留 MATCH,Auto（走策略组 Auto 的当前节点）
-    let match_rule = match mode {
-        ClashMode::Direct => "MATCH,Direct",
-        ClashMode::Global => "MATCH,Auto",
-        _ => unreachable!("only direct/global modes use direct/global overrides"),
-    };
-    config.insert("rules".into(), Value::Sequence(vec![Value::from(match_rule)]));
+    // rules: 优先走配置中的 Direct/Auto 组，缺失时安全回退到 DIRECT 或首个策略组
+    if let Some(match_rule) = mode_override::resolve_direct_global_rule(&config, mode) {
+        config.insert("rules".into(), Value::Sequence(vec![Value::from(match_rule)]));
+    }
 
     // 删除顶层 nameserver-policy；不改动 nameserver / dns 块
     config.remove("nameserver-policy");

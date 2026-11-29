@@ -22,11 +22,13 @@ export async function getProfiles() {
 }
 
 export async function enhanceProfiles() {
+  invalidateRuntimeConfigCache();
   await flushConnectivityPersistenceSync();
   return invoke<void>("enhance_profiles");
 }
 
 export async function patchProfilesConfig(profiles: IProfilesConfig) {
+  invalidateRuntimeConfigCache();
   return invoke<void>("patch_profiles_config", { profiles });
 }
 
@@ -46,6 +48,7 @@ export async function readProfileFile(index: string) {
 }
 
 export async function saveProfileFile(index: string, fileData: string) {
+  invalidateRuntimeConfigCache();
   return invoke<void>("save_profile_file", { index, fileData });
 }
 
@@ -64,6 +67,7 @@ export async function reorderProfile(activeId: string, overId: string) {
 }
 
 export async function updateProfile(index: string, option?: IProfileOption) {
+  invalidateRuntimeConfigCache();
   await flushConnectivityPersistenceSync();
   try {
     const outcome = await invoke<ProfileUpdateOutcome>("update_profile", { index, option });
@@ -96,9 +100,38 @@ export async function getClashInfo() {
   return invoke<IClashInfo | null>("get_clash_info");
 }
 
+const RUNTIME_CONFIG_CACHE_TTL_MS = 30_000;
+let cachedRuntimeConfig: {
+  value: IConfigData | null;
+  fetchedAt: number;
+} | null = null;
+let runtimeConfigInFlight: Promise<IConfigData | null> | null = null;
+
+export function invalidateRuntimeConfigCache() {
+  cachedRuntimeConfig = null;
+}
+
 // Get runtime config which controlled by verge
 export async function getRuntimeConfig() {
-  return invoke<IConfigData | null>("get_runtime_config");
+  const data = await invoke<IConfigData | null>("get_runtime_config");
+  cachedRuntimeConfig = { value: data, fetchedAt: Date.now() };
+  return data;
+}
+
+async function getRuntimeConfigCached() {
+  const now = Date.now();
+  if (
+    cachedRuntimeConfig &&
+    now - cachedRuntimeConfig.fetchedAt < RUNTIME_CONFIG_CACHE_TTL_MS
+  ) {
+    return cachedRuntimeConfig.value;
+  }
+  if (!runtimeConfigInFlight) {
+    runtimeConfigInFlight = getRuntimeConfig().finally(() => {
+      runtimeConfigInFlight = null;
+    });
+  }
+  return runtimeConfigInFlight;
 }
 
 export async function getRuntimeYaml() {
@@ -110,6 +143,7 @@ export async function exportRuntimeYamlWebdav() {
 }
 
 export async function importRuntimeYamlFromWebdav() {
+  invalidateRuntimeConfigCache();
   return invoke<string>("import_runtime_yaml_from_webdav");
 }
 
@@ -142,6 +176,7 @@ export async function updateProxyChainConfigInRuntime(proxyChainConfig: any) {
 }
 
 export async function patchRuntimeConfig(payload: Partial<IConfigData>) {
+  invalidateRuntimeConfigCache();
   return invoke<void>("patch_runtime_config", { payload });
 }
 
@@ -232,7 +267,7 @@ export async function calcuProxies(): Promise<{
   const [proxyResponse, providerResponse, runtimeConfig] = await Promise.all([
     getProxies(),
     calcuProxyProviders(),
-    getRuntimeConfig(),
+    getRuntimeConfigCached(),
   ]);
 
   const proxyRecord = proxyResponse.proxies;

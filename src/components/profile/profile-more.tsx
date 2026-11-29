@@ -9,15 +9,20 @@ import {
   IconButton,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { EditorViewer } from "@/components/profile/editor-viewer";
 import { viewProfile, readProfileFile, saveProfileFile } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 
 import { LogViewer } from "./log-viewer";
 import { ProfileBox } from "./profile-box";
+
+const EditorViewer = lazy(() =>
+  import("@/components/profile/editor-viewer").then((m) => ({
+    default: m.EditorViewer,
+  })),
+);
 
 interface Props {
   logInfo?: [string, string][];
@@ -179,21 +184,23 @@ export const ProfileMore = (props: Props) => {
           ))}
       </Menu>
       {fileOpen && (
-        <EditorViewer
-          open={true}
-          title={t(globalTitles[id])}
-          initialData={() => readProfileFile(id)}
-          dataKey={id}
-          language={id === "Merge" ? "yaml" : "javascript"}
-          onSave={async (prev, curr) => {
-            await saveProfileFile(id, curr ?? "");
-            if (prev !== curr) {
-              await onSave?.(prev, curr);
-            }
-            showNotice.success("shared.feedback.notifications.saved");
-          }}
-          onClose={() => setFileOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <EditorViewer
+            open={true}
+            title={t(globalTitles[id])}
+            initialData={() => readProfileFile(id)}
+            dataKey={id}
+            language={id === "Merge" ? "yaml" : "javascript"}
+            onSave={async (prev, curr) => {
+              await saveProfileFile(id, curr ?? "");
+              if (prev !== curr) {
+                await onSave?.(prev, curr);
+              }
+              showNotice.success("shared.feedback.notifications.saved");
+            }}
+            onClose={() => setFileOpen(false)}
+          />
+        </Suspense>
       )}
       {logOpen && (
         <LogViewer

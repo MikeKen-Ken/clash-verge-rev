@@ -51,6 +51,11 @@ static DEFAULT_BYPASS: &str = "localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,172
 static DEFAULT_BYPASS: &str =
     "127.0.0.1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localhost,*.local,*.crashlytics.com,<local>";
 
+#[cfg(target_os = "windows")]
+const BYPASS_SEP: &str = ";";
+#[cfg(not(target_os = "windows"))]
+const BYPASS_SEP: &str = ",";
+
 async fn get_bypass() -> String {
     let use_default = Config::verge().await.latest_arc().use_default_bypass.unwrap_or(true);
     let res = {
@@ -66,7 +71,7 @@ async fn get_bypass() -> String {
     if custom_bypass.is_empty() {
         DEFAULT_BYPASS.into()
     } else if use_default {
-        format!("{DEFAULT_BYPASS},{custom_bypass}").into()
+        format!("{DEFAULT_BYPASS}{BYPASS_SEP}{custom_bypass}").into()
     } else {
         custom_bypass
     }

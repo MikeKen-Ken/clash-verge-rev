@@ -1,3 +1,4 @@
+import "@/utils/monaco";
 import {
   DndContext,
   DragEndEvent,

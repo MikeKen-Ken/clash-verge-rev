@@ -150,15 +150,18 @@ fn strip_outer_quotes(s: &str) -> &str {
 
 // 安全地转义字符串
 fn escape_js_string_for_single_quote(s: &str) -> String {
-    // 限制处理的字符串长度
-    if s.len() > 10240 {
-        return s[..10240].replace('\\', "\\\\").replace('\'', "\\'").into();
-    }
+    // 限制处理的字符串长度（按 UTF-8 字符边界安全截断）
+    let slice = if s.len() > 10240 {
+        &s[..s.floor_char_boundary(10240)]
+    } else {
+        s
+    };
 
-    s.replace('\\', "\\\\")
+    slice
+        .replace('\\', "\\\\")
         .replace('\'', "\\'")
-        .replace('\n', "\\n") // 添加换行符转义
-        .replace('\r', "\\r") // 添加回车转义
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
         .into()
 }
 

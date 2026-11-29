@@ -5,6 +5,7 @@ import { useVerge } from "@/hooks/use-verge";
 import { useAppData } from "@/providers/app-data-context";
 import delayManager, { DEFAULT_GROUP_TIMEOUT_MS } from "@/services/delay";
 import { subscribeConnectivityStats } from "@/services/proxy-connectivity-stats";
+import { buildConnectivityScoreContext } from "@/services/proxy-region-sort";
 import { debugLog } from "@/utils/debug";
 
 import { filterSort } from "./use-filter-sort";
@@ -421,6 +422,7 @@ export const useRenderList = (
       useRule && proxiesData.groups.length
         ? proxiesData.groups
         : [proxiesData.global!];
+    const sharedScoreContext = buildConnectivityScoreContext();
 
     const retList = renderGroups.flatMap((group: ProxyGroup) => {
       const headState = headStates[group.name] || DEFAULT_STATE;
@@ -453,6 +455,7 @@ export const useRenderList = (
           [group.now, group.fixed].filter(
             (name): name is string => Boolean(name),
           ),
+          sharedScoreContext,
         );
 
         if (!proxies.length) {

@@ -1,9 +1,7 @@
 /// <reference types="vite/client" />
 /// <reference types="vite-plugin-svgr/client" />
 import "./assets/styles/index.scss";
-import "./utils/monaco";
 
-import { ResizeObserver } from "@juggle/resize-observer";
 import { ComposeContextProvider } from "foxact/compose-context-provider";
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -30,10 +28,6 @@ import {
   isIgnoredMonacoWorkerError,
   patchMonacoWorkerConsole,
 } from "./utils/monaco-worker-ignore";
-
-if (!window.ResizeObserver) {
-  window.ResizeObserver = ResizeObserver;
-}
 
 const mainElementId = "root";
 const container = document.getElementById(mainElementId);

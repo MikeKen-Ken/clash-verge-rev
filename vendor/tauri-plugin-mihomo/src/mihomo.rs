@@ -1,5 +1,9 @@
 #![allow(dead_code)]
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use http::{
@@ -25,6 +29,8 @@ use crate::{
 };
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+static SHARED_REQ_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
 pub struct Mihomo {
     pub protocol: Protocol,
@@ -100,7 +106,7 @@ impl Mihomo {
     fn build_request(&self, method: Method, suffix_url: &str) -> Result<RequestBuilder> {
         let url = self.get_req_url(suffix_url)?;
         let headers = self.get_req_headers()?;
-        let client = reqwest::ClientBuilder::new().build()?;
+        let client = &*SHARED_REQ_CLIENT;
         let req = match method {
             Method::POST => Ok(client.post(url).headers(headers)),
             Method::GET => Ok(client.get(url).headers(headers)),

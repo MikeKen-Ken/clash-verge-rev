@@ -132,6 +132,8 @@ fn tick() {
     if resume_pending {
         AWAY_PENDING.store(false, Ordering::Release);
         note_system_resume(now_ms);
+        #[cfg(windows)]
+        crate::module::network_recovery::recover_after_resume();
     } else if AWAY_PENDING.swap(false, Ordering::AcqRel) {
         STATE.lock().note_resume(now_ms, on_screen);
     }
@@ -186,10 +188,40 @@ fn window_exists() -> bool {
 }
 
 #[cfg(windows)]
+fn is_window_cloaked(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use std::ffi::c_void;
+
+    const DWMWA_CLOAKED: u32 = 14;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: *mut c_void,
+            dw_attribute: u32,
+            pv_attribute: *mut c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    let mut cloaked: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd.0,
+            DWMWA_CLOAKED,
+            std::ptr::from_mut(&mut cloaked).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr >= 0 && cloaked != 0
+}
+
+#[cfg(windows)]
 fn window_on_screen() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
-    cached_valid_hwnd().is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() })
+    cached_valid_hwnd().is_some_and(|hwnd| {
+        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } && !is_window_cloaked(hwnd)
+    })
 }
 
 #[cfg(not(windows))]

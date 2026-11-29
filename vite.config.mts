@@ -1,7 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import legacy from "@vitejs/plugin-legacy";
 import react from "@vitejs/plugin-react-swc";
 import { defineConfig } from "vite";
 import svgr from "vite-plugin-svgr";
@@ -153,40 +152,16 @@ export default defineConfig({
   plugins: [
     svgr(),
     react(),
-    legacy({
-      targets: ["edge>=109", "safari>=13"],
-      renderLegacyChunks: false,
-      modernPolyfills: true,
-      additionalModernPolyfills: [
-        "core-js/modules/es.object.has-own.js",
-        "core-js/modules/web.structured-clone.js",
-        path.resolve("./src/polyfills/matchMedia.js"),
-        path.resolve("./src/polyfills/WeakRef.js"),
-        path.resolve("./src/polyfills/RegExp.js"),
-      ],
-    }),
   ],
   build: {
     outDir: "../dist",
     emptyOutDir: true,
-    minify: "terser",
+    minify: "esbuild",
     chunkSizeWarningLimit: 4500,
     reportCompressedSize: false,
     sourcemap: false,
     cssCodeSplit: true,
     cssMinify: true,
-    terserOptions: {
-      compress: {
-        drop_console: false,
-        drop_debugger: true,
-        pure_funcs: ["console.debug", "console.trace"],
-        dead_code: true,
-        unused: true,
-      },
-      mangle: {
-        safari10: true,
-      },
-    },
     rollupOptions: {
       treeshake: {
         preset: "recommended",

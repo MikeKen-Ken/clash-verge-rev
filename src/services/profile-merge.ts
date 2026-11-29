@@ -156,6 +156,10 @@ export function generateMergedProfile(
   return mergeInFlight;
 }
 
+const isManagedRuntimeSlot = (item: IProfileItem) =>
+  item.uid === "LRuntimeYaml" ||
+  item.desc === "Managed WebDAV runtime YAML slot";
+
 async function runGenerateMergedProfile(
   inclusionOverride?: Record<string, boolean>,
 ) {
@@ -164,7 +168,10 @@ async function runGenerateMergedProfile(
   const items = filterMergeProfileItems(freshProfiles?.items);
   const inclusion = inclusionOverride ?? loadMergeInclusionMap();
   const targetIndex = items.findIndex(
-    (item) => item.type === "local" && !isLocalMergeBackup(item),
+    (item) =>
+      item.type === "local" &&
+      !isLocalMergeBackup(item) &&
+      !isManagedRuntimeSlot(item),
   );
   if (targetIndex === -1) {
     showNotice.error("No local target profile found");
@@ -195,12 +202,9 @@ async function runGenerateMergedProfile(
     for (const source of sourceProfiles) {
       const sourceRaw = await readProfileFile(source.uid);
       const sourceYaml = YAML.load(sourceRaw) as Record<string, any>;
-      const sourceProxiesRaw = Array.isArray(sourceYaml?.proxies)
+      const sourceProxies = Array.isArray(sourceYaml?.proxies)
         ? sourceYaml.proxies.filter(isValidProxyNode)
         : [];
-      const sourceProxies = sortProxiesByConnectivity(sourceProxiesRaw, (proxy) =>
-        String(proxy?.name || ""),
-      );
 
       const sourceDisplayName = source.name || source.desc || source.uid;
       const localFlagCounters = new Map<string, number>();
@@ -219,7 +223,6 @@ async function runGenerateMergedProfile(
         const baseName = buildGeneratedName(flag, sourceDisplayName, nextIndex);
         const generatedName = ensureUniqueName(baseName, usedNames);
 
-        generatedGroupNames.push(generatedName);
         generatedProxies.push({
           ...proxy,
           name: generatedName,
@@ -237,6 +240,14 @@ async function runGenerateMergedProfile(
       throw new Error("No valid proxies generated from source subscriptions");
     }
 
+    const sortedProxies = sortProxiesByConnectivity(
+      generatedProxies,
+      (proxy) => String(proxy?.name || ""),
+    );
+    for (const proxy of sortedProxies) {
+      generatedGroupNames.push(String(proxy.name));
+    }
+
     const profileGroups = Array.isArray(targetYaml["proxy-groups"])
       ? targetYaml["proxy-groups"]
       : [];
@@ -247,7 +258,7 @@ async function runGenerateMergedProfile(
       firstNodeGroup.proxies = generatedGroupNames;
     }
 
-    targetYaml.proxies = generatedProxies;
+    targetYaml.proxies = sortedProxies;
 
     await rotateLocalBackups(targetRaw);
 

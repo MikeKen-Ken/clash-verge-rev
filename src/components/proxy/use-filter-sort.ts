@@ -4,6 +4,8 @@ import delayManager, {
   DEFAULT_GROUP_TIMEOUT_MS,
 } from "@/services/delay";
 import {
+  buildConnectivityScoreContext,
+  type ConnectivityScoreContext,
   resolveRegionFlag,
   sortProxiesByConnectivity,
 } from "@/services/proxy-region-sort";
@@ -66,6 +68,7 @@ export default function useFilterSort(
       sortType,
       groupTimeout ?? DEFAULT_GROUP_TIMEOUT_MS,
       groupType,
+      sortType === 0 ? buildConnectivityScoreContext() : undefined,
     );
     return sp;
   }, [
@@ -124,6 +127,7 @@ export function filterSort(
   regionFilter?: string,
   hideUnavailableNodes = false,
   keepProxyNames: string[] = [],
+  scoreContext?: ConnectivityScoreContext,
 ) {
   const fp = filterProxies(
     proxies,
@@ -136,7 +140,14 @@ export function filterSort(
     latencyTimeout ?? DEFAULT_GROUP_TIMEOUT_MS,
     keepProxyNames,
   );
-  const sp = sortProxies(fp, groupName, sortType, latencyTimeout, groupType);
+  const sp = sortProxies(
+    fp,
+    groupName,
+    sortType,
+    latencyTimeout,
+    groupType,
+    scoreContext,
+  );
   return sp;
 }
 
@@ -267,6 +278,7 @@ function sortProxies(
   sortType: ProxySortType,
   latencyTimeout?: number,
   groupType?: string,
+  scoreContext?: ConnectivityScoreContext,
 ) {
   if (!proxies) return [];
   // select 组的成员顺序是配置/用户顺序，也是默认节点的依据。
@@ -278,7 +290,7 @@ function sortProxies(
     if (!shouldApplyConnectivitySort(groupType)) {
       return proxies;
     }
-    return sortProxiesByConnectivity(proxies, (proxy) => proxy.name);
+    return sortProxiesByConnectivity(proxies, (proxy) => proxy.name, scoreContext);
   }
 
   const list = proxies.slice();

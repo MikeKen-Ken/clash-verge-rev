@@ -247,9 +247,7 @@ fn generate_socket_response(header: String, body: String) -> Result<reqwest::Res
     log::trace!("parsing socket response");
     let mut headers = [EMPTY_HEADER; 16];
     let mut res = httparse::Response::new(&mut headers);
-    let response_str = format!("{header}{body}");
-    let raw_response = response_str.as_bytes();
-    match res.parse(raw_response) {
+    match res.parse(header.as_bytes()) {
         Ok(httparse::Status::Complete(_)) => {
             let mut res_builder = http::Response::builder()
                 .version(Version::HTTP_11)
@@ -282,9 +280,8 @@ async fn read_header(reader: &mut BufReader<&mut WrapStream>) -> Result<String> 
     let mut header = String::new();
     loop {
         let mut line = String::new();
-        if let Ok(size) = reader.read_line(&mut line).await
-            && size == 0
-        {
+        let size = reader.read_line(&mut line).await?;
+        if size == 0 {
             return Err(Error::HttpParseError("no response".to_string()));
         }
         header.push_str(&line);

@@ -5,12 +5,14 @@ pub fn terminate_app_listeners(port: u16) -> bool {
     terminate_previous_instance(port)
 }
 
-/// Another Clash window or its mihomo sidecar is still running.
+/// Another Clash UI window (or a non-service sidecar) is still running.
 pub fn other_instance_running() -> bool {
     let mine = std::process::id();
-    process_rows()
-        .into_iter()
-        .any(|(pid, _, exe)| pid != mine && (exe_is_ui(&exe) || exe_is_sidecar(&exe)))
+    let rows = process_rows();
+    rows.iter().any(|(pid, parent, exe)| {
+        *pid != mine
+            && (exe_is_ui(exe) || (exe_is_sidecar(exe) && !parent_is_service(*parent, &rows)))
+    })
 }
 
 /// End the previous UI, its WebView children, and the mihomo sidecar.
@@ -27,8 +29,11 @@ fn instance_pids(port: u16) -> Vec<u32> {
     let mine = std::process::id();
     let rows = process_rows();
     let mut pids = Vec::new();
-    for (pid, _, exe) in &rows {
-        if *pid != 0 && *pid != mine && (exe_is_ui(exe) || exe_is_sidecar(exe)) {
+    for (pid, parent, exe) in &rows {
+        if *pid != 0
+            && *pid != mine
+            && (exe_is_ui(exe) || (exe_is_sidecar(exe) && !parent_is_service(*parent, &rows)))
+        {
             push_pid(&mut pids, *pid);
         }
     }
@@ -59,7 +64,18 @@ fn push_pid(pids: &mut Vec<u32>, pid: u32) {
 
 pub fn exe_is_ui(name: &str) -> bool {
     let file = file_name(name);
-    file.contains("clash-verge") || file.contains("clash verge")
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    stem == "clash-verge" || stem == "clash verge"
+}
+
+fn exe_is_service(name: &str) -> bool {
+    let file = file_name(name);
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    stem == "clash-verge-service"
+}
+
+fn parent_is_service(parent: u32, rows: &[(u32, u32, std::string::String)]) -> bool {
+    rows.iter().any(|(pid, _, exe)| *pid == parent && exe_is_service(exe))
 }
 
 pub fn exe_is_sidecar(name: &str) -> bool {
@@ -194,9 +210,7 @@ fn is_app_process(pid: u32) -> bool {
     let Some(path) = image_path(pid) else {
         return false;
     };
-    let file = path.rsplit(['\\', '/']).next().unwrap_or(path.as_str());
-    let file = file.to_lowercase();
-    file.contains("clash-verge") || file.contains("clash verge")
+    exe_is_ui(&path)
 }
 
 #[cfg(not(windows))]
@@ -297,6 +311,8 @@ mod tests {
 
         assert!(exe_is_ui("clash-verge.exe"));
         assert!(exe_is_ui(r"C:\Program Files\Clash Verge\clash-verge.exe"));
+        assert!(!exe_is_ui("clash-verge-service.exe"));
+        assert!(!exe_is_ui(r"C:\Program Files\Clash Verge\clash-verge-service.exe"));
         assert!(!exe_is_ui("verge-mihomo-custom.exe"));
         assert!(exe_is_sidecar("verge-mihomo-custom.exe"));
         assert!(exe_is_sidecar("mihomo.exe"));

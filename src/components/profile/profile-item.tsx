@@ -19,14 +19,11 @@ import {
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import dayjs from "dayjs";
-import { useEffect, useReducer, useState } from "react";
+import { lazy, Suspense, useEffect, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { mutate } from "swr";
 
 import { ConfirmViewer } from "@/components/profile/confirm-viewer";
-import { EditorViewer } from "@/components/profile/editor-viewer";
-import { GroupsEditorViewer } from "@/components/profile/groups-editor-viewer";
-import { RulesEditorViewer } from "@/components/profile/rules-editor-viewer";
 import {
   viewProfile,
   readProfileFile,
@@ -41,7 +38,27 @@ import { debugLog } from "@/utils/debug";
 import parseTraffic from "@/utils/parse-traffic";
 
 import { ProfileBox } from "./profile-box";
-import { ProxiesEditorViewer } from "./proxies-editor-viewer";
+
+const EditorViewer = lazy(() =>
+  import("@/components/profile/editor-viewer").then((m) => ({
+    default: m.EditorViewer,
+  })),
+);
+const GroupsEditorViewer = lazy(() =>
+  import("@/components/profile/groups-editor-viewer").then((m) => ({
+    default: m.GroupsEditorViewer,
+  })),
+);
+const RulesEditorViewer = lazy(() =>
+  import("@/components/profile/rules-editor-viewer").then((m) => ({
+    default: m.RulesEditorViewer,
+  })),
+);
+const ProxiesEditorViewer = lazy(() =>
+  import("./proxies-editor-viewer").then((m) => ({
+    default: m.ProxiesEditorViewer,
+  })),
+);
 const round = keyframes`
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -887,77 +904,81 @@ export const ProfileItem = (props: Props) => {
           </MenuItem>
         ))}
       </Menu>
-      {fileOpen && (
-        <EditorViewer
-          open={true}
-          initialData={() => readProfileFile(uid)}
-          dataKey={uid}
-          language="yaml"
-          onSave={async (prev, curr) => {
-            await saveProfileFile(uid, curr ?? "");
-            onSave?.(prev, curr);
-          }}
-          onClose={() => setFileOpen(false)}
-        />
-      )}
-      {rulesOpen && (
-        <RulesEditorViewer
-          groupsUid={option?.groups ?? ""}
-          mergeUid={option?.merge ?? ""}
-          profileUid={uid}
-          property={option?.rules ?? ""}
-          open={true}
-          onSave={onSave}
-          onClose={() => setRulesOpen(false)}
-        />
-      )}
-      {proxiesOpen && (
-        <ProxiesEditorViewer
-          profileUid={uid}
-          property={option?.proxies ?? ""}
-          open={true}
-          onSave={onSave}
-          onClose={() => setProxiesOpen(false)}
-        />
-      )}
-      {groupsOpen && (
-        <GroupsEditorViewer
-          mergeUid={option?.merge ?? ""}
-          proxiesUid={option?.proxies ?? ""}
-          profileUid={uid}
-          property={option?.groups ?? ""}
-          open={true}
-          onSave={onSave}
-          onClose={() => {
-            setGroupsOpen(false);
-          }}
-        />
-      )}
-      {mergeOpen && (
-        <EditorViewer
-          open={true}
-          initialData={() => readProfileFile(option?.merge ?? "")}
-          dataKey={`merge:${option?.merge ?? ""}`}
-          language="yaml"
-          onSave={async (prev, curr) => {
-            await saveProfileFile(option?.merge ?? "", curr ?? "");
-            onSave?.(prev, curr);
-          }}
-          onClose={() => setMergeOpen(false)}
-        />
-      )}
-      {scriptOpen && (
-        <EditorViewer
-          open={true}
-          initialData={() => readProfileFile(option?.script ?? "")}
-          dataKey={`script:${option?.script ?? ""}`}
-          language="javascript"
-          onSave={async (prev, curr) => {
-            await saveProfileFile(option?.script ?? "", curr ?? "");
-            onSave?.(prev, curr);
-          }}
-          onClose={() => setScriptOpen(false)}
-        />
+      {(fileOpen || rulesOpen || proxiesOpen || groupsOpen || mergeOpen || scriptOpen) && (
+        <Suspense fallback={null}>
+          {fileOpen && (
+            <EditorViewer
+              open={true}
+              initialData={() => readProfileFile(uid)}
+              dataKey={uid}
+              language="yaml"
+              onSave={async (prev, curr) => {
+                await saveProfileFile(uid, curr ?? "");
+                onSave?.(prev, curr);
+              }}
+              onClose={() => setFileOpen(false)}
+            />
+          )}
+          {rulesOpen && (
+            <RulesEditorViewer
+              groupsUid={option?.groups ?? ""}
+              mergeUid={option?.merge ?? ""}
+              profileUid={uid}
+              property={option?.rules ?? ""}
+              open={true}
+              onSave={onSave}
+              onClose={() => setRulesOpen(false)}
+            />
+          )}
+          {proxiesOpen && (
+            <ProxiesEditorViewer
+              profileUid={uid}
+              property={option?.proxies ?? ""}
+              open={true}
+              onSave={onSave}
+              onClose={() => setProxiesOpen(false)}
+            />
+          )}
+          {groupsOpen && (
+            <GroupsEditorViewer
+              mergeUid={option?.merge ?? ""}
+              proxiesUid={option?.proxies ?? ""}
+              profileUid={uid}
+              property={option?.groups ?? ""}
+              open={true}
+              onSave={onSave}
+              onClose={() => {
+                setGroupsOpen(false);
+              }}
+            />
+          )}
+          {mergeOpen && (
+            <EditorViewer
+              open={true}
+              initialData={() => readProfileFile(option?.merge ?? "")}
+              dataKey={`merge:${option?.merge ?? ""}`}
+              language="yaml"
+              onSave={async (prev, curr) => {
+                await saveProfileFile(option?.merge ?? "", curr ?? "");
+                onSave?.(prev, curr);
+              }}
+              onClose={() => setMergeOpen(false)}
+            />
+          )}
+          {scriptOpen && (
+            <EditorViewer
+              open={true}
+              initialData={() => readProfileFile(option?.script ?? "")}
+              dataKey={`script:${option?.script ?? ""}`}
+              language="javascript"
+              onSave={async (prev, curr) => {
+                await saveProfileFile(option?.script ?? "", curr ?? "");
+                onSave?.(prev, curr);
+              }}
+              onClose={() => setScriptOpen(false)}
+            />
+          )}
+        </Suspense>
       )}
 
       <ConfirmViewer

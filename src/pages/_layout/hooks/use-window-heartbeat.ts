@@ -4,16 +4,18 @@ import { useEffect } from "react";
 const HEARTBEAT_GAP_MS = 5_000;
 
 /**
- * Posts from requestAnimationFrame. A WebView that has stopped painting
- * (sleep, or a long-run compositor hang) stops calling this, and the shell
- * rebuilds the window.
+ * Posts at a bounded 5s cadence. When the document is visible, each probe waits
+ * for one requestAnimationFrame so a hung compositor stops heartbeats. When the
+ * document is occluded/hidden behind another app, Chromium pauses rAF, so the
+ * timer posts directly to avoid destroying a healthy backgrounded window.
  */
 export function useWindowHeartbeat() {
   useEffect(() => {
     let stopped = false;
     let inFlight = false;
-    let lastSent = 0;
+    let lastSent = -HEARTBEAT_GAP_MS;
     let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const send = (now: number) => {
       if (stopped || inFlight || now - lastSent < HEARTBEAT_GAP_MS) return;
@@ -26,25 +28,47 @@ export function useWindowHeartbeat() {
         });
     };
 
-    const loop = (now: number) => {
+    const schedule = () => {
       if (stopped) return;
-      send(now);
-      frame = window.requestAnimationFrame(loop);
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        if (stopped) return;
+        if (document.visibilityState === "visible") {
+          frame = window.requestAnimationFrame((now) => {
+            send(now);
+            schedule();
+          });
+        } else {
+          send(performance.now());
+          schedule();
+        }
+      }, HEARTBEAT_GAP_MS);
     };
 
-    send(performance.now());
-    frame = window.requestAnimationFrame(loop);
+    frame = window.requestAnimationFrame((now) => {
+      send(now);
+      schedule();
+    });
 
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        lastSent = 0;
-        send(performance.now());
+        lastSent = -HEARTBEAT_GAP_MS;
+        window.cancelAnimationFrame(frame);
+        frame = window.requestAnimationFrame((now) => {
+          send(now);
+        });
       }
     };
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       stopped = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
       window.cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", onVisible);
     };

@@ -31,10 +31,19 @@ fn is_selector_group(group_map: &Mapping) -> bool {
 }
 
 fn is_direct_policy_group(group_map: &Mapping) -> bool {
-    matches!(
+    let matches_name = matches!(
         group_map.get("name").and_then(Value::as_str),
-        Some("Direct") | Some("🎯 全球直连")
-    )
+        Some("Direct" | "DIRECT" | "直连" | "全球直连" | "🎯 全球直连")
+    );
+    if matches_name {
+        return true;
+    }
+    group_map
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .and_then(|seq| seq.first())
+        .and_then(Value::as_str)
+        == Some("DIRECT")
 }
 
 pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
@@ -89,7 +98,8 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
         && let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups")
     {
         let mut new_groups = Sequence::new();
-        let mut appended_to_selector = false;
+        let mut appended_to_primary_selector = false;
+        let mut appended_to_direct_selector = false;
         for group in groups {
             if let Value::Mapping(group_map) = group {
                 let mut proxies_seq = group_map.get("proxies").and_then(Value::as_sequence).map(|proxies| {
@@ -106,44 +116,50 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
                         .collect::<Sequence>()
                 });
 
-                if !appended_to_selector && !added_proxy_names.is_empty() && is_selector_group(group_map) {
-                    let base_seq = proxies_seq.unwrap_or_else(Sequence::new);
-                    let mut seq = Sequence::new();
-                    let mut existing = HashSet::new();
-                    // Direct 的默认出站是列表里的 DIRECT。新节点插到它前面会让
-                    // 这个组在没手动固定时选中新节点，所以新节点追加在后面。
-                    if is_direct_policy_group(group_map) {
-                        for value in base_seq {
-                            if let Value::String(name) = &value
-                                && !existing.insert(name.to_owned())
-                            {
-                                continue;
+                if !added_proxy_names.is_empty() && is_selector_group(group_map) {
+                    let is_direct = is_direct_policy_group(group_map);
+                    let should_inject =
+                        (is_direct && !appended_to_direct_selector) || (!is_direct && !appended_to_primary_selector);
+                    if should_inject {
+                        let base_seq = proxies_seq.unwrap_or_else(Sequence::new);
+                        let mut seq = Sequence::new();
+                        let mut existing = HashSet::new();
+                        // Direct 的默认出站是列表里的 DIRECT。新节点插到它前面会让
+                        // 这个组在没手动固定时选中新节点，所以新节点追加在后面，且不阻断主选择组注入。
+                        if is_direct {
+                            for value in base_seq {
+                                if let Value::String(name) = &value
+                                    && !existing.insert(name.to_owned())
+                                {
+                                    continue;
+                                }
+                                seq.push(value);
                             }
-                            seq.push(value);
-                        }
-                        for name in &added_proxy_names {
-                            if existing.insert(name.clone()) {
-                                seq.push(Value::String(name.clone()));
+                            for name in &added_proxy_names {
+                                if existing.insert(name.clone()) {
+                                    seq.push(Value::String(name.clone()));
+                                }
                             }
-                        }
-                    } else {
-                        for name in &added_proxy_names {
-                            if existing.insert(name.clone()) {
-                                seq.push(Value::String(name.clone()));
+                            appended_to_direct_selector = true;
+                        } else {
+                            for name in &added_proxy_names {
+                                if existing.insert(name.clone()) {
+                                    seq.push(Value::String(name.clone()));
+                                }
                             }
-                        }
-                        for value in base_seq {
-                            if let Value::String(name) = &value
-                                && !existing.insert(name.to_owned())
-                            {
-                                continue;
-                            }
+                            for value in base_seq {
+                                if let Value::String(name) = &value
+                                    && !existing.insert(name.to_owned())
+                                {
+                                    continue;
+                                }
 
-                            seq.push(value);
+                                seq.push(value);
+                            }
+                            appended_to_primary_selector = true;
                         }
+                        proxies_seq = Some(seq);
                     }
-                    proxies_seq = Some(seq);
-                    appended_to_selector = true;
                 }
 
                 if let Some(seq) = proxies_seq {
@@ -377,6 +393,6 @@ proxy-groups:
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert_eq!(final_group, vec!["Auto", "DIRECT"]);
+        assert_eq!(final_group, vec!["proxy4", "Auto", "DIRECT"]);
     }
 }

@@ -1,5 +1,5 @@
 import dayjs from "dayjs";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mutate } from "swr";
 import { MihomoWebSocket, type LogLevel } from "tauri-plugin-mihomo-api";
 
@@ -17,6 +17,7 @@ const EMPTY_LOG_FALLBACK: ILogItem[] = [];
  * 用户点击「清除」时同步清空。
  */
 let latestStableLogs: ILogItem[] = [];
+let skipSnapshotBackfill = false;
 
 /**
  * 已应用到 WS 订阅的 logLevel（模块级，跨挂载保留）。
@@ -140,6 +141,8 @@ export const useLogData = (isActive = true) => {
   isActiveRef.current = isActive;
   const flushRef = useRef<(() => void) | null>(null);
   const clearBufferRef = useRef<(() => void) | null>(null);
+  const [clearedWhilePaused, setClearedWhilePaused] = useState(false);
+  const lastCacheKeyRef = useRef<string | null>(null);
 
   const { response, refresh, subscriptionCacheKey } = useMihomoWsSubscription<
     ILogItem[]
@@ -147,7 +150,7 @@ export const useLogData = (isActive = true) => {
     storageKey: "mihomo_logs_date",
     buildSubscriptKey: (date) => (enableLog ? `getClashLog-${date}` : null),
     fallbackData: EMPTY_LOG_FALLBACK,
-    keepPreviousData: true,
+    keepPreviousData: !clearedWhilePaused,
     connect: () => MihomoWebSocket.connect_logs(logLevel),
     setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -221,6 +224,9 @@ export const useLogData = (isActive = true) => {
           }
         },
         async onConnected() {
+          if (skipSnapshotBackfill) {
+            return;
+          }
           const logs = await getClashLogs();
           if (isMounted()) {
             const normalized = logs.map((row) => ({
@@ -282,20 +288,37 @@ export const useLogData = (isActive = true) => {
 
   // 订阅 key 就绪后把上次缓存塞回 SWR，减轻 $sub$ mutate 触发的短暂空白
   useEffect(() => {
+    if (subscriptionCacheKey) {
+      lastCacheKeyRef.current = subscriptionCacheKey;
+      if (clearedWhilePaused) {
+        setClearedWhilePaused(false);
+      }
+    }
     if (!subscriptionCacheKey || latestStableLogs.length === 0) return;
     mutate(subscriptionCacheKey, latestStableLogs, {
       revalidate: false,
     });
     debugLog("[日志数据] 已从 latestStableLogs 回填", latestStableLogs.length);
-  }, [subscriptionCacheKey]);
+  }, [subscriptionCacheKey, clearedWhilePaused]);
 
   const refreshGetClashLog = useCallback(
     (clear = false) => {
       if (clear) {
         clearBufferRef.current?.();
         latestStableLogs = [];
+        skipSnapshotBackfill = true;
         if (subscriptionCacheKey) {
-          mutate(subscriptionCacheKey, []);
+          void mutate(subscriptionCacheKey, EMPTY_LOG_FALLBACK, {
+            revalidate: false,
+          });
+        } else {
+          if (lastCacheKeyRef.current) {
+            void mutate(lastCacheKeyRef.current, EMPTY_LOG_FALLBACK, {
+              revalidate: false,
+            });
+          }
+          refresh();
+          setClearedWhilePaused(true);
         }
       } else {
         refresh();
@@ -304,8 +327,16 @@ export const useLogData = (isActive = true) => {
     [refresh, subscriptionCacheKey],
   );
 
+  const effectiveResponse = useMemo(
+    () =>
+      clearedWhilePaused && !enableLog
+        ? { ...response, data: EMPTY_LOG_FALLBACK }
+        : response,
+    [clearedWhilePaused, enableLog, response],
+  );
+
   return useMemo(
-    () => ({ response, refreshGetClashLog }),
-    [response, refreshGetClashLog],
+    () => ({ response: effectiveResponse, refreshGetClashLog }),
+    [effectiveResponse, refreshGetClashLog],
   );
 };

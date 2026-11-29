@@ -1,5 +1,3 @@
-import ArrowDownwardRounded from "@mui/icons-material/ArrowDownwardRounded";
-import ArrowUpwardRounded from "@mui/icons-material/ArrowUpwardRounded";
 import BuildRounded from "@mui/icons-material/BuildRounded";
 import DeleteForeverRounded from "@mui/icons-material/DeleteForeverRounded";
 import DeleteSweepRounded from "@mui/icons-material/DeleteSweepRounded";
@@ -11,7 +9,6 @@ import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import {
-  alpha,
   Box,
   Button,
   ButtonGroup,
@@ -40,11 +37,7 @@ import {
 import { BasePage, ToolbarControlTooltip } from "@/components/base";
 import { GuardState } from "@/components/setting/mods/guard-state";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
-import {
-  computeNonDirectSessionTraffic,
-  resetConnectionTrafficSession,
-  useConnectionData,
-} from "@/hooks/use-connection-data";
+import { resetConnectionTrafficSession } from "@/hooks/use-connection-data";
 import { useClash } from "@/hooks/use-clash";
 import { useNetworkInterfaces } from "@/hooks/use-network";
 import { useServiceInstaller } from "@/hooks/use-service-installer";
@@ -78,12 +71,12 @@ import { ProviderButton } from "@/components/proxy/provider-button";
 import { ProviderButton as RuleProviderButton } from "@/components/rule/provider-button";
 import { ProxyGroups } from "@/components/proxy/proxy-groups";
 import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
+import { ProxySessionTraffic } from "@/components/proxy/proxy-session-traffic";
 import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons";
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
 import { useHideUnavailableNodes } from "@/components/proxy/use-hide-unavailable-nodes";
 import { closeLanConnections } from "@/utils/close-connections";
 import getSystem from "@/utils/get-system";
-import parseTraffic from "@/utils/parse-traffic";
 
 const MODES = ["rule", "global", "direct", "script", "offline"] as const;
 type Mode = (typeof MODES)[number];
@@ -126,24 +119,6 @@ const ProxyPage = () => {
   const { installServiceAndRestartCore } = useServiceInstaller();
   const { reinstallServiceAndRestartCore } = useServiceReinstaller();
   const { uninstallServiceAndRestartCore } = useServiceUninstaller();
-  const {
-    response: { data: connections },
-    sessionStartMs,
-  } = useConnectionData();
-
-  const nonDirectTraffic = useMemo(
-    () => computeNonDirectSessionTraffic(connections, sessionStartMs),
-    [connections, sessionStartMs],
-  );
-
-  const [downloadText, downloadUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.download),
-    [nonDirectTraffic.download],
-  );
-  const [uploadText, uploadUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.upload),
-    [nonDirectTraffic.upload],
-  );
 
   const modeList = useMemo(() => MODE_BUTTONS, []);
   const visible = useVisibility();
@@ -877,73 +852,7 @@ const ProxyPage = () => {
                 </Button>
               ))}
             </ButtonGroup>
-            <Tooltip title={t("proxies.page.tooltips.tunnelTraffic")}>
-              <Box
-                sx={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 0.25,
-                  ml: 0.5,
-                  px: 1,
-                  py: 0.5,
-                  borderRadius: 1,
-                  bgcolor: (theme) => alpha(theme.palette.divider, 0.08),
-                  border: (theme) =>
-                    `1px solid ${alpha(theme.palette.divider, 0.2)}`,
-                }}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 0.5,
-                    minWidth: 0,
-                  }}
-                >
-                  <ArrowDownwardRounded
-                    sx={{ fontSize: 16, color: "primary.main", flexShrink: 0 }}
-                  />
-                  <Typography
-                    variant="body2"
-                    color="text.primary"
-                    sx={{
-                      fontVariantNumeric: "tabular-nums",
-                      fontWeight: 600,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {downloadText} {downloadUnit}
-                  </Typography>
-                </Box>
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 0.5,
-                    minWidth: 0,
-                  }}
-                >
-                  <ArrowUpwardRounded
-                    sx={{
-                      fontSize: 16,
-                      color: "secondary.main",
-                      flexShrink: 0,
-                    }}
-                  />
-                  <Typography
-                    variant="body2"
-                    color="text.primary"
-                    sx={{
-                      fontVariantNumeric: "tabular-nums",
-                      fontWeight: 600,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {uploadText} {uploadUnit}
-                  </Typography>
-                </Box>
-              </Box>
-            </Tooltip>
+            <ProxySessionTraffic />
             <ProxySiteTestButtons mode={uiMode} selection={siteTestSelection} />
             <ProxyPageIpInfo
               localIp={preferredLanIpv4}
