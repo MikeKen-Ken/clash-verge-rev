@@ -1,4 +1,8 @@
-import { CheckCircleOutlineRounded, LabelOutlined } from "@mui/icons-material";
+import {
+  CheckCircleOutlineRounded,
+  LabelOutlined,
+  PushPinRounded,
+} from "@mui/icons-material";
 import {
   alpha,
   Box,
@@ -9,6 +13,7 @@ import {
   styled,
   SxProps,
   Theme,
+  useTheme,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { useCallback, useEffect, useReducer } from "react";
@@ -16,13 +21,14 @@ import { useCallback, useEffect, useReducer } from "react";
 import { BaseLoading } from "@/components/base";
 import { EffectiveDelayLabel } from "@/components/proxy/effective-delay-label";
 import {
-  PROXY_CARD_BG,
-  PROXY_CARD_HOVER_BG,
   PROXY_CARD_SELECTED_TEXT,
-  PROXY_CARD_TEXT,
-  PROXY_DELAY_TIMEOUT_COLOR,
+  proxyCardBg,
+  proxyCardBorder,
+  proxyCardHoverBg,
   proxyCardSelectedBg,
   proxyCardSelectedHoverBg,
+  proxyCardText,
+  proxyDelayTimeoutColor,
 } from "@/components/proxy/proxy-card-colors";
 import delayManager, {
   getGroupDelayTimeout,
@@ -130,6 +136,7 @@ export const ProxyItem = (props: Props) => {
     );
   });
 
+  const muiTheme = useTheme();
   const delayValue = delayState.delay;
   const delayText =
     delayValue > 0 ? delayManager.formatDelay(delayValue, timeout) : "";
@@ -150,11 +157,16 @@ export const ProxyItem = (props: Props) => {
         data-success={isSuccess ? "1" : "0"}
         onClick={() => onClick?.(proxy.name)}
         sx={[
-          { borderRadius: 1, position: "relative" },
+          { borderRadius: "12px", position: "relative" },
           (theme) => {
             const showDelay = delayValue > 0;
-            const selectedBg = proxyCardSelectedBg(theme.palette.mode);
-            const selectedHoverBg = proxyCardSelectedHoverBg(theme.palette.mode);
+            const mode = theme.palette.mode;
+            const cardBg = proxyCardBg(mode);
+            const cardHoverBg = proxyCardHoverBg(mode);
+            const cardBorder = proxyCardBorder(mode);
+            const cardText = proxyCardText(mode);
+            const selectedBg = proxyCardSelectedBg(mode);
+            const selectedHoverBg = proxyCardSelectedHoverBg(mode);
 
             return {
               "&:hover .the-check": { display: !showDelay ? "block" : "none" },
@@ -162,71 +174,87 @@ export const ProxyItem = (props: Props) => {
               "&:hover .the-icon": { display: "none" },
               "& .the-pin": {
                 position: "absolute",
-                fontSize: "12px",
-                top: "-5px",
-                right: "-5px",
+                top: 4,
+                right: 4,
+                opacity: 0.85,
               },
-              "& .MuiListItemText-secondary": { color: "inherit" },
-              backgroundColor: PROXY_CARD_BG,
-              color: PROXY_CARD_TEXT,
-              "&:hover": { backgroundColor: PROXY_CARD_HOVER_BG },
+              "& .MuiListItemText-primary": {
+                color: "inherit",
+                fontWeight: 600,
+                fontSize: "14px",
+                lineHeight: 1.3,
+              },
+              "& .MuiListItemText-secondary": {
+                color: "inherit",
+                opacity: 0.78,
+                mt: 0.25,
+              },
+              backgroundColor: cardBg,
+              border: `1px solid ${cardBorder}`,
+              color: cardText,
+              transition: "background-color 140ms ease, border-color 140ms ease",
+              "&:hover": { backgroundColor: cardHoverBg },
               "&.Mui-selected, &.Mui-selected:hover": {
                 backgroundColor: selectedBg,
+                borderColor: selectedBg,
                 color: PROXY_CARD_SELECTED_TEXT,
               },
               "&.Mui-selected:hover": {
                 backgroundColor: selectedHoverBg,
+                borderColor: selectedHoverBg,
               },
               marginBottom: "8px",
-              height: "48px",
-              "html[data-liquid-glass='1'] &": {
-                backgroundColor: "var(--glass-card-fill)",
-                border: "1px solid var(--glass-edge)",
-                backdropFilter: "blur(var(--glass-card-blur))",
-                WebkitBackdropFilter: "blur(var(--glass-card-blur))",
-                color: "var(--glass-text)",
-              },
-              "html[data-liquid-glass='1'] &.Mui-selected": {
-                backgroundColor: selectedBg,
-                color: PROXY_CARD_SELECTED_TEXT,
-              },
+              minHeight: "52px",
             };
           },
         ]}
       >
         <ListItemText
           title={itemDisplayName ?? proxy.name}
-          secondary={
-            <>
+          primary={
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                minWidth: 0,
+                overflow: "hidden",
+              }}
+            >
+              {showManualIcon && group.type?.toLowerCase() !== "fallback" && (
+                <LabelOutlined
+                  sx={{ fontSize: 14, mr: 0.5, flexShrink: 0, color: "inherit" }}
+                  titleAccess="manual"
+                />
+              )}
               <Box
+                component="span"
                 sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  marginRight: "8px",
-                  fontSize: "14px",
-                  color: "inherit",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
                 }}
               >
-                {showManualIcon && group.type?.toLowerCase() !== "fallback" && (
-                  <LabelOutlined
-                    sx={{ fontSize: 14, mr: 0.5, color: "inherit" }}
-                    titleAccess="manual"
-                  />
-                )}
                 {itemDisplayName ?? proxy.name}
                 {showType && proxy.now && !itemDisplayName && ` - ${proxy.now}`}
               </Box>
-              {showType && !!proxy.provider && (
-                <TypeBox>{proxy.provider}</TypeBox>
-              )}
-              {showType && <TypeBox>{proxy.type}</TypeBox>}
-              {showType && proxy.udp && <TypeBox>UDP</TypeBox>}
-              {showType && proxy.xudp && <TypeBox>XUDP</TypeBox>}
-              {showType && proxy.tfo && <TypeBox>TFO</TypeBox>}
-              {showType && proxy.mptcp && <TypeBox>MPTCP</TypeBox>}
-              {showType && proxy.smux && <TypeBox>SMUX</TypeBox>}
-            </>
+            </Box>
           }
+          secondary={
+            showType ? (
+              <Box component="span" sx={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center" }}>
+                {!!proxy.provider && <TypeBox>{proxy.provider}</TypeBox>}
+                <TypeBox>{proxy.type}</TypeBox>
+                {proxy.udp && <TypeBox>UDP</TypeBox>}
+                {proxy.xudp && <TypeBox>XUDP</TypeBox>}
+                {proxy.tfo && <TypeBox>TFO</TypeBox>}
+                {proxy.mptcp && <TypeBox>MPTCP</TypeBox>}
+                {proxy.smux && <TypeBox>SMUX</TypeBox>}
+              </Box>
+            ) : undefined
+          }
+          slotProps={{
+            secondary: { component: "div" },
+          }}
         />
 
         <ListItemIcon
@@ -278,7 +306,7 @@ export const ProxyItem = (props: Props) => {
               color={
                 delayManager.formatDelayColor(delayValue, timeout) ===
                 "error.main"
-                  ? PROXY_DELAY_TIMEOUT_COLOR
+                  ? proxyDelayTimeoutColor(muiTheme.palette.mode, selected)
                   : "inherit"
               }
               sx={({ palette }) => ({
@@ -300,9 +328,11 @@ export const ProxyItem = (props: Props) => {
           </Box>
         </ListItemIcon>
         {showManualIcon && group.type?.toLowerCase()?.includes("fallback") && (
-          <span className="the-pin" title="manual">
-            📌
-          </span>
+          <PushPinRounded
+            className="the-pin"
+            sx={{ fontSize: 13, color: "inherit" }}
+            titleAccess="manual"
+          />
         )}
       </ListItemButton>
     </ListItem>

@@ -10,7 +10,13 @@ import {
 } from "@/hooks/use-connection-data";
 import parseTraffic from "@/utils/parse-traffic";
 
-export const ProxySessionTraffic = memo(function ProxySessionTraffic() {
+interface Props {
+  compact?: boolean;
+}
+
+export const ProxySessionTraffic = memo(function ProxySessionTraffic({
+  compact = false,
+}: Props) {
   const { t } = useTranslation();
   const {
     response: { data: connections },
@@ -36,15 +42,17 @@ export const ProxySessionTraffic = memo(function ProxySessionTraffic() {
       <Box
         sx={{
           display: "flex",
-          flexDirection: "column",
-          gap: 0.25,
-          ml: 0.5,
+          flexDirection: compact ? "row" : "column",
+          alignItems: compact ? "center" : undefined,
+          justifyContent: compact ? "space-between" : undefined,
+          gap: compact ? 1 : 0.25,
+          ml: compact ? 0 : 0.5,
           px: 1,
-          py: 0.5,
-          borderRadius: 1,
-          bgcolor: (theme) => alpha(theme.palette.divider, 0.08),
+          py: compact ? 0.625 : 0.5,
+          borderRadius: "8px",
+          bgcolor: (theme) => alpha(theme.palette.divider, 0.06),
           border: (theme) =>
-            `1px solid ${alpha(theme.palette.divider, 0.2)}`,
+            `1px solid ${alpha(theme.palette.divider, 0.14)}`,
         }}
       >
         <Box

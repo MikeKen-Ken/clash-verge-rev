@@ -1,11 +1,10 @@
 import { alpha, createTheme, Theme as MuiTheme, Shadows } from "@mui/material";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   getCurrentWebviewWindow,
   WebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
 import { Theme as TauriOsTheme } from "@tauri-apps/api/window";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo } from "react";
 
 import { useVerge } from "@/hooks/use-verge";
 import { defaultDarkTheme, defaultTheme } from "@/pages/_theme";
@@ -27,23 +26,6 @@ const TOP_LEVEL_AT_RULES = [
   "@color-profile",
 ];
 let cssScopeSupport: boolean | null = null;
-
-const REMOTE_BACKGROUND = /^(url\(|https?:|data:|blob:|asset:)/i;
-
-const toBackgroundImageCss = (source: string): string => {
-  const trimmed = source.trim();
-  if (!trimmed) return "none";
-  if (REMOTE_BACKGROUND.test(trimmed)) {
-    return trimmed.startsWith("url(")
-      ? trimmed
-      : `url("${trimmed.replace(/"/g, "%22")}")`;
-  }
-  try {
-    return `url("${convertFileSrc(trimmed).replace(/"/g, "%22")}")`;
-  } catch {
-    return `url("${trimmed.replace(/"/g, "%22")}")`;
-  }
-};
 
 const canUseCssScope = () => {
   if (cssScopeSupport !== null) {
@@ -89,111 +71,6 @@ export const useCustomTheme = () => {
   const { theme_mode, theme_setting } = verge ?? {};
   const mode = useThemeMode();
   const setMode = useSetThemeMode();
-  const wallpaperList = useMemo(() => {
-    const images = (theme_setting?.background_images ?? []).filter(Boolean);
-    if (images.length > 0) return images;
-    return theme_setting?.background_image ? [theme_setting.background_image] : [];
-  }, [theme_setting?.background_image, theme_setting?.background_images]);
-  const [activeWallpaper, setActiveWallpaper] = useState(
-    () => wallpaperList[0] || "",
-  );
-  const activeWallpaperRef = useRef(activeWallpaper);
-  activeWallpaperRef.current = activeWallpaper;
-
-  useEffect(() => {
-    if (activeWallpaper && wallpaperList.includes(activeWallpaper)) return;
-    setActiveWallpaper(wallpaperList[0] || "");
-  }, [activeWallpaper, wallpaperList]);
-
-  useEffect(() => {
-    if (
-      theme_setting?.background_playback !== "random" ||
-      wallpaperList.length < 2
-    ) {
-      return;
-    }
-    const intervalMs =
-      Math.max(30, theme_setting.background_interval_seconds || 300) * 1000;
-
-    const pickNext = (prev: string) => {
-      if (wallpaperList.length < 2) return prev;
-      let next = prev;
-      let guard = 0;
-      while (next === prev && guard < 8) {
-        next = wallpaperList[Math.floor(Math.random() * wallpaperList.length)];
-        guard += 1;
-      }
-      return next;
-    };
-
-    // Decode the next image before swapping so WebView2 is less likely to
-    // blank the liquid-glass layer mid-rotation under backdrop-filter load.
-    let cancelled = false;
-    let pending: HTMLImageElement | null = null;
-
-    const resolveSrc = (path: string) => {
-      const trimmed = path.trim();
-      if (!trimmed) return "";
-      if (REMOTE_BACKGROUND.test(trimmed)) {
-        return trimmed.startsWith("url(") ? "" : trimmed;
-      }
-      try {
-        return convertFileSrc(trimmed);
-      } catch {
-        return trimmed;
-      }
-    };
-
-    const timer = window.setInterval(() => {
-      if (document.hidden || cancelled) return;
-      const prev = activeWallpaperRef.current;
-      const next = pickNext(prev);
-      if (next === prev) return;
-      const src = resolveSrc(next);
-      if (!src) {
-        setActiveWallpaper(next);
-        return;
-      }
-      pending?.removeAttribute("src");
-      const img = new Image();
-      pending = img;
-      img.decoding = "async";
-      img.onload = () => {
-        if (!cancelled && pending === img) {
-          setActiveWallpaper(next);
-        }
-      };
-      img.onerror = () => {
-        if (!cancelled && pending === img) {
-          setActiveWallpaper(next);
-        }
-      };
-      img.src = src;
-    }, intervalMs);
-    return () => {
-      cancelled = true;
-      pending?.removeAttribute("src");
-      pending = null;
-      window.clearInterval(timer);
-    };
-  }, [
-    theme_setting?.background_interval_seconds,
-    theme_setting?.background_playback,
-    wallpaperList,
-  ]);
-
-  const userBackgroundImage = activeWallpaper || wallpaperList[0] || "";
-  const hasUserBackground = wallpaperList.length > 0;
-
-  // Wallpaper URL changes must not rebuild the MUI theme / rewrite #verge-theme.
-  // Doing that every rotation (e.g. 60s) + liquid-glass blur has hung WebView2
-  // and blanked the background in production dumps.
-  useEffect(() => {
-    document.documentElement.style.setProperty(
-      "--user-background-image",
-      hasUserBackground ? toBackgroundImageCss(userBackgroundImage) : "none",
-    );
-  }, [userBackgroundImage, hasUserBackground]);
 
   useEffect(() => {
     if (theme_mode === "light" || theme_mode === "dark") {
@@ -281,12 +158,8 @@ export const useCustomTheme = () => {
           warning: { main: setting.warning_color || dt.warning_color },
           success: { main: setting.success_color || dt.success_color },
           text: {
-            primary: hasUserBackground
-              ? "#1c1c1c"
-              : setting.primary_text || dt.primary_text,
-            secondary: hasUserBackground
-              ? "rgba(28, 28, 28, 0.72)"
-              : setting.secondary_text || dt.secondary_text,
+            primary: setting.primary_text || dt.primary_text,
+            secondary: setting.secondary_text || dt.secondary_text,
           },
           background: {
             paper: dt.background_color,
@@ -315,10 +188,8 @@ export const useCustomTheme = () => {
           warning: { main: dt.warning_color },
           success: { main: dt.success_color },
           text: {
-            primary: hasUserBackground ? "#1c1c1c" : dt.primary_text,
-            secondary: hasUserBackground
-              ? "rgba(28, 28, 28, 0.72)"
-              : dt.secondary_text,
+            primary: dt.primary_text,
+            secondary: dt.secondary_text,
           },
           background: {
             paper: dt.background_color,
@@ -332,11 +203,13 @@ export const useCustomTheme = () => {
     const rootEle = document.documentElement;
     if (rootEle) {
       const backgroundColor =
-        mode === "light" ? "#ECECEC" : dt.background_color;
-      const selectColor = mode === "light" ? "#f5f5f5" : "#3E3E3E";
-      const scrollColor = mode === "light" ? "#90939980" : "#555555";
+        mode === "light" ? "#F4F6F9" : dt.background_color;
+      const selectColor = mode === "light" ? "#F1F5F9" : "#242B3A";
+      const scrollColor = mode === "light" ? "#94A3B880" : "#475569";
       const dividerColor =
-        mode === "light" ? "rgba(0, 0, 0, 0.06)" : "rgba(255, 255, 255, 0.06)";
+        mode === "light"
+          ? "rgba(15, 23, 42, 0.08)"
+          : "rgba(255, 255, 255, 0.08)";
       rootEle.style.setProperty("--divider-color", dividerColor);
       rootEle.style.setProperty("--background-color", backgroundColor);
       rootEle.style.setProperty("--selection-color", selectColor);
@@ -351,33 +224,19 @@ export const useCustomTheme = () => {
       );
       rootEle.style.setProperty(
         "--window-border-color",
-        mode === "light" ? "#cccccc" : "#1E1E1E",
+        mode === "light" ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)",
       );
       rootEle.style.setProperty(
         "--scrollbar-bg",
-        mode === "light" ? "#f1f1f1" : "#2E303D",
+        mode === "light" ? "#F1F5F9" : "#12151C",
       );
       rootEle.style.setProperty(
         "--scrollbar-thumb",
-        mode === "light" ? "#c1c1c1" : "#555555",
-      );
-      rootEle.style.setProperty(
-        "--background-blend-mode",
-        setting.background_blend_mode || "normal",
-      );
-      rootEle.style.setProperty(
-        "--background-opacity",
-        setting.background_opacity !== undefined
-          ? String(setting.background_opacity)
-          : "1",
+        mode === "light" ? "#CBD5E1" : "#334155",
       );
       rootEle.setAttribute("data-css-injection-root", "true");
       rootEle.setAttribute("data-theme-mode", mode === "light" ? "light" : "dark");
-      if (hasUserBackground) {
-        rootEle.setAttribute("data-liquid-glass", "1");
-      } else {
-        rootEle.removeAttribute("data-liquid-glass");
-      }
+      rootEle.removeAttribute("data-liquid-glass");
     }
 
     let styleElement = document.querySelector("style#verge-theme");
@@ -405,28 +264,20 @@ export const useCustomTheme = () => {
           border-radius: 4px;
         }
         ::-webkit-scrollbar-thumb:hover {
-          background-color: ${mode === "light" ? "#a1a1a1" : "#666666"};
+          background-color: ${mode === "light" ? "#94A3B8" : "#475569"};
         }
 
-        /* 背景图由 html[data-liquid-glass] 的固定层绘制，避免把整页 opacity 套到 UI 上 */
         body {
-          background-color: ${hasUserBackground ? "transparent" : "var(--background-color)"};
+          background-color: var(--background-color);
         }
 
         /* 修复可能的白色边框 */
         .MuiPaper-root {
-          border-color: ${hasUserBackground
-          ? "var(--glass-edge)"
-          : "var(--window-border-color)"} !important;
+          border-color: var(--window-border-color) !important;
         }
 
-        /* 液态玻璃开启时对话框走磨砂层，否则保持实色主题 */
         .MuiDialog-paper {
-          background-color: ${hasUserBackground
-          ? "transparent"
-          : mode === "light"
-            ? "#ffffff"
-            : "#2E303D"} !important;
+          background-color: ${mode === "light" ? "#ffffff" : "#1B202B"} !important;
         }
 
         /* 去掉布局层杂散描边，但保留菜单/弹出层阴影 */
@@ -442,7 +293,7 @@ export const useCustomTheme = () => {
     }
 
     return muiTheme;
-  }, [mode, theme_setting, hasUserBackground]);
+  }, [mode, theme_setting]);
 
   // 渐变色 DOM 注入：原本写在 useMemo 内的 setTimeout 没有清理，
   // 主题频繁切换/重算时会堆积回调，且可能在卸载后仍写 DOM。

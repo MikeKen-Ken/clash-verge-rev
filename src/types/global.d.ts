@@ -995,12 +995,6 @@ interface IVergeConfig {
     success_color?: string;
     font_family?: string;
     css_injection?: string;
-    background_image?: string;
-    background_images?: string[];
-    background_playback?: "fixed" | "random" | string;
-    background_interval_seconds?: number;
-    background_blend_mode?: string;
-    background_opacity?: number;
   };
   auto_close_connection?: boolean;
   auto_check_update?: boolean;

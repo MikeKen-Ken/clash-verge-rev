@@ -747,23 +747,47 @@ const ConnectionsPage = () => {
             {lanDeviceItems.map((device) => (
               <Box
                 key={device.sourceIp}
-                sx={{
-                  border: "1px solid",
-                  borderColor: "divider",
-                  borderRadius: 1,
-                  p: 1.25,
+                sx={(theme) => ({
+                  bgcolor:
+                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
+                  border: `1px solid ${theme.palette.divider}`,
+                  borderRadius: "12px",
+                  p: 1.5,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 0.5,
-                }}
+                  gap: 0.625,
+                })}
               >
-                <Typography variant="body2" fontWeight={700}>
-                  {device.sourceIp}
-                </Typography>
+                <Box
+                  sx={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 1,
+                  }}
+                >
+                  <Typography variant="body2" fontWeight={700}>
+                    {device.sourceIp}
+                  </Typography>
+                  <Box
+                    component="span"
+                    sx={(theme) => ({
+                      px: 0.875,
+                      py: 0.125,
+                      borderRadius: "999px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      bgcolor: `${theme.palette.success.main}1A`,
+                      color: theme.palette.success.main,
+                    })}
+                  >
+                    Active
+                  </Box>
+                </Box>
                 <Typography variant="caption" color="text.secondary">
                   Connections: {device.connectionCount}
                 </Typography>
-                <Typography variant="caption" color="text.secondary">
+                <Typography variant="caption" color="text.secondary" noWrap>
                   Latest host: {device.latestHost || "-"}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
@@ -777,6 +801,7 @@ const ConnectionsPage = () => {
                     size="small"
                     color="info"
                     variant="outlined"
+                    sx={{ borderRadius: "8px" }}
                     onClick={() => onDisconnectDevice(device.sourceIp)}
                   >
                     Disconnect device
@@ -785,6 +810,7 @@ const ConnectionsPage = () => {
                     size="small"
                     color="warning"
                     variant="outlined"
+                    sx={{ borderRadius: "8px" }}
                     onClick={() => onDisableDevice(device.sourceIp)}
                   >
                     Disable device
@@ -795,22 +821,44 @@ const ConnectionsPage = () => {
             {blockedLanIps.map((ip) => (
               <Box
                 key={`blocked-${ip}`}
-                sx={{
+                sx={(theme) => ({
+                  bgcolor:
+                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
                   border: "1px dashed",
                   borderColor: "warning.main",
-                  borderRadius: 1,
-                  p: 1.25,
+                  borderRadius: "12px",
+                  p: 1.5,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 0.5,
-                }}
+                  gap: 0.625,
+                })}
               >
-                <Typography variant="body2" fontWeight={700}>
-                  {ip}
-                </Typography>
-                <Typography variant="caption" color="warning.main">
-                  Disabled
-                </Typography>
+                <Box
+                  sx={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 1,
+                  }}
+                >
+                  <Typography variant="body2" fontWeight={700}>
+                    {ip}
+                  </Typography>
+                  <Box
+                    component="span"
+                    sx={(theme) => ({
+                      px: 0.875,
+                      py: 0.125,
+                      borderRadius: "999px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      bgcolor: `${theme.palette.warning.main}1A`,
+                      color: theme.palette.warning.main,
+                    })}
+                  >
+                    Disabled
+                  </Box>
+                </Box>
                 <Typography variant="caption" color="text.secondary">
                   Last used: {(() => {
                     const ts = blockedLastUsedMap.get(ip) ?? 0;
@@ -824,6 +872,7 @@ const ConnectionsPage = () => {
                     size="small"
                     color="info"
                     variant="outlined"
+                    sx={{ borderRadius: "8px" }}
                     onClick={() => onEnableDevice(ip)}
                   >
                     Remove disable
@@ -834,19 +883,43 @@ const ConnectionsPage = () => {
             {disconnectedDeviceItems.map((item) => (
               <Box
                 key={`disconnected-${item.ip}`}
-                sx={{
-                  border: "1px dashed",
-                  borderColor: "text.disabled",
-                  borderRadius: 1,
-                  p: 1.25,
+                sx={(theme) => ({
+                  bgcolor:
+                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
+                  border: `1px dashed ${theme.palette.divider}`,
+                  borderRadius: "12px",
+                  p: 1.5,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 0.5,
-                }}
+                  gap: 0.625,
+                })}
               >
-                <Typography variant="body2" fontWeight={700}>
-                  {item.ip}
-                </Typography>
+                <Box
+                  sx={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 1,
+                  }}
+                >
+                  <Typography variant="body2" fontWeight={700}>
+                    {item.ip}
+                  </Typography>
+                  <Box
+                    component="span"
+                    sx={(theme) => ({
+                      px: 0.875,
+                      py: 0.125,
+                      borderRadius: "999px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      bgcolor: `${theme.palette.text.secondary}1A`,
+                      color: theme.palette.text.secondary,
+                    })}
+                  >
+                    {item.status === "silent" ? "Idle" : "Disconnected"}
+                  </Box>
+                </Box>
                 <Typography variant="caption" color="text.secondary">
                   {item.status === "silent" ? "Idle (connection remains)" : "Disconnected"}
                 </Typography>
@@ -858,6 +931,7 @@ const ConnectionsPage = () => {
                     size="small"
                     color="info"
                     variant="outlined"
+                    sx={{ borderRadius: "8px" }}
                     onClick={() => onDisconnectDevice(item.ip)}
                   >
                     Disconnect device
@@ -866,6 +940,7 @@ const ConnectionsPage = () => {
                     size="small"
                     color="warning"
                     variant="outlined"
+                    sx={{ borderRadius: "8px" }}
                     onClick={() => onDisableDevice(item.ip)}
                   >
                     Disable device

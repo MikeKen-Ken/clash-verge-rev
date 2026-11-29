@@ -1,4 +1,8 @@
-import { CheckCircleOutlineRounded, LabelOutlined } from "@mui/icons-material";
+import {
+  CheckCircleOutlineRounded,
+  LabelOutlined,
+  PushPinRounded,
+} from "@mui/icons-material";
 import { alpha, styled } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { memo, useCallback, useEffect, useReducer } from "react";
@@ -6,13 +10,14 @@ import { memo, useCallback, useEffect, useReducer } from "react";
 import { BaseLoading } from "@/components/base";
 import { EffectiveDelayLabel } from "@/components/proxy/effective-delay-label";
 import {
-  PROXY_CARD_BG,
-  PROXY_CARD_HOVER_BG,
   PROXY_CARD_SELECTED_TEXT,
-  PROXY_CARD_TEXT,
-  PROXY_DELAY_TIMEOUT_COLOR,
+  proxyCardBg,
+  proxyCardBorder,
+  proxyCardHoverBg,
   proxyCardSelectedBg,
   proxyCardSelectedHoverBg,
+  proxyCardText,
+  proxyDelayTimeoutColor,
 } from "@/components/proxy/proxy-card-colors";
 import delayManager, {
   getGroupDelayTimeout,
@@ -209,9 +214,11 @@ function ProxyItemMiniInner(props: Props) {
         <EffectiveDelayLabel proxyName={proxyName} selected={selected} />
       </CellSide>
       {showManualIcon && groupType.includes("fallback") && (
-        <span className="the-pin" title="manual">
-          📌
-        </span>
+        <PushPinRounded
+          className="the-pin"
+          sx={{ fontSize: 13, color: "inherit" }}
+          titleAccess="manual"
+        />
       )}
     </CellButton>
   );
@@ -244,8 +251,15 @@ function miniPropsEqual(prev: Props, next: Props) {
 export const ProxyItemMini = memo(ProxyItemMiniInner, miniPropsEqual);
 
 const CellButton = styled("button")(({ theme }) => {
-  const selectedBg = proxyCardSelectedBg(theme.palette.mode);
-  const selectedHoverBg = proxyCardSelectedHoverBg(theme.palette.mode);
+  const mode = theme.palette.mode;
+  const cardBg = proxyCardBg(mode);
+  const cardHoverBg = proxyCardHoverBg(mode);
+  const cardBorder = proxyCardBorder(mode);
+  const cardText = proxyCardText(mode);
+  const selectedBg = proxyCardSelectedBg(mode);
+  const selectedHoverBg = proxyCardSelectedHoverBg(mode);
+  const timeoutColor = proxyDelayTimeoutColor(mode, false);
+  const selectedTimeoutColor = proxyDelayTimeoutColor(mode, true);
   return {
     position: "relative",
     display: "flex",
@@ -254,41 +268,36 @@ const CellButton = styled("button")(({ theme }) => {
     width: "100%",
     height: 56,
     margin: 0,
-    padding: "0 8px 0 12px",
-    border: "none",
+    padding: "0 10px 0 12px",
+    border: `1px solid ${cardBorder}`,
     borderRadius: 12,
     cursor: "pointer",
     textAlign: "left",
-    color: PROXY_CARD_TEXT,
-    backgroundColor: PROXY_CARD_BG,
-    "&:hover": { backgroundColor: PROXY_CARD_HOVER_BG },
+    color: cardText,
+    backgroundColor: cardBg,
+    transition: "background-color 140ms ease, border-color 140ms ease",
+    "&:hover": { backgroundColor: cardHoverBg },
     "&[data-selected='1']": {
       backgroundColor: selectedBg,
+      borderColor: selectedBg,
       color: PROXY_CARD_SELECTED_TEXT,
     },
     "&[data-selected='1']:hover": {
       backgroundColor: selectedHoverBg,
+      borderColor: selectedHoverBg,
     },
-    "& [data-tone='error']": { color: PROXY_DELAY_TIMEOUT_COLOR },
-    "html[data-liquid-glass='1'] &": {
-      backgroundColor: "var(--glass-card-fill)",
-      border: "1px solid var(--glass-edge)",
-      backdropFilter: "blur(var(--glass-card-blur))",
-      WebkitBackdropFilter: "blur(var(--glass-card-blur))",
-      color: "var(--glass-text)",
-    },
-    "html[data-liquid-glass='1'] &[data-selected='1']": {
-      backgroundColor: selectedBg,
-      color: PROXY_CARD_SELECTED_TEXT,
+    "& [data-tone='error']": { color: timeoutColor },
+    "&[data-selected='1'] [data-tone='error']": {
+      color: selectedTimeoutColor,
     },
     "& .the-check": { display: "none" },
     "&[data-has-delay='0']:hover .the-check": { display: "block" },
     "&:hover .the-icon": { display: "none" },
     "& .the-pin": {
       position: "absolute",
-      fontSize: "12px",
-      top: "-5px",
-      right: "-5px",
+      top: 4,
+      right: 4,
+      opacity: 0.85,
     },
   };
 });

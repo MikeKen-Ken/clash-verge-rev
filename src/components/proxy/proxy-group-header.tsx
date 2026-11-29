@@ -40,7 +40,6 @@ export const ProxyGroupHeader = ({
   const enable_group_icon = verge?.enable_group_icon ?? true;
   const mode = useThemeMode();
   const isDark = mode !== "light";
-  const itembackgroundcolor = isDark ? "#282A36" : "transparent";
   const iconCachePath = useIconCache({
     icon: group.icon,
     cacheKey: group.name.replaceAll(" ", ""),
@@ -62,12 +61,19 @@ export const ProxyGroupHeader = ({
     <ListItemButton
       dense
       className="proxy-group-header"
-      style={{
-        background: itembackgroundcolor,
+      sx={(theme) => ({
+        backgroundColor: isDark ? "#1B202B" : "#FFFFFF",
+        border: `1px solid ${
+          isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)"
+        }`,
         minHeight: 56,
         margin: "8px 8px",
-        borderRadius: "8px",
-      }}
+        borderRadius: "12px",
+        "&:hover": {
+          backgroundColor: isDark ? "#242B3A" : "#F8FAFC",
+        },
+        color: theme.palette.text.primary,
+      })}
       onClick={() => onHeadState(group.name, { open: !headState?.open })}
     >
       {enable_group_icon &&
@@ -145,7 +151,7 @@ export const ProxyGroupHeader = ({
         slotProps={{
           secondary: {
             component: "div",
-            sx: { display: "flex", alignItems: "center", color: "#ccc" },
+            sx: { display: "flex", alignItems: "center", color: "text.secondary" },
           },
         }}
       />
@@ -173,13 +179,13 @@ const StyledPrimary = styled("span")`
   text-overflow: ellipsis;
   white-space: nowrap;
 `;
-const StyledSubtitle = styled("span")`
-  font-size: 13px;
-  overflow: hidden;
-  color: text.secondary;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-`;
+const StyledSubtitle = styled("span")(({ theme }) => ({
+  fontSize: 13,
+  overflow: "hidden",
+  color: theme.palette.text.secondary,
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+}));
 
 const StyledTypeBox = styled(Box)(({ theme }) => ({
   display: "inline-block",

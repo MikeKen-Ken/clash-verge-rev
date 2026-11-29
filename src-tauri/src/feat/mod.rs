@@ -8,7 +8,6 @@ mod profile_update_outcome;
 mod proxy;
 mod proxy_mode;
 mod ui_preferences;
-mod wallpapers;
 mod window;
 
 // Re-export all functions from modules
@@ -20,5 +19,4 @@ pub use profile::*;
 pub use proxy::*;
 pub use proxy_mode::*;
 pub use ui_preferences::*;
-pub use wallpapers::*;
 pub use window::*;

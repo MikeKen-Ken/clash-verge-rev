@@ -1,28 +1,35 @@
-export const PROXY_CARD_BG = "#ffffff";
-export const PROXY_CARD_HOVER_BG = "#f2f2f2";
-export const PROXY_CARD_TEXT = "#1c1c1c";
+export const PROXY_CARD_SELECTED_TEXT = "#FFFFFF";
 
-/**
- * Android selected node fill: `color_clash_light` / `color_clash_dark`
- * in design/src/main/res/values/colors.xml. Text is `colorOnPrimary` (white).
- */
-export const PROXY_CARD_SELECTED_BG_LIGHT = "#1e4376";
-export const PROXY_CARD_SELECTED_HOVER_BG_LIGHT = "#27548f";
-export const PROXY_CARD_SELECTED_BG_DARK = "#1976d2";
-export const PROXY_CARD_SELECTED_HOVER_BG_DARK = "#1e88e5";
-export const PROXY_CARD_SELECTED_TEXT = "#ffffff";
+export function proxyCardBg(mode: string): string {
+  return mode === "dark" ? "#1B202B" : "#FFFFFF";
+}
 
-/** Android `Color.RED` for a timeout delay. A usable delay uses the card text color. */
-export const PROXY_DELAY_TIMEOUT_COLOR = "#ff0000";
+export function proxyCardHoverBg(mode: string): string {
+  return mode === "dark" ? "#242B3A" : "#F1F5F9";
+}
+
+export function proxyCardBorder(mode: string): string {
+  return mode === "dark"
+    ? "rgba(255, 255, 255, 0.08)"
+    : "rgba(15, 23, 42, 0.08)";
+}
+
+export function proxyCardText(mode: string): string {
+  return mode === "dark" ? "#F1F5F9" : "#0F172A";
+}
 
 export function proxyCardSelectedBg(mode: string): string {
-  return mode === "dark"
-    ? PROXY_CARD_SELECTED_BG_DARK
-    : PROXY_CARD_SELECTED_BG_LIGHT;
+  return mode === "dark" ? "#2563EB" : "#1E4E8C";
 }
 
 export function proxyCardSelectedHoverBg(mode: string): string {
-  return mode === "dark"
-    ? PROXY_CARD_SELECTED_HOVER_BG_DARK
-    : PROXY_CARD_SELECTED_HOVER_BG_LIGHT;
+  return mode === "dark" ? "#3B82F6" : "#1D4ED8";
+}
+
+export function proxyDelayTimeoutColor(
+  mode: string,
+  selected: boolean,
+): string {
+  if (selected) return "#FCA5A5";
+  return mode === "dark" ? "#F87171" : "#DC2626";
 }

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { showNotice } from "@/services/notice-service";
 
 interface Props {
+  compact?: boolean;
   localIp?: string;
   /** 局域网连接已开启时高亮，并展示可复制的 ip:port */
   allowLan?: boolean;
@@ -22,6 +23,7 @@ const buildEndpoints = (localIp: string | undefined, ports: number[]): string[] 
 };
 
 export const ProxyPageIpInfo = ({
+  compact = false,
   localIp,
   allowLan = false,
   ports = [],
@@ -47,21 +49,24 @@ export const ProxyPageIpInfo = ({
   });
 
   const cardSx = {
-    ml: 0.5,
+    ml: compact ? 0 : 0.5,
     px: 1,
     py: 0.5,
-    borderRadius: 1,
-    minWidth: 160,
+    borderRadius: "8px",
+    minWidth: compact ? 0 : 160,
+    width: compact ? "100%" : undefined,
+    boxSizing: "border-box" as const,
+    justifyContent: compact ? "space-between" : undefined,
     transition: "background-color 0.2s ease, border-color 0.2s ease",
     bgcolor: (theme: Theme) =>
       allowLan
         ? alpha(theme.palette.primary.main, 0.12)
-        : alpha(theme.palette.divider, 0.08),
+        : alpha(theme.palette.divider, 0.06),
     border: (theme: Theme) =>
       `1px solid ${
         allowLan
           ? alpha(theme.palette.primary.main, 0.45)
-          : alpha(theme.palette.divider, 0.2)
+          : alpha(theme.palette.divider, 0.14)
       }`,
   };
 
@@ -107,9 +112,14 @@ export const ProxyPageIpInfo = ({
           <Typography
             variant="caption"
             color={allowLan ? "primary.main" : "text.secondary"}
-            sx={{ whiteSpace: "nowrap", flexShrink: 0, minWidth: 44 }}
+            sx={{
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+              minWidth: compact ? undefined : 44,
+              fontSize: compact ? 11 : undefined,
+            }}
           >
-            Local IP
+            {compact ? "LAN" : "Local IP"}
           </Typography>
           {endpoints.length > 1 ? (
             <Box
@@ -134,6 +144,7 @@ export const ProxyPageIpInfo = ({
                   sx={{
                     fontFamily: "monospace",
                     fontVariantNumeric: "tabular-nums",
+                    fontSize: compact ? 12 : undefined,
                     fontWeight: 600,
                     whiteSpace: "nowrap",
                     cursor: "pointer",
@@ -151,8 +162,11 @@ export const ProxyPageIpInfo = ({
               sx={{
                 fontFamily: "monospace",
                 fontVariantNumeric: "tabular-nums",
+                fontSize: compact ? 12 : undefined,
                 fontWeight: 600,
                 whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
               }}
             >
               {displayText}

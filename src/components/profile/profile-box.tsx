@@ -7,13 +7,17 @@ export const ProfileBox = styled(Box)(({
   const { mode, primary, text } = theme.palette;
   const key = `${mode}-${!!selected}`;
 
-  const backgroundColor = mode === "light" ? "transparent" : "#282A36";
+  const backgroundColor = mode === "light" ? "#FFFFFF" : "#1B202B";
+  const borderColor =
+    mode === "light"
+      ? "rgba(15, 23, 42, 0.08)"
+      : "rgba(255, 255, 255, 0.08)";
 
   const color = {
     "light-true": text.secondary,
     "light-false": text.secondary,
-    "dark-true": alpha(text.secondary, 0.65),
-    "dark-false": alpha(text.secondary, 0.65),
+    "dark-true": alpha(text.secondary, 0.78),
+    "dark-false": alpha(text.secondary, 0.78),
   }[key]!;
 
   const h2color = {
@@ -26,16 +30,14 @@ export const ProfileBox = styled(Box)(({
   const borderSelect = {
     "light-true": {
       borderLeft: `3px solid ${primary.main}`,
-      width: `calc(100% + 3px)`,
-      marginLeft: `-3px`,
+      width: "100%",
     },
     "light-false": {
       width: "100%",
     },
     "dark-true": {
       borderLeft: `3px solid ${primary.main}`,
-      width: `calc(100% + 3px)`,
-      marginLeft: `-3px`,
+      width: "100%",
     },
     "dark-false": {
       width: "100%",
@@ -47,20 +49,13 @@ export const ProfileBox = styled(Box)(({
     display: "block",
     cursor: "pointer",
     textAlign: "left",
-    padding: "8px 16px",
+    padding: "10px 16px",
     boxSizing: "border-box",
     backgroundColor,
+    border: `1px solid ${borderColor}`,
     ...borderSelect,
-    borderRadius: "8px",
+    borderRadius: "12px",
     color,
     "& h2": { color: h2color },
-    "html[data-liquid-glass='1'] &": {
-      backgroundColor: "var(--glass-card-fill)",
-      border: "1px solid var(--glass-edge)",
-      backdropFilter: "blur(var(--glass-card-blur))",
-      WebkitBackdropFilter: "blur(var(--glass-card-blur))",
-      color: "var(--glass-text)",
-      "& h2": { color: "var(--glass-text)" },
-    },
   };
 });

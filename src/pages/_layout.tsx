@@ -26,6 +26,7 @@ import { LogDataProvider } from "@/providers/log-data-provider";
 import { LayoutItem } from "@/components/layout/layout-item";
 import { NoticeManager } from "@/components/layout/notice-manager";
 import { SidebarBrand } from "@/components/layout/sidebar-brand";
+import { SidebarStatusCard } from "@/components/layout/sidebar-status-card";
 import { WindowControls } from "@/components/layout/window-controller";
 import { useCloseAllWithDelayCheck } from "@/hooks/use-close-all-with-delay-check";
 import { useFallbackSwitchNotify } from "@/hooks/use-fallback-switch-notify";
@@ -295,11 +296,7 @@ const Layout = () => {
           }}
           sx={[
             ({ palette }) => ({
-              bgcolor:
-                verge?.theme_setting?.background_image ||
-                (verge?.theme_setting?.background_images?.length ?? 0) > 0
-                  ? "transparent"
-                  : palette.background.paper,
+              bgcolor: palette.background.paper,
             }),
             OS === "linux"
               ? {
@@ -389,6 +386,8 @@ const Layout = () => {
                   })}
                 </List>
               )}
+
+              <SidebarStatusCard />
 
               <Menu
                 open={Boolean(menuContextPosition)}

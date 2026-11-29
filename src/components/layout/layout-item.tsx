@@ -72,8 +72,8 @@ export const LayoutItem = (props: Props) => {
           width: "100%",
           maxWidth: 250,
           mx: "auto",
-          py: 0.5,
-          px: 0,
+          py: 0.375,
+          px: navCollapsed ? 0 : 1.5,
         },
         isDragging ? { opacity: 0.78 } : {},
       ]}
@@ -83,48 +83,63 @@ export const LayoutItem = (props: Props) => {
         {...(dragHandleProps ?? {})}
         sx={[
           {
-            borderRadius: 2.5,
+            borderRadius: "10px",
             position: "relative",
             display: "flex",
             width: "100%",
-            minHeight: 44,
+            minHeight: 42,
             boxSizing: "border-box",
-            justifyContent: "center",
+            justifyContent: navCollapsed ? "center" : "flex-start",
             alignItems: "center",
-            gap: 1,
+            gap: 1.5,
             m: 0,
-            px: 0,
-            py: 1,
+            px: navCollapsed ? 0 : 1.5,
+            py: 0.875,
             cursor: draggable ? "grab" : "pointer",
             transition: "background-color 160ms ease",
             "&:active": draggable ? { cursor: "grabbing" } : {},
             "& .MuiListItemText-root": {
               m: 0,
-              flex: "0 0 auto",
-              textAlign: "center",
+              flex: "1 1 auto",
+              textAlign: "left",
             },
             "& .MuiListItemText-primary": {
               color: "text.primary",
-              fontWeight: "700",
+              fontWeight: 600,
+              fontSize: "14px",
             },
           },
           ({ palette: { mode, primary } }) => {
             const bgcolor =
               mode === "light"
-                ? alpha(primary.main, 0.15)
-                : alpha(primary.main, 0.35);
-            const color = mode === "light" ? "#1f1f1f" : "#ffffff";
+                ? alpha(primary.main, 0.12)
+                : alpha(primary.main, 0.24);
+            const color = mode === "light" ? primary.main : "#FFFFFF";
             return {
-              "&.Mui-selected": { bgcolor },
-              "&.Mui-selected:hover": { bgcolor },
-              "&.Mui-selected .MuiListItemText-primary": { color },
-              "html[data-liquid-glass='1'] & .MuiListItemText-primary": {
-                color: "var(--glass-text)",
+              "&.Mui-selected": {
+                bgcolor,
+                ...(navCollapsed
+                  ? {}
+                  : {
+                      "&::before": {
+                        content: '""',
+                        position: "absolute",
+                        left: 0,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        width: 3,
+                        height: 20,
+                        borderRadius: "0 3px 3px 0",
+                        backgroundColor: primary.main,
+                      },
+                    }),
               },
-              "html[data-liquid-glass='1'] &.Mui-selected .MuiListItemText-primary":
-                {
-                  color: "var(--glass-text)",
-                },
+              "&.Mui-selected:hover": { bgcolor },
+              "&.Mui-selected .MuiListItemIcon-root": { color },
+              "&.Mui-selected .MuiListItemText-primary": {
+                color,
+                fontWeight: 700,
+              },
             };
           },
         ]}

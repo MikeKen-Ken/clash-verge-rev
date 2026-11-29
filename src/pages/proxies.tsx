@@ -1,11 +1,6 @@
-import BuildRounded from "@mui/icons-material/BuildRounded";
-import DeleteForeverRounded from "@mui/icons-material/DeleteForeverRounded";
-import DeleteSweepRounded from "@mui/icons-material/DeleteSweepRounded";
-import DnsRounded from "@mui/icons-material/DnsRounded";
 import NetworkCheckRounded from "@mui/icons-material/NetworkCheckRounded";
+import QueryStatsRounded from "@mui/icons-material/QueryStatsRounded";
 import RefreshRounded from "@mui/icons-material/RefreshRounded";
-import ReplayRounded from "@mui/icons-material/ReplayRounded";
-import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import {
@@ -15,9 +10,6 @@ import {
   FormControl,
   FormControlLabel,
   IconButton,
-  ListItemIcon,
-  ListItemText,
-  Menu,
   MenuItem,
   Select,
   Switch,
@@ -39,7 +31,7 @@ import { GuardState } from "@/components/setting/mods/guard-state";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 import { resetConnectionTrafficSession } from "@/hooks/use-connection-data";
 import { useClash } from "@/hooks/use-clash";
-import { useNetworkInterfaces } from "@/hooks/use-network";
+import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
 import { useServiceInstaller } from "@/hooks/use-service-installer";
 import { useServiceReinstaller } from "@/hooks/use-service-reinstaller";
 import { useServiceUninstaller } from "@/hooks/use-service-uninstaller";
@@ -53,10 +45,8 @@ import {
   openWindowsFirewallAllowedAppsSettings,
   patchClashMode,
   patchRuntimeConfig,
-  refreshLanPort,
 } from "@/services/cmds";
 import {
-  DELAY_CHECK_CONCURRENCY_PRESETS,
   getDelayCheckConcurrency,
   setDelayCheckConcurrency,
 } from "@/services/delay";
@@ -74,6 +64,7 @@ import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
 import { ProxySessionTraffic } from "@/components/proxy/proxy-session-traffic";
 import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons";
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
+import { ProxyToolsPopover } from "@/components/proxy/proxy-tools-popover";
 import { useHideUnavailableNodes } from "@/components/proxy/use-hide-unavailable-nodes";
 import { closeLanConnections } from "@/utils/close-connections";
 import getSystem from "@/utils/get-system";
@@ -93,10 +84,6 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 250;
 const HEALTH_CHECK_PRESETS = [250, 300, 500, 1000, 3000, 5000] as const;
 
 const STORAGE_KEY_UI_MODE = "proxies_ui_mode";
-const WIFI_INTERFACE_NAME_RE = /wi-?fi|wlan|wireless/i;
-const ETHERNET_INTERFACE_NAME_RE = /ethernet|eth|en\d/i;
-const VIRTUAL_INTERFACE_NAME_RE =
-  /vpn|tun|tap|tailscale|wireguard|wg|v2ray|utun|ppp|loopback|virtual|vmware|hyper-v|vbox|docker|zerotier/i;
 
 const IS_WINDOWS = getSystem() === "windows";
 
@@ -113,7 +100,12 @@ const ProxyPage = () => {
     useAppData();
   const { verge, patchVerge, mutateVerge } = useVerge();
   const { clash, mutateClash } = useClash();
-  const { networkInterfaces } = useNetworkInterfaces();
+  const {
+    allowLan,
+    preferredLanIpv4,
+    lanListenPorts,
+    handleRefreshLanPort,
+  } = useLanEndpoints();
   const { isServiceOk, isTunModeAvailable, mutateSystemState } =
     useSystemState();
   const { installServiceAndRestartCore } = useServiceInstaller();
@@ -155,12 +147,7 @@ const ProxyPage = () => {
     }
   });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [serviceMenuAnchor, setServiceMenuAnchor] =
-    useState<null | HTMLElement>(null);
   const [regionSelectOpen, setRegionSelectOpen] = useState(false);
-  const [healthTimeoutSelectOpen, setHealthTimeoutSelectOpen] = useState(false);
-  const [delayConcurrencySelectOpen, setDelayConcurrencySelectOpen] =
-    useState(false);
 
   const availableRegions = useMemo(
     () => listAvailableRegionsFromProxyGroups(proxiesData?.groups ?? []),
@@ -241,70 +228,12 @@ const ProxyPage = () => {
     };
   }, [refreshProxy, visible]);
 
-  const { enable_tun_mode } = verge ?? {};
-  const allowLan = clash?.["allow-lan"] ?? false;
+  const { enable_tun_mode, collapse_navbar: navCollapsed } = verge ?? {};
   const strictRoute = clash?.tun?.["strict-route"] ?? true;
   const proxyAdsBlockEnabled = clash?.["proxy-ads-block"] ?? true;
-  const mixedPort = clash?.["mixed-port"];
-  const httpPort = clash?.port;
-  const socksPort = clash?.["socks-port"];
-
-  const preferredLanIpv4 = useMemo(() => {
-    const scoreInterface = (name: string) => {
-      const lowered = name.toLowerCase();
-      if (VIRTUAL_INTERFACE_NAME_RE.test(lowered)) return 100;
-      if (WIFI_INTERFACE_NAME_RE.test(lowered)) return 0;
-      if (ETHERNET_INTERFACE_NAME_RE.test(lowered)) return 1;
-      return 10;
-    };
-
-    const orderedInterfaces = [...networkInterfaces].sort((a, b) => {
-      const scoreDiff = scoreInterface(a.name) - scoreInterface(b.name);
-      if (scoreDiff !== 0) return scoreDiff;
-      return a.name.localeCompare(b.name);
-    });
-
-    for (const iface of orderedInterfaces) {
-      if (VIRTUAL_INTERFACE_NAME_RE.test(iface.name.toLowerCase())) continue;
-      for (const addr of iface.addr) {
-        const ip = addr.V4?.ip;
-        if (!ip) continue;
-        if (ip === "127.0.0.1" || ip.startsWith("169.254.")) continue;
-        return ip;
-      }
-    }
-    return undefined;
-  }, [networkInterfaces]);
-
-  /** 局域网对外可连端口，供本机 IP 区在 allow-lan 开启时展示 */
-  const lanListenPorts = useMemo(() => {
-    const ports: number[] = [];
-    if (mixedPort) ports.push(mixedPort);
-    if (verge?.verge_http_enabled && httpPort) ports.push(httpPort);
-    if (verge?.verge_socks_enabled && socksPort) ports.push(socksPort);
-    return Array.from(new Set(ports));
-  }, [
-    mixedPort,
-    httpPort,
-    socksPort,
-    verge?.verge_http_enabled,
-    verge?.verge_socks_enabled,
-  ]);
 
   const handleRefreshProxy = useLockFn(async () => {
     await refreshProxy();
-  });
-
-  const handleRefreshLanPort = useLockFn(async () => {
-    try {
-      const port = await refreshLanPort();
-      await Promise.all([mutateClash(), mutateVerge()]);
-      showNotice.success(
-        `LAN port changed to ${port}. Devices need the new address to connect.`,
-      );
-    } catch (err) {
-      showNotice.error(err);
-    }
   });
 
   // 每次切回/打开该页面时，立即刷新一次，避免进入界面未及时更新数据
@@ -360,10 +289,7 @@ const ProxyPage = () => {
     await patchVerge({ enable_tun_mode: value });
   });
 
-  const closeServiceMenu = () => setServiceMenuAnchor(null);
-
   const onInstallService = useLockFn(async () => {
-    closeServiceMenu();
     try {
       await installServiceAndRestartCore();
       await mutateSystemState();
@@ -373,7 +299,6 @@ const ProxyPage = () => {
   });
 
   const onReinstallService = useLockFn(async () => {
-    closeServiceMenu();
     try {
       await reinstallServiceAndRestartCore();
       await mutateSystemState();
@@ -383,7 +308,6 @@ const ProxyPage = () => {
   });
 
   const onUninstallService = useLockFn(async () => {
-    closeServiceMenu();
     try {
       if (verge?.enable_tun_mode) {
         await handleTunToggle(false);
@@ -418,9 +342,30 @@ const ProxyPage = () => {
       }}
       title={t("proxies.page.title.default")}
       header={
-        <Box display="flex" alignItems="center" gap={2} flexWrap="wrap">
-          <Box display="flex" alignItems="center" gap={2} flexWrap="wrap">
-            <Box display="flex" alignItems="center" gap={0.25}>
+        <Box
+          display="flex"
+          alignItems="center"
+          justifyContent="space-between"
+          gap={1.5}
+          flexWrap="wrap"
+          width="100%"
+        >
+          <Box display="flex" alignItems="center" gap={1.5} flexWrap="wrap">
+            <ButtonGroup size="small">
+              {modeList.map((mode) => (
+                <Button
+                  key={mode}
+                  variant={mode === uiMode ? "contained" : "outlined"}
+                  aria-pressed={mode === uiMode}
+                  data-selected={mode === uiMode ? "1" : "0"}
+                  onClick={() => onChangeMode(mode)}
+                  sx={{ textTransform: "capitalize" }}
+                >
+                  {getModeLabel(mode)}
+                </Button>
+              ))}
+            </ButtonGroup>
+            {navCollapsed && (
               <FormControlLabel
                 sx={{ mr: 0 }}
                 control={
@@ -452,56 +397,7 @@ const ProxyPage = () => {
                   </Typography>
                 }
               />
-              <ToolbarControlTooltip
-                title="Service management"
-                panelOpen={Boolean(serviceMenuAnchor)}
-              >
-                <IconButton
-                  size="small"
-                  aria-label="Service management"
-                  aria-controls={
-                    serviceMenuAnchor ? "proxy-service-menu" : undefined
-                  }
-                  aria-haspopup="true"
-                  aria-expanded={serviceMenuAnchor ? "true" : undefined}
-                  onClick={(e) => setServiceMenuAnchor(e.currentTarget)}
-                >
-                  <BuildRounded fontSize="small" />
-                </IconButton>
-              </ToolbarControlTooltip>
-              <Menu
-                id="proxy-service-menu"
-                anchorEl={serviceMenuAnchor}
-                open={Boolean(serviceMenuAnchor)}
-                onClose={closeServiceMenu}
-                anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
-                transformOrigin={{ vertical: "top", horizontal: "left" }}
-              >
-                {!isServiceOk && (
-                  <MenuItem onClick={() => void onInstallService()}>
-                    <ListItemIcon>
-                      <BuildRounded fontSize="small" />
-                    </ListItemIcon>
-                        <ListItemText>Install service</ListItemText>
-                  </MenuItem>
-                )}
-                <MenuItem onClick={() => void onReinstallService()}>
-                  <ListItemIcon>
-                    <ReplayRounded fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>Reinstall service</ListItemText>
-                </MenuItem>
-                <MenuItem
-                  disabled={!isServiceOk}
-                  onClick={() => void onUninstallService()}
-                >
-                  <ListItemIcon>
-                    <DeleteForeverRounded fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>Uninstall service</ListItemText>
-                </MenuItem>
-              </Menu>
-            </Box>
+            )}
             <FormControlLabel
               sx={{ mr: 0 }}
               control={
@@ -622,7 +518,7 @@ const ProxyPage = () => {
               title="Filter nodes by country"
               panelOpen={regionSelectOpen}
             >
-              <FormControl size="small" sx={{ minWidth: 120 }}>
+              <FormControl size="small" sx={{ minWidth: 112 }}>
                 <Select
                   value={regionFilter}
                   displayEmpty
@@ -649,122 +545,15 @@ const ProxyPage = () => {
                 </Select>
               </FormControl>
             </ToolbarControlTooltip>
-            <ToolbarControlTooltip
-              title={t("proxies.page.labels.healthCheckTimeout")}
-              panelOpen={healthTimeoutSelectOpen}
-            >
-              <FormControl size="small" sx={{ minWidth: 88 }}>
-                <Select
-                  value={
-                    verge?.health_check_timeout != null &&
-                      (HEALTH_CHECK_PRESETS as readonly number[]).includes(
-                        verge.health_check_timeout,
-                      )
-                      ? String(verge.health_check_timeout)
-                      : ""
-                  }
-                  displayEmpty
-                  onOpen={() => setHealthTimeoutSelectOpen(true)}
-                  onClose={() => setHealthTimeoutSelectOpen(false)}
-                  onChange={(e) => {
-                    const v = clampHealthValueByPresets(
-                      typeof e.target.value === "string"
-                        ? e.target.value
-                        : String(e.target.value),
-                      HEALTH_CHECK_PRESETS,
-                    );
-                    mutateVerge(
-                      { ...verge, health_check_timeout: v },
-                      false,
-                    );
-                    void patchVerge({ health_check_timeout: v });
-                  }}
-                  sx={{ height: 32 }}
-                  renderValue={(v) =>
-                    v === "" ? "—" : `${v} ms`
-                  }
-                >
-                  <MenuItem value="">
-                    <em>—</em>
-                  </MenuItem>
-                  {HEALTH_CHECK_PRESETS.map((n) => (
-                    <MenuItem key={n} value={String(n)}>
-                      {n} ms
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </ToolbarControlTooltip>
-            <ToolbarControlTooltip
-              title="Delay test concurrency"
-              panelOpen={delayConcurrencySelectOpen}
-            >
-              <FormControl size="small" sx={{ minWidth: 88 }}>
-                <Select
-                  value={healthCheckConcurrency}
-                  onOpen={() => setDelayConcurrencySelectOpen(true)}
-                  onClose={() => setDelayConcurrencySelectOpen(false)}
-                  onChange={(e) => {
-                    const value = Number(e.target.value);
-                    setDelayCheckConcurrency(value);
-                    setHealthCheckConcurrencyState(getDelayCheckConcurrency());
-                  }}
-                  sx={{ height: 32 }}
-                >
-                  {DELAY_CHECK_CONCURRENCY_PRESETS.map((n) => (
-                    <MenuItem key={n} value={n}>
-                      {n}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </ToolbarControlTooltip>
           </Box>
           <Box
             display="flex"
             alignItems="center"
-            gap={1}
+            gap={0.75}
             flexWrap="wrap"
             sx={{ ml: "auto" }}
           >
-            {IS_WINDOWS && (
-              <>
-                <Tooltip title="Open Windows Firewall settings (allow the app through the firewall)">
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    sx={{
-                      minWidth: "auto",
-                      px: 1,
-                      py: 0.25,
-                      whiteSpace: "nowrap",
-                    }}
-                    onClick={() => {
-                      void openWindowsFirewallAllowedAppsSettings();
-                    }}
-                  >
-                    Firewall
-                  </Button>
-                </Tooltip>
-                <Tooltip title="Open Windows system proxy settings (manually configure HTTP proxy, etc.)">
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    sx={{
-                      minWidth: "auto",
-                      px: 1,
-                      py: 0.25,
-                      whiteSpace: "nowrap",
-                    }}
-                    onClick={() => {
-                      void openSystemNetworkProxySettings();
-                    }}
-                  >
-                    System Proxy
-                  </Button>
-                </Tooltip>
-              </>
-            )}
+            <ProxySiteTestButtons mode={uiMode} selection={siteTestSelection} />
             <Tooltip
               title={
                 showProxyDetail
@@ -804,7 +593,7 @@ const ProxyPage = () => {
                   setConnectivityStatsOpen(true);
                 }}
               >
-                <DeleteSweepRounded fontSize="small" />
+                <QueryStatsRounded fontSize="small" />
               </IconButton>
             </Tooltip>
             <Tooltip title="Refresh UI">
@@ -814,15 +603,6 @@ const ProxyPage = () => {
                 aria-label="Refresh UI"
               >
                 <RefreshRounded fontSize="small" />
-              </IconButton>
-            </Tooltip>
-            <Tooltip title={t("proxies.page.tooltips.flushFakeIp")}>
-              <IconButton
-                size="small"
-                onClick={handleFlushFakeIp}
-                aria-label={t("proxies.page.tooltips.flushFakeIp")}
-              >
-                <DnsRounded fontSize="small" />
               </IconButton>
             </Tooltip>
             <Tooltip title={t("proxies.page.tooltips.delayCheck")}>
@@ -838,52 +618,41 @@ const ProxyPage = () => {
             </Tooltip>
             <RuleProviderButton />
             <ProviderButton />
-            <ButtonGroup size="small">
-              {modeList.map((mode) => (
-                <Button
-                  key={mode}
-                  variant={mode === uiMode ? "contained" : "outlined"}
-                  aria-pressed={mode === uiMode}
-                  data-selected={mode === uiMode ? "1" : "0"}
-                  onClick={() => onChangeMode(mode)}
-                  sx={{ textTransform: "capitalize" }}
-                >
-                  {getModeLabel(mode)}
-                </Button>
-              ))}
-            </ButtonGroup>
-            <ProxySessionTraffic />
-            <ProxySiteTestButtons mode={uiMode} selection={siteTestSelection} />
-            <ProxyPageIpInfo
-              localIp={preferredLanIpv4}
-              allowLan={allowLan}
-              ports={lanListenPorts}
-              onRefreshPort={handleRefreshLanPort}
+            {navCollapsed && (
+              <>
+                <ProxySessionTraffic />
+                <ProxyPageIpInfo
+                  localIp={preferredLanIpv4}
+                  allowLan={allowLan}
+                  ports={lanListenPorts}
+                  onRefreshPort={handleRefreshLanPort}
+                />
+              </>
+            )}
+            <ProxyToolsPopover
+              healthCheckTimeout={verge?.health_check_timeout}
+              healthCheckPresets={HEALTH_CHECK_PRESETS}
+              onHealthCheckTimeoutChange={(raw) => {
+                const v = clampHealthValueByPresets(raw, HEALTH_CHECK_PRESETS);
+                mutateVerge({ ...verge, health_check_timeout: v }, false);
+                void patchVerge({ health_check_timeout: v });
+              }}
+              healthCheckConcurrency={healthCheckConcurrency}
+              onDelayConcurrencyChange={(value) => {
+                setDelayCheckConcurrency(value);
+                setHealthCheckConcurrencyState(getDelayCheckConcurrency());
+              }}
+              isServiceOk={isServiceOk}
+              onInstallService={() => void onInstallService()}
+              onReinstallService={() => void onReinstallService()}
+              onUninstallService={() => void onUninstallService()}
+              onFlushFakeIp={() => void handleFlushFakeIp()}
+              isWindows={IS_WINDOWS}
+              onOpenFirewall={() => void openWindowsFirewallAllowedAppsSettings()}
+              onOpenSystemProxy={() => void openSystemNetworkProxySettings()}
+              checkingUpdate={checkingUpdate}
+              onCheckUpdate={() => void handleCheckUpdate()}
             />
-            <Tooltip title="Check for updates">
-              <span>
-                <IconButton
-                  size="small"
-                  color="inherit"
-                  aria-label="Check for updates"
-                  disabled={checkingUpdate}
-                  onClick={() => {
-                    void handleCheckUpdate();
-                  }}
-                  sx={{
-                    animation: checkingUpdate
-                      ? "spin 1s linear infinite"
-                      : "none",
-                    "@keyframes spin": {
-                      "0%": { transform: "rotate(0deg)" },
-                      "100%": { transform: "rotate(360deg)" },
-                    },
-                  }}
-                >
-                  <SystemUpdateAltRounded fontSize="small" />
-                </IconButton>
-              </span>
-            </Tooltip>
           </Box>
         </Box>
       }

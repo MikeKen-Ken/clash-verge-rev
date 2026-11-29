@@ -1,17 +1,13 @@
 import { EditRounded } from "@mui/icons-material";
 import {
   Button,
-  FormControl,
   List,
   ListItem,
   ListItemText,
-  MenuItem,
-  Select,
   styled,
   TextField,
   useTheme,
 } from "@mui/material";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLockFn } from "ahooks";
 import {
   lazy,
@@ -28,7 +24,6 @@ import { useTranslation } from "react-i18next";
 import { BaseDialog, DialogRef } from "@/components/base";
 import { useVerge } from "@/hooks/use-verge";
 import { defaultDarkTheme, defaultTheme } from "@/pages/_theme";
-import { clearUiBackground, copyUiBackground, downloadUiWallpapersWebdav, removeUiBackground, uploadUiWallpapersWebdav } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 
 const EditorViewer = lazy(() =>
@@ -43,7 +38,7 @@ export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
 
   const [open, setOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
-  const { verge, patchVerge, mutateVerge } = useVerge();
+  const { verge, patchVerge } = useVerge();
   const { theme_setting } = verge ?? {};
   const [theme, setTheme] = useState(theme_setting || {});
   // Latest theme ref to avoid stale closures when saving CSS
@@ -147,27 +142,6 @@ export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
     );
   };
 
-  const wallpaperList =
-    theme.background_images && theme.background_images.length > 0
-      ? theme.background_images
-      : theme.background_image
-        ? [theme.background_image]
-        : [];
-  const playback = theme.background_playback === "random" ? "random" : "fixed";
-  const intervalSeconds = theme.background_interval_seconds || 300;
-
-  const setWallpaperLibrary = (
-    images: string[],
-    extra?: Partial<typeof theme>,
-  ) => {
-    setTheme((current) => ({
-      ...current,
-      ...extra,
-      background_images: images,
-      background_image: images[0] || "",
-    }));
-  };
-
   return (
     <BaseDialog
       open={open}
@@ -193,174 +167,6 @@ export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
             onKeyDown={(e) => e.key === "Enter" && onSave()}
           />
         </Item>
-        <Item sx={{ alignItems: "flex-start", flexWrap: "wrap", gap: 1 }}>
-          <ListItemText
-            primary={t("settings.components.verge.theme.fields.backgroundImage")}
-            secondary={
-              wallpaperList.length > 0
-                ? t(
-                    "settings.components.verge.theme.fields.backgroundImageCount",
-                    { count: wallpaperList.length },
-                  )
-                : t("settings.components.verge.theme.fields.backgroundImageNone")
-            }
-            sx={{ mr: 1, minWidth: 160 }}
-          />
-          <Button
-            variant="outlined"
-            size="small"
-            onClick={async () => {
-              try {
-                const selected = await openDialog({
-                  directory: false,
-                  multiple: true,
-                  filters: [
-                    {
-                      name: t(
-                        "settings.components.verge.theme.fields.backgroundImage",
-                      ),
-                      extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
-                    },
-                  ],
-                });
-                if (!selected) return;
-                const files = Array.isArray(selected) ? selected : [selected];
-                const dests: string[] = [];
-                for (const file of files) {
-                  dests.push(await copyUiBackground(String(file)));
-                }
-                setWallpaperLibrary([...wallpaperList, ...dests]);
-              } catch (err) {
-                showNotice.error(err);
-              }
-            }}
-          >
-            {t("settings.components.verge.basic.actions.browse")}
-          </Button>
-          {wallpaperList.length > 0 ? (
-            <Button
-              size="small"
-              onClick={async () => {
-                try {
-                  await clearUiBackground();
-                  setWallpaperLibrary([]);
-                } catch (err) {
-                  showNotice.error(err);
-                }
-              }}
-            >
-              {t("shared.actions.clear")}
-            </Button>
-          ) : null}
-          <Button
-            size="small"
-            onClick={async () => {
-              try {
-                await uploadUiWallpapersWebdav();
-                showNotice.success(
-                  t("settings.components.verge.theme.fields.webdavUploadOk"),
-                );
-              } catch (err) {
-                showNotice.error(err);
-              }
-            }}
-          >
-            {t("settings.components.verge.theme.fields.webdavUpload")}
-          </Button>
-          <Button
-            size="small"
-            onClick={async () => {
-              try {
-                await downloadUiWallpapersWebdav();
-                await mutateVerge();
-                showNotice.success(
-                  t("settings.components.verge.theme.fields.webdavDownloadOk"),
-                );
-                setOpen(false);
-              } catch (err) {
-                showNotice.error(err);
-              }
-            }}
-          >
-            {t("settings.components.verge.theme.fields.webdavDownload")}
-          </Button>
-        </Item>
-        {wallpaperList.length > 0 ? (
-          <Item sx={{ alignItems: "flex-start", flexWrap: "wrap", gap: 1 }}>
-            <ListItemText
-              primary={t(
-                "settings.components.verge.theme.fields.backgroundPlayback",
-              )}
-              sx={{ mr: 1, minWidth: 160 }}
-            />
-            <FormControl size="small" sx={{ minWidth: 140 }}>
-              <Select
-                value={playback}
-                onChange={(event) =>
-                  setTheme((current) => ({
-                    ...current,
-                    background_playback: event.target.value as string,
-                  }))
-                }
-              >
-                <MenuItem value="fixed">
-                  {t("settings.components.verge.theme.fields.playbackFixed")}
-                </MenuItem>
-                <MenuItem value="random">
-                  {t("settings.components.verge.theme.fields.playbackRandom")}
-                </MenuItem>
-              </Select>
-            </FormControl>
-            <FormControl size="small" sx={{ minWidth: 140 }}>
-              <Select
-                value={intervalSeconds}
-                onChange={(event) =>
-                  setTheme((current) => ({
-                    ...current,
-                    background_interval_seconds: Number(event.target.value),
-                  }))
-                }
-              >
-                <MenuItem value={30}>
-                  {t("settings.components.verge.theme.fields.interval30s")}
-                </MenuItem>
-                <MenuItem value={60}>
-                  {t("settings.components.verge.theme.fields.interval1m")}
-                </MenuItem>
-                <MenuItem value={300}>
-                  {t("settings.components.verge.theme.fields.interval5m")}
-                </MenuItem>
-                <MenuItem value={900}>
-                  {t("settings.components.verge.theme.fields.interval15m")}
-                </MenuItem>
-                <MenuItem value={3600}>
-                  {t("settings.components.verge.theme.fields.interval1h")}
-                </MenuItem>
-              </Select>
-            </FormControl>
-          </Item>
-        ) : null}
-        {wallpaperList.map((path) => (
-          <Item key={path} sx={{ gap: 1 }}>
-            <ListItemText
-              primary={path.split(/[/\\]/).pop()}
-              sx={{ mr: 1, minWidth: 160 }}
-            />
-            <Button
-              size="small"
-              onClick={async () => {
-                try {
-                  await removeUiBackground(path);
-                  setWallpaperLibrary(wallpaperList.filter((item) => item !== path));
-                } catch (err) {
-                  showNotice.error(err);
-                }
-              }}
-            >
-              {t("shared.actions.clear")}
-            </Button>
-          </Item>
-        ))}
         <Item>
           <ListItemText
             primary={t("settings.components.verge.theme.fields.cssInjection")}
