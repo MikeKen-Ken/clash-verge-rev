@@ -220,7 +220,7 @@ fn window_on_screen() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
     cached_valid_hwnd().is_some_and(|hwnd| {
-        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } && !is_window_cloaked(hwnd)
+        (unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }) && !is_window_cloaked(hwnd)
     })
 }
 

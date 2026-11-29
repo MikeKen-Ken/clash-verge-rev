@@ -970,6 +970,10 @@ proxy-groups:
     proxies:
       - "alive-node"
       - "ghost-node"
+  - name: "Direct"
+    type: select
+    proxies:
+      - "DIRECT"
 tun:
   enable: false
   stack: mixed
@@ -1066,6 +1070,11 @@ rules:
         let config: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(
             r#"
 mode: rule
+proxy-groups:
+  - name: "Auto"
+    type: select
+    proxies:
+      - "DIRECT"
 rule-providers:
   ads:
     type: http
