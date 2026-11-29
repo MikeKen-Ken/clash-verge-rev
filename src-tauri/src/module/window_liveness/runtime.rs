@@ -2,7 +2,7 @@
 //! Sleep and wake come from the Windows suspend notification, because Tauri's
 //! `RunEvent::Resumed` on Windows is the event-loop poll cause, not power resume.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clash_verge_logging::{Type, logging};
@@ -36,7 +36,7 @@ static AWAY_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SUPPRESS_LOG_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
-static MAIN_WINDOW_HWND: AtomicIsize = AtomicIsize::new(0);
+static MAIN_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 pub fn start() {
     if STARTED.swap(true, Ordering::AcqRel) {
