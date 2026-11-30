@@ -222,7 +222,7 @@ impl NetworkManager {
                 }
             }
         }
-        let body: String = std::string::String::from_utf8_lossy(&bytes).as_ref().into();
+        let body = String::from(&*std::string::String::from_utf8_lossy(&bytes));
 
         Ok(HttpResponse::new(status, headers, body))
     }
