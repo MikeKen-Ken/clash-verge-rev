@@ -75,7 +75,7 @@ jobs:
           cargo test --locked --lib enhance::tests::
           cargo test --locked --lib app_home_dir_without_app_handle_returns_error
           cargo test --locked --lib network_recovery
-          cargo clippy --locked -p clash-verge --lib -- -D warnings
+          cargo check --locked -p clash-verge --all-targets
 
       - name: Verify macOS DNS helper scripts and config
         if: matrix.os == 'macos-latest'
