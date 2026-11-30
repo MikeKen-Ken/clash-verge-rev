@@ -657,7 +657,7 @@ mod tests {
         let path = shell_single_quote("/Applications/Ken's App/service");
         let command = macos_admin_command(&path, "Install \"Service\"");
 
-        assert!(command.contains(r#"'Ken'\"'\"'s App/service'"#));
+        assert!(command.contains(r#"'/Applications/Ken'\"'\"'s App/service'"#));
         assert!(command.contains(r#"prompt "Install \"Service\"""#));
     }
 
