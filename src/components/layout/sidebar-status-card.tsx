@@ -1,20 +1,23 @@
+import CheckRounded from "@mui/icons-material/CheckRounded";
+import ContentCopyRounded from "@mui/icons-material/ContentCopyRounded";
+import LanRounded from "@mui/icons-material/LanRounded";
 import ShieldRounded from "@mui/icons-material/ShieldRounded";
+import SwapVertRounded from "@mui/icons-material/SwapVertRounded";
 import {
   alpha,
   Box,
-  FormControlLabel,
+  Divider,
   IconButton,
-  Switch,
+  Popover,
   Tooltip,
   Typography,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router";
 
-import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
-import { ProxySessionTraffic } from "@/components/proxy/proxy-session-traffic";
-import { GuardState } from "@/components/setting/mods/guard-state";
+import { SidebarStatusPanel } from "@/components/layout/sidebar-status-panel";
 import {
   computeNonDirectSessionTraffic,
   resetConnectionTrafficSession,
@@ -25,17 +28,21 @@ import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
 import { useSystemState } from "@/hooks/use-system-state";
 import { useVerge } from "@/hooks/use-verge";
 import { showNotice } from "@/services/notice-service";
+import { copyTextToClipboard } from "@/utils/clipboard";
 import parseTraffic from "@/utils/parse-traffic";
 
-/** Compact bottom status card in the Desktop sidebar (full card when expanded, status pill when collapsed). */
+/** Unified bottom status dock in the Desktop sidebar (control card when expanded, quick action dock + popover when collapsed). */
 export const SidebarStatusCard = () => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { verge, patchVerge, mutateVerge } = useVerge();
   const { isTunModeAvailable } = useSystemState();
   const {
     allowLan,
     preferredLanIpv4,
     lanListenPorts,
+    primaryCopyValue,
+    handleToggleAllowLan,
     handleRefreshLanPort,
   } = useLanEndpoints();
   const {
@@ -43,8 +50,21 @@ export const SidebarStatusCard = () => {
     sessionStartMs,
   } = useConnectionData();
 
+  const [popoverAnchor, setPopoverAnchor] = useState<HTMLElement | null>(null);
+  const [compactCopied, setCompactCopied] = useState(false);
+  const compactCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (compactCopiedTimerRef.current !== null) {
+        window.clearTimeout(compactCopiedTimerRef.current);
+      }
+    };
+  }, []);
+
   const { enable_tun_mode, collapse_navbar: navCollapsed = false } =
     verge ?? {};
+  const tunEnabled = Boolean(enable_tun_mode);
 
   const nonDirectTraffic = useMemo(
     () => computeNonDirectSessionTraffic(connections, sessionStartMs),
@@ -52,6 +72,7 @@ export const SidebarStatusCard = () => {
   );
   const [dlVal, dlUnit] = parseTraffic(nonDirectTraffic.download);
   const [ulVal, ulUnit] = parseTraffic(nonDirectTraffic.upload);
+  const activeConnCount = connections?.activeConnections?.length ?? 0;
 
   const handleTunToggle = useLockFn(async (value: boolean) => {
     if (!isTunModeAvailable) {
@@ -66,27 +87,98 @@ export const SidebarStatusCard = () => {
     await patchVerge({ enable_tun_mode: value });
   });
 
+  const handleQuickCopyIp = useLockFn(async () => {
+    if (!primaryCopyValue) {
+      showNotice.error("proxies.page.labels.lanAccessNoIp");
+      return;
+    }
+    try {
+      await copyTextToClipboard(primaryCopyValue);
+      setCompactCopied(true);
+      if (compactCopiedTimerRef.current !== null) {
+        window.clearTimeout(compactCopiedTimerRef.current);
+      }
+      compactCopiedTimerRef.current = window.setTimeout(() => {
+        setCompactCopied(false);
+      }, 1600);
+      showNotice.success("shared.feedback.notifications.common.copySuccess");
+    } catch (err) {
+      showNotice.error(
+        "settings.sections.externalController.messages.copyFailed",
+        err,
+      );
+    }
+  });
+
+  const handleOpenConnections = () => {
+    setPopoverAnchor(null);
+    navigate("/connections");
+  };
+
   if (navCollapsed) {
-    const tunEnabled = Boolean(enable_tun_mode);
-    const lanText =
-      allowLan && preferredLanIpv4 && lanListenPorts.length > 0
-        ? `${preferredLanIpv4}:${lanListenPorts[0]}`
-        : preferredLanIpv4 || "—";
-    const tooltipContent = (
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, py: 0.25 }}>
+    const popoverOpen = Boolean(popoverAnchor);
+    const lanDisplay = primaryCopyValue ?? "—";
+
+    const tunTooltip = (
+      <Box
+        sx={{ display: "flex", flexDirection: "column", gap: 0.25, py: 0.25 }}
+      >
         <Typography variant="caption" fontWeight={700}>
           {t("settings.sections.system.toggles.tunMode")}:{" "}
           {!isTunModeAvailable
-            ? t("settings.sections.proxyControl.fields.tunModeRequiresAdmin")
+            ? t("proxies.page.statusCard.adminRequiredShort")
             : tunEnabled
-              ? "ON"
-              : "OFF"}
+              ? t("proxies.page.statusCard.on")
+              : t("proxies.page.statusCard.off")}
+        </Typography>
+        <Typography variant="caption">
+          ↓ {dlVal} {dlUnit} · ↑ {ulVal} {ulUnit}
+        </Typography>
+      </Box>
+    );
+
+    const ipTooltip = (
+      <Box
+        sx={{ display: "flex", flexDirection: "column", gap: 0.25, py: 0.25 }}
+      >
+        <Typography variant="caption" fontWeight={700}>
+          {t("proxies.page.labels.lanShort")}:{" "}
+          {allowLan
+            ? t("proxies.page.statusCard.on")
+            : t("proxies.page.statusCard.off")}
+        </Typography>
+        <Typography
+          variant="caption"
+          sx={{ fontFamily: "monospace", fontWeight: 600 }}
+        >
+          {lanDisplay}
+        </Typography>
+        {primaryCopyValue ? (
+          <Typography variant="caption" sx={{ opacity: 0.8 }}>
+            {compactCopied
+              ? t("proxies.page.statusCard.copied")
+              : allowLan
+                ? t("proxies.page.tooltips.copyLanAddress")
+                : t("proxies.page.tooltips.copyLocalIp")}
+          </Typography>
+        ) : null}
+      </Box>
+    );
+
+    const panelTooltip = (
+      <Box
+        sx={{ display: "flex", flexDirection: "column", gap: 0.25, py: 0.25 }}
+      >
+        <Typography variant="caption" fontWeight={700}>
+          {t("proxies.page.statusCard.openStatusPanel")}
         </Typography>
         <Typography variant="caption">
           ↓ {dlVal} {dlUnit} · ↑ {ulVal} {ulUnit}
         </Typography>
         <Typography variant="caption">
-          {t("proxies.page.labels.lanShort")}: {lanText}
+          {t("proxies.page.statusCard.connectionsCount", {
+            count: activeConnCount,
+          })}
         </Typography>
       </Box>
     );
@@ -96,12 +188,18 @@ export const SidebarStatusCard = () => {
         className="sidebar-status-card sidebar-status-card--compact"
         sx={{
           display: "flex",
-          justifyContent: "center",
-          mt: 1,
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 0.75,
+          mt: 0.75,
           mb: 0.5,
+          px: 1,
         }}
       >
-        <Tooltip title={tooltipContent} placement="right" arrow>
+        <Divider sx={{ width: 32, opacity: 0.6, mb: 0.25 }} />
+
+        {/* 1. TUN quick toggle */}
+        <Tooltip title={tunTooltip} placement="right" arrow>
           <span>
             <IconButton
               size="small"
@@ -109,8 +207,8 @@ export const SidebarStatusCard = () => {
               onClick={() => void handleTunToggle(!tunEnabled)}
               sx={(theme) => ({
                 width: 44,
-                height: 44,
-                borderRadius: "12px",
+                height: 38,
+                borderRadius: "10px",
                 position: "relative",
                 color: !isTunModeAvailable
                   ? theme.palette.error.main
@@ -129,10 +227,156 @@ export const SidebarStatusCard = () => {
                 }`,
               })}
             >
-              <ShieldRounded fontSize="small" />
+              <ShieldRounded sx={{ fontSize: 18 }} />
+              <Box
+                component="span"
+                sx={(theme) => ({
+                  position: "absolute",
+                  top: 5,
+                  right: 5,
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  bgcolor: !isTunModeAvailable
+                    ? theme.palette.error.main
+                    : tunEnabled
+                      ? theme.palette.success.main
+                      : alpha(theme.palette.text.secondary, 0.4),
+                })}
+              />
             </IconButton>
           </span>
         </Tooltip>
+
+        {/* 2. One-click copy IP / LAN address */}
+        <Tooltip title={ipTooltip} placement="right" arrow>
+          <span>
+            <IconButton
+              size="small"
+              aria-label={
+                allowLan
+                  ? t("proxies.page.tooltips.copyLanAddress")
+                  : t("proxies.page.tooltips.copyLocalIp")
+              }
+              disabled={!primaryCopyValue}
+              onClick={() => void handleQuickCopyIp()}
+              sx={(theme) => ({
+                width: 44,
+                height: 38,
+                borderRadius: "10px",
+                position: "relative",
+                color: compactCopied
+                  ? theme.palette.success.main
+                  : allowLan
+                    ? theme.palette.primary.main
+                    : theme.palette.text.secondary,
+                bgcolor: compactCopied
+                  ? alpha(theme.palette.success.main, 0.14)
+                  : allowLan
+                    ? alpha(theme.palette.primary.main, 0.14)
+                    : theme.palette.mode === "dark"
+                      ? alpha("#FFFFFF", 0.04)
+                      : alpha("#0F172A", 0.04),
+                border: `1px solid ${
+                  compactCopied
+                    ? alpha(theme.palette.success.main, 0.45)
+                    : allowLan
+                      ? alpha(theme.palette.primary.main, 0.4)
+                      : theme.palette.divider
+                }`,
+              })}
+            >
+              {compactCopied ? (
+                <CheckRounded sx={{ fontSize: 18 }} />
+              ) : allowLan ? (
+                <LanRounded sx={{ fontSize: 18 }} />
+              ) : (
+                <ContentCopyRounded sx={{ fontSize: 16 }} />
+              )}
+            </IconButton>
+          </span>
+        </Tooltip>
+
+        {/* 3. Open full status & LAN controls popover */}
+        <Tooltip title={panelTooltip} placement="right" arrow>
+          <IconButton
+            size="small"
+            aria-label={t("proxies.page.statusCard.openStatusPanel")}
+            aria-haspopup="true"
+            aria-expanded={popoverOpen ? "true" : undefined}
+            onClick={(event) => setPopoverAnchor(event.currentTarget)}
+            sx={(theme) => ({
+              width: 44,
+              height: 34,
+              borderRadius: "10px",
+              gap: 0.25,
+              color: popoverOpen
+                ? theme.palette.primary.main
+                : theme.palette.text.secondary,
+              bgcolor: popoverOpen
+                ? alpha(theme.palette.primary.main, 0.14)
+                : theme.palette.mode === "dark"
+                  ? alpha("#FFFFFF", 0.03)
+                  : alpha("#0F172A", 0.03),
+              border: `1px solid ${
+                popoverOpen
+                  ? alpha(theme.palette.primary.main, 0.4)
+                  : theme.palette.divider
+              }`,
+            })}
+          >
+            <SwapVertRounded sx={{ fontSize: 15 }} />
+            {activeConnCount > 0 ? (
+              <Typography
+                component="span"
+                sx={{
+                  fontFamily: "monospace",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                }}
+              >
+                {activeConnCount > 99 ? "99+" : activeConnCount}
+              </Typography>
+            ) : null}
+          </IconButton>
+        </Tooltip>
+
+        <Popover
+          open={popoverOpen}
+          anchorEl={popoverAnchor}
+          onClose={() => setPopoverAnchor(null)}
+          anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+          transformOrigin={{ vertical: "bottom", horizontal: "left" }}
+          slotProps={{
+            paper: {
+              sx: {
+                ml: 1,
+                width: 236,
+                borderRadius: "12px",
+                overflow: "hidden",
+              },
+            },
+          }}
+        >
+          <SidebarStatusPanel
+            inPopover
+            tunEnabled={tunEnabled}
+            isTunModeAvailable={isTunModeAvailable}
+            onTunToggle={handleTunToggle}
+            dlVal={dlVal}
+            dlUnit={dlUnit}
+            ulVal={ulVal}
+            ulUnit={ulUnit}
+            activeConnCount={activeConnCount}
+            onOpenConnections={handleOpenConnections}
+            allowLan={allowLan}
+            preferredLanIpv4={preferredLanIpv4}
+            lanListenPorts={lanListenPorts}
+            onToggleAllowLan={handleToggleAllowLan}
+            onRefreshLanPort={handleRefreshLanPort}
+          />
+        </Popover>
       </Box>
     );
   }
@@ -140,68 +384,26 @@ export const SidebarStatusCard = () => {
   return (
     <Box
       className="sidebar-status-card"
-      sx={(theme) => ({
+      sx={{
         mx: 1.5,
         mt: 1,
-        p: 1.25,
-        borderRadius: "12px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 1,
-        bgcolor:
-          theme.palette.mode === "dark"
-            ? alpha("#FFFFFF", 0.04)
-            : alpha("#0F172A", 0.03),
-        border: `1px solid ${
-          theme.palette.mode === "dark"
-            ? "rgba(255, 255, 255, 0.08)"
-            : "rgba(15, 23, 42, 0.08)"
-        }`,
-      })}
+      }}
     >
-      <FormControlLabel
-        sx={{
-          mx: 0,
-          width: "100%",
-          justifyContent: "space-between",
-          "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
-        }}
-        labelPlacement="start"
-        control={
-          <GuardState
-            value={enable_tun_mode ?? false}
-            valueProps="checked"
-            onFormat={(_, v) => v}
-            onGuard={handleTunToggle}
-          >
-            <Switch size="small" disabled={!isTunModeAvailable} />
-          </GuardState>
-        }
-        label={
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
-            <Typography variant="body2" fontWeight={600} noWrap>
-              {t("settings.sections.system.toggles.tunMode")}
-            </Typography>
-            {!isTunModeAvailable && (
-              <Typography
-                variant="caption"
-                color="error.main"
-                sx={{ fontSize: 10 }}
-                noWrap
-              >
-                {t("settings.sections.proxyControl.fields.tunModeRequiresAdmin")}
-              </Typography>
-            )}
-          </Box>
-        }
-      />
-      <ProxySessionTraffic compact />
-      <ProxyPageIpInfo
-        compact
-        localIp={preferredLanIpv4}
+      <SidebarStatusPanel
+        tunEnabled={tunEnabled}
+        isTunModeAvailable={isTunModeAvailable}
+        onTunToggle={handleTunToggle}
+        dlVal={dlVal}
+        dlUnit={dlUnit}
+        ulVal={ulVal}
+        ulUnit={ulUnit}
+        activeConnCount={activeConnCount}
+        onOpenConnections={handleOpenConnections}
         allowLan={allowLan}
-        ports={lanListenPorts}
-        onRefreshPort={handleRefreshLanPort}
+        preferredLanIpv4={preferredLanIpv4}
+        lanListenPorts={lanListenPorts}
+        onToggleAllowLan={handleToggleAllowLan}
+        onRefreshLanPort={handleRefreshLanPort}
       />
     </Box>
   );

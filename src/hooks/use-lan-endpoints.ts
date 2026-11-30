@@ -4,15 +4,16 @@ import { useMemo } from "react";
 import { useClash } from "@/hooks/use-clash";
 import { useNetworkInterfaces } from "@/hooks/use-network";
 import { useVerge } from "@/hooks/use-verge";
-import { refreshLanPort } from "@/services/cmds";
+import { patchRuntimeConfig, refreshLanPort } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
+import { closeLanConnections } from "@/utils/close-connections";
 
 const WIFI_INTERFACE_NAME_RE = /wi-?fi|wlan|wireless/i;
 const ETHERNET_INTERFACE_NAME_RE = /ethernet|eth|en\d/i;
 const VIRTUAL_INTERFACE_NAME_RE =
   /vpn|tun|tap|tailscale|wireguard|wg|v2ray|utun|ppp|loopback|virtual|vmware|hyper-v|vbox|docker|zerotier/i;
 
-/** Resolves the preferred physical LAN IPv4 address, active listen ports, and LAN port refresh handler. */
+/** Resolves the preferred physical LAN IPv4 address, active listen ports, and LAN controls. */
 export const useLanEndpoints = () => {
   const { verge, mutateVerge } = useVerge();
   const { clash, mutateClash } = useClash();
@@ -64,6 +65,42 @@ export const useLanEndpoints = () => {
     verge?.verge_socks_enabled,
   ]);
 
+  const lanEndpoints = useMemo(() => {
+    if (!allowLan || !preferredLanIpv4 || lanListenPorts.length === 0) {
+      return [];
+    }
+    return lanListenPorts.map((port) => `${preferredLanIpv4}:${port}`);
+  }, [allowLan, preferredLanIpv4, lanListenPorts]);
+
+  const primaryCopyValue = lanEndpoints[0] ?? preferredLanIpv4;
+
+  const handleToggleAllowLan = useLockFn(async (enabled: boolean) => {
+    const patchPayload: Partial<IConfigData> = { "allow-lan": enabled };
+    if (enabled && preferredLanIpv4) {
+      patchPayload["bind-address"] = preferredLanIpv4;
+    }
+    mutateClash(
+      (prev) =>
+        prev != null
+          ? {
+              ...prev,
+              "allow-lan": enabled,
+              ...(enabled && preferredLanIpv4
+                ? { "bind-address": preferredLanIpv4 }
+                : {}),
+            }
+          : prev,
+      false,
+    );
+    await patchRuntimeConfig(patchPayload);
+    if (!enabled) {
+      const closedCount = await closeLanConnections();
+      if (closedCount > 0) {
+        showNotice.success(`Closed ${closedCount} LAN connection(s)`);
+      }
+    }
+  });
+
   const handleRefreshLanPort = useLockFn(async () => {
     try {
       const port = await refreshLanPort();
@@ -80,6 +117,9 @@ export const useLanEndpoints = () => {
     allowLan,
     preferredLanIpv4,
     lanListenPorts,
+    lanEndpoints,
+    primaryCopyValue,
+    handleToggleAllowLan,
     handleRefreshLanPort,
   };
 };

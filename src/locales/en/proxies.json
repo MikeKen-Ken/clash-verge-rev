@@ -78,6 +78,19 @@
       "systemProxy": "System Proxy",
       "checkForUpdates": "Check for updates"
     },
+    "statusCard": {
+      "on": "ON",
+      "off": "OFF",
+      "copied": "Copied",
+      "adminRequiredShort": "Admin required",
+      "activeWithConns": "Active · {{count}} conn",
+      "offWithConns": "Off · {{count}} conn",
+      "connectionsCount": "{{count}} active connections",
+      "openConnections": "Click to view connections",
+      "openStatusPanel": "Status & LAN",
+      "enableLan": "Enable LAN sharing",
+      "disableLan": "Disable LAN sharing"
+    },
     "placeholders": {
       "delayCheckUrl": "Delay check URL",
       "searchNodes": "Search nodes..."

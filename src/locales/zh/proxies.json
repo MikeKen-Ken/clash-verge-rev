@@ -37,7 +37,11 @@
       "openWindowsFirewallApps": "防火墙网络",
       "openWindowsFirewallAppsTooltip": "打开 Windows 安全中心中的防火墙设置（允许应用通过防火墙，可选专用/公用网络）",
       "openWindowsSystemProxySettings": "系统代理设置",
-      "openWindowsSystemProxySettingsTooltip": "打开 Windows 设置中的「代理」页（网络和 Internet → 代理，可配置手动 HTTP 代理等）"
+      "openWindowsSystemProxySettingsTooltip": "打开 Windows 设置中的「代理」页（网络和 Internet → 代理，可配置手动 HTTP 代理等）",
+      "countryFilter": "地区",
+      "allCountries": "全部地区",
+      "localIp": "本机 IP",
+      "lanShort": "局域网"
     },
     "tooltips": {
       "locate": "当前节点",
@@ -51,10 +55,45 @@
       "delayCheckUrl": "延迟测试链接",
       "showBasic": "隐藏节点细节",
       "showDetail": "展示节点细节",
-      "filter": "过滤节点"
+      "filter": "过滤节点",
+      "filterByCountry": "按地区筛选节点",
+      "connectivityStats": "节点连通性统计",
+      "refreshUi": "刷新界面",
+      "networkTools": "网络与测速工具",
+      "copyLanAddress": "点击复制局域网代理地址",
+      "copyLocalIp": "点击复制本机局域网 IP",
+      "refreshLanPort": "更换随机局域网端口"
+    },
+    "tools": {
+      "networkToggles": "网络开关",
+      "healthCheckSection": "测速超时与并发",
+      "threads": "{{count}} 并发",
+      "coreAndDns": "核心与 DNS",
+      "installService": "安装服务",
+      "reinstallService": "重装服务",
+      "uninstallService": "卸载服务",
+      "confirmUninstall": "确认卸载？",
+      "systemSection": "系统",
+      "firewall": "防火墙",
+      "systemProxy": "系统代理",
+      "checkForUpdates": "检查更新"
+    },
+    "statusCard": {
+      "on": "已开",
+      "off": "已关",
+      "copied": "已复制",
+      "adminRequiredShort": "需管理员或服务",
+      "activeWithConns": "已开启 · {{count}} 连接",
+      "offWithConns": "未开启 · {{count}} 连接",
+      "connectionsCount": "当前活跃连接 {{count}}",
+      "openConnections": "点击查看连接",
+      "openStatusPanel": "状态与局域网",
+      "enableLan": "开启局域网共享",
+      "disableLan": "关闭局域网共享"
     },
     "placeholders": {
-      "delayCheckUrl": "延迟测试链接"
+      "delayCheckUrl": "延迟测试链接",
+      "searchNodes": "搜索节点..."
     },
     "chain": {
       "header": "代理链配置",

@@ -105,6 +105,10 @@
           padding: 0 20px;
         }
       }
+
+      .sidebar-status-card {
+        flex-shrink: 0;
+      }
     }
 
     &__right {
@@ -235,7 +239,7 @@
         }
       }
 
-      > .MuiBox-root {
+      > .MuiBox-root:not(.sidebar-status-card) {
         display: none !important;
       }
 

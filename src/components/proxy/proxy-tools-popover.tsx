@@ -20,12 +20,16 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
 import { GuardState } from "@/components/setting/mods/guard-state";
 import { DELAY_CHECK_CONCURRENCY_PRESETS } from "@/services/delay";
 
 interface Props {
   allowLan: boolean;
   onAllowLanChange: (checked: boolean) => Promise<void>;
+  localIp?: string;
+  lanPorts?: number[];
+  onRefreshLanPort?: () => Promise<void>;
   strictRoute: boolean;
   onStrictRouteChange: (checked: boolean) => Promise<void>;
   proxyAdsBlock: boolean;
@@ -52,6 +56,9 @@ interface Props {
 export const ProxyToolsPopover = ({
   allowLan,
   onAllowLanChange,
+  localIp,
+  lanPorts,
+  onRefreshLanPort,
   strictRoute,
   onStrictRouteChange,
   proxyAdsBlock,
@@ -155,7 +162,13 @@ export const ProxyToolsPopover = ({
           <Typography variant="caption" color="text.secondary" fontWeight={600}>
             {t("proxies.page.tools.networkToggles")}
           </Typography>
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
             <Typography variant="body2">
               {t("settings.sections.clash.form.fields.allowLan")}
             </Typography>
@@ -168,7 +181,22 @@ export const ProxyToolsPopover = ({
               <Switch size="small" />
             </GuardState>
           </Box>
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          {allowLan ? (
+            <ProxyPageIpInfo
+              compact
+              localIp={localIp}
+              allowLan={allowLan}
+              ports={lanPorts}
+              onRefreshPort={onRefreshLanPort}
+            />
+          ) : null}
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
             <Typography variant="body2">
               {t("settings.modals.tun.fields.strictRoute")}
             </Typography>
@@ -181,7 +209,13 @@ export const ProxyToolsPopover = ({
               <Switch size="small" />
             </GuardState>
           </Box>
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
             <Typography variant="body2">
               {t("proxies.page.labels.blockAds")}
             </Typography>
@@ -213,7 +247,9 @@ export const ProxyToolsPopover = ({
               <Select
                 value={timeoutValue}
                 displayEmpty
-                onChange={(e) => onHealthCheckTimeoutChange(String(e.target.value))}
+                onChange={(e) =>
+                  onHealthCheckTimeoutChange(String(e.target.value))
+                }
                 sx={{ height: 32 }}
                 renderValue={(v) => (v === "" ? "—" : `${v} ms`)}
               >
@@ -230,7 +266,9 @@ export const ProxyToolsPopover = ({
             <FormControl size="small" fullWidth>
               <Select
                 value={healthCheckConcurrency}
-                onChange={(e) => onDelayConcurrencyChange(Number(e.target.value))}
+                onChange={(e) =>
+                  onDelayConcurrencyChange(Number(e.target.value))
+                }
                 sx={{ height: 32 }}
               >
                 {DELAY_CHECK_CONCURRENCY_PRESETS.map((n) => (

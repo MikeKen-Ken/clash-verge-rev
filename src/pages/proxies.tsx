@@ -61,7 +61,6 @@ import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
 import { ProxyToolsPopover } from "@/components/proxy/proxy-tools-popover";
 import { useHideUnavailableNodes } from "@/components/proxy/use-hide-unavailable-nodes";
-import { closeLanConnections } from "@/utils/close-connections";
 import getSystem from "@/utils/get-system";
 
 const MODES = ["rule", "global", "direct", "script", "offline"] as const;
@@ -98,6 +97,9 @@ const ProxyPage = () => {
   const {
     allowLan,
     preferredLanIpv4,
+    lanListenPorts,
+    handleToggleAllowLan,
+    handleRefreshLanPort,
   } = useLanEndpoints();
   const { isServiceOk, mutateSystemState } = useSystemState();
   const { installServiceAndRestartCore } = useServiceInstaller();
@@ -274,33 +276,6 @@ const ProxyPage = () => {
     mutateVerge({ ...verge, enable_tun_mode: value }, false);
     await patchVerge({ enable_tun_mode: value });
   });
-
-  const handleAllowLanChange = async (v: boolean) => {
-    const patchPayload: Partial<IConfigData> = { "allow-lan": v };
-    if (v && preferredLanIpv4) {
-      patchPayload["bind-address"] = preferredLanIpv4;
-    }
-    mutateClash(
-      (prev) =>
-        prev != null
-          ? {
-              ...prev,
-              "allow-lan": v,
-              ...(v && preferredLanIpv4
-                ? { "bind-address": preferredLanIpv4 }
-                : {}),
-            }
-          : prev,
-      false,
-    );
-    await patchRuntimeConfig(patchPayload);
-    if (!v) {
-      const closedCount = await closeLanConnections();
-      if (closedCount > 0) {
-        showNotice.success(`Closed ${closedCount} LAN connection(s)`);
-      }
-    }
-  };
 
   const handleStrictRouteChange = async (v: boolean) => {
     const currentTun = clash?.tun;
@@ -513,7 +488,10 @@ const ProxyPage = () => {
             <ProviderButton />
             <ProxyToolsPopover
               allowLan={allowLan}
-              onAllowLanChange={handleAllowLanChange}
+              onAllowLanChange={handleToggleAllowLan}
+              localIp={preferredLanIpv4}
+              lanPorts={lanListenPorts}
+              onRefreshLanPort={handleRefreshLanPort}
               strictRoute={strictRoute}
               onStrictRouteChange={handleStrictRouteChange}
               proxyAdsBlock={proxyAdsBlockEnabled}
