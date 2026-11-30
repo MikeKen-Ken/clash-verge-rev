@@ -51,8 +51,9 @@ function makePlatforms() {
 
 function fillFromAsset(platforms, name, url) {
   const n = name.toLowerCase();
-  // 短名优先：ClashVerge-Windows-x64-setup.exe
+  // 短名优先：RocketX-Windows-x64-setup.exe
   if (
+    n === "rocketx-windows-x64-setup.exe" ||
     n === "clashverge-windows-x64-setup.exe" ||
     ((n.includes("x64-setup") || n.endsWith("x64-setup.exe")) &&
       n.endsWith(".exe"))

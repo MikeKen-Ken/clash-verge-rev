@@ -3,7 +3,9 @@ use crate::{
     cmd::StringifyErr as _,
     config::{Config, IVerge},
     core, feat,
+    module::connectivity_sync_schedule::ConnectivitySyncScheduler,
 };
+use clash_verge_logging::{Type, logging_error};
 use reqwest_dav::list_cmd::ListFile;
 use smartstring::alias::String;
 
@@ -22,6 +24,7 @@ pub async fn save_webdav_config(url: String, username: String, password: String)
     let verge_data = Config::verge().await.data_arc();
     verge_data.save_file().await.stringify_err()?;
     core::backup::WebDavClient::global().reset();
+    logging_error!(Type::Network, ConnectivitySyncScheduler::global().refresh_settings().await);
     Ok(())
 }
 

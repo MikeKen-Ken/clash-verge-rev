@@ -59,7 +59,7 @@ pub async fn build_new_window(resume_path: Option<&str>) -> Result<WebviewWindow
         "main", /* the unique window label */
         tauri::WebviewUrl::App(start_page.into()),
     )
-    .title("Clash Verge")
+    .title("RocketX")
     .center()
     // Using WindowManager::prefer_system_titlebar to control if show system built-in titlebar
     // .decorations(true)

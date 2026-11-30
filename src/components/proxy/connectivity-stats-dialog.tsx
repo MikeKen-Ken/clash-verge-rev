@@ -4,33 +4,39 @@ import SyncRounded from "@mui/icons-material/SyncRounded";
 import {
   Box,
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  IconButton,
   FormControl,
+  FormControlLabel,
+  IconButton,
   List,
   ListItem,
   ListItemText,
   MenuItem,
   Select,
+  TextField,
   Tooltip,
   Typography,
   alpha,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type TFunction } from "i18next";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { TooltipIcon } from "@/components/base";
 import { ConnectivityMergeStatusText } from "@/components/proxy/connectivity-merge-status";
 import { useVerge } from "@/hooks/use-verge";
 import { useAppData } from "@/providers/app-data-context";
+import { hasDelayCheckManualOverride } from "@/services/delay-check-manual-override";
 import { showNotice } from "@/services/notice-service";
 import {
   clearConnectivityStats,
   clearConnectivityStatsForProxy,
+  hasStoredConnectivityStats,
   hydrateConnectivityStatsFromDisk,
   listConnectivityScoreRows,
   type ConnectivityScoreRow,
@@ -40,7 +46,14 @@ import {
   isConnectivityWebdavHttps,
   mergeConnectivityStatsNow,
 } from "@/services/proxy-connectivity-webdav-sync";
+import {
+  applyLiveConnectivityOrderForGroups,
+  isAutoSelectGroupType,
+  memberNamesFromGroupAll,
+} from "@/services/proxy-live-connectivity-order";
 import { nativeConfirm } from "@/utils/native-confirm";
+
+const KEY = "proxies.page.connectivityStats";
 
 /** 策略组类型：列表只展示叶子出站 */
 const PROXY_GROUP_TYPES = new Set([
@@ -61,17 +74,54 @@ const EXCLUDED_NAMES = new Set([
 ]);
 const CONNECTIVITY_SYNC_INTERVAL_OPTIONS = [1, 6, 12, 24, 48, 168];
 
+type SortMode = "score" | "delay" | "failures" | "name";
+
 function formatCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
   return n >= 10 ? n.toFixed(0) : n.toFixed(1);
 }
 
-function formatRowSecondary(row: ConnectivityScoreRow): string {
-  if (!row.hasStats) return "No statistics";
+function formatLastSuccess(unixSeconds: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(unixSeconds * 1000));
+}
+
+function formatRowSecondary(row: ConnectivityScoreRow, t: TFunction): string {
+  if (!row.hasStats) return t(`${KEY}.noStats`);
   const delay = Number.isFinite(row.effectiveAvgDelayMs)
     ? `${Math.round(row.effectiveAvgDelayMs)}ms`
     : "—";
-  return `Score ${row.score.toFixed(1)} · Success ${formatCount(row.weightedSuccess)} · Failure ${formatCount(row.weightedFailure)} · Effective delay ${delay}`;
+  const params = {
+    score: row.score.toFixed(1),
+    success: formatCount(row.weightedSuccess),
+    failure: formatCount(row.weightedFailure),
+    delay,
+  };
+  if (row.lastSuccessAt && row.lastSuccessAt > 0) {
+    return t(`${KEY}.rowSummaryWithLastSuccess`, {
+      ...params,
+      time: formatLastSuccess(row.lastSuccessAt),
+    });
+  }
+  return t(`${KEY}.rowSummary`, params);
+}
+
+function sortRows(rows: ConnectivityScoreRow[], mode: SortMode): ConnectivityScoreRow[] {
+  if (mode === "score") return rows;
+  const copy = [...rows];
+  copy.sort((a, b) => {
+    if (mode === "name") return a.name.localeCompare(b.name);
+    if (a.hasStats !== b.hasStats) return a.hasStats ? -1 : 1;
+    if (mode === "delay") {
+      return a.effectiveAvgDelayMs - b.effectiveAvgDelayMs || b.score - a.score;
+    }
+    return b.weightedFailure - a.weightedFailure || a.score - b.score;
+  });
+  return copy;
 }
 
 export type ConnectivityStatsDialogProps = {
@@ -87,8 +137,14 @@ export const ConnectivityStatsDialog = ({
   const { proxies, refreshProxy } = useAppData();
   const { verge, patchVerge } = useVerge();
   const [rows, setRows] = useState<ConnectivityScoreRow[]>([]);
+  const [hasAnyStored, setHasAnyStored] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [search, setSearch] = useState("");
+  const [withStatsOnly, setWithStatsOnly] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>("score");
+  const manualMergeActiveRef = useRef(false);
+
   const configuredSyncInterval = verge?.connectivity_sync_interval_hours ?? 24;
   const syncIntervalHours = CONNECTIVITY_SYNC_INTERVAL_OPTIONS.includes(
     configuredSyncInterval,
@@ -108,9 +164,29 @@ export const ConnectivityStatsDialog = ({
     });
   }, [proxies?.records]);
 
+  const reorderLiveAutoGroups = useCallback(async () => {
+    const groups = (proxies?.groups ?? []) as IProxyGroupItem[];
+    const targets = groups
+      .filter(
+        (g) =>
+          isAutoSelectGroupType(g.type) &&
+          g.name !== "Direct" &&
+          g.name !== "Final",
+      )
+      .map((g) => ({
+        name: g.name,
+        type: g.type,
+        members: memberNamesFromGroupAll(g.all),
+      }));
+    await applyLiveConnectivityOrderForGroups(targets, undefined, {
+      has: hasDelayCheckManualOverride,
+    });
+  }, [proxies?.groups]);
+
   const reloadRows = useCallback(async () => {
     await hydrateConnectivityStatsFromDisk();
     setRows(listConnectivityScoreRows(leafProxyNames));
+    setHasAnyStored(hasStoredConnectivityStats());
   }, [leafProxyNames]);
 
   useEffect(() => {
@@ -119,57 +195,83 @@ export const ConnectivityStatsDialog = ({
     }
   }, [open, reloadRows]);
 
+  const visibleRows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const filtered = rows.filter((row) => {
+      if (withStatsOnly && !row.hasStats) return false;
+      if (query && !row.name.toLowerCase().includes(query)) return false;
+      return true;
+    });
+    return sortRows(filtered, sortMode);
+  }, [rows, search, withStatsOnly, sortMode]);
+
   const handleClearOne = useLockFn(async (name: string) => {
-    // 先拉最新盘数据再删，避免只清掉内存里过期副本
-    await hydrateConnectivityStatsFromDisk();
-    await clearConnectivityStatsForProxy(name);
-    await reloadRows();
-    showNotice.success(`Cleared connectivity statistics for "${name}"`);
-    await refreshProxy();
+    if (syncing || clearing) return;
+    setClearing(true);
+    try {
+      await hydrateConnectivityStatsFromDisk();
+      await clearConnectivityStatsForProxy(name);
+      await reloadRows();
+      await reorderLiveAutoGroups();
+      showNotice.success(t(`${KEY}.clearOneSuccess`, { name }));
+      await refreshProxy();
+    } catch (error) {
+      showNotice.error(t(`${KEY}.clearOneFailed`, { name }), error);
+    } finally {
+      setClearing(false);
+    }
   });
 
   const handleClearAll = useLockFn(async () => {
-    if (clearing) return;
-    const ok = await nativeConfirm(
-      "Clear connectivity statistics for all nodes? This action cannot be undone.",
-    );
+    if (clearing || syncing) return;
+    const ok = await nativeConfirm(t(`${KEY}.clearAllConfirm`));
     if (!ok) return;
     setClearing(true);
     try {
       await clearConnectivityStats();
       await reloadRows();
-      showNotice.success("Cleared connectivity statistics for all nodes");
+      await reorderLiveAutoGroups();
+      showNotice.success(t(`${KEY}.clearAllSuccess`));
       await refreshProxy();
+    } catch (error) {
+      showNotice.error(t(`${KEY}.clearAllFailed`), error);
     } finally {
       setClearing(false);
     }
   });
 
   const handleMerge = useLockFn(async () => {
+    if (clearing || syncing) return;
     if (!isConnectivityWebdavConfigured(verge)) {
-      showNotice.error(t("proxies.page.connectivityStats.webdavRequired"));
+      showNotice.error(t(`${KEY}.webdavRequired`));
       return;
     }
     if (!isConnectivityWebdavHttps(verge)) {
-      showNotice.error(t("proxies.page.connectivityStats.httpsRequired"));
+      showNotice.error(t(`${KEY}.httpsRequired`));
       return;
     }
     setSyncing(true);
+    manualMergeActiveRef.current = true;
     try {
       const result = await mergeConnectivityStatsNow();
       await reloadRows();
+      await reorderLiveAutoGroups();
       await refreshProxy();
       showNotice.success(
-        t("proxies.page.connectivityStats.mergeSucceeded", {
+        t(`${KEY}.mergeSucceeded`, {
           count: result.deviceCount,
         }),
       );
     } catch (error) {
-      showNotice.error(t("proxies.page.connectivityStats.mergeFailed"), error);
+      showNotice.error(t(`${KEY}.mergeFailed`), error);
     } finally {
+      manualMergeActiveRef.current = false;
       setSyncing(false);
     }
   });
+
+  const clearDisabled =
+    clearing || syncing || (!hasAnyStored && rows.every((r) => !r.hasStats));
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
@@ -180,18 +282,18 @@ export const ConnectivityStatsDialog = ({
           alignItems="center"
           gap={1}
         >
-          <Typography variant="h6">Node Connectivity Statistics</Typography>
+          <Typography variant="h6">{t(`${KEY}.title`)}</Typography>
           <Button
             variant="contained"
             size="small"
             color="error"
-            disabled={clearing || rows.every((r) => !r.hasStats)}
+            disabled={clearDisabled}
             startIcon={<DeleteSweepRounded fontSize="small" />}
             onClick={() => {
               void handleClearAll();
             }}
           >
-            Clear All
+            {t(`${KEY}.clearAll`)}
           </Button>
         </Box>
       </DialogTitle>
@@ -202,23 +304,21 @@ export const ConnectivityStatsDialog = ({
           alignItems="center"
           gap={1.5}
           flexWrap="wrap"
-          sx={{ mb: 2, pt: 0.5 }}
+          sx={{ mb: 1.5, pt: 0.5 }}
         >
           <Button
             variant="contained"
             size="small"
-            disabled={syncing}
+            disabled={syncing || clearing}
             startIcon={<SyncRounded fontSize="small" />}
             onClick={() => void handleMerge()}
           >
-            {syncing
-              ? t("proxies.page.connectivityStats.merging")
-              : t("proxies.page.connectivityStats.mergeNow")}
+            {syncing ? t(`${KEY}.merging`) : t(`${KEY}.mergeNow`)}
           </Button>
           <Box display="flex" alignItems="center" gap={0.5} minWidth={0}>
             <FormControl size="small" sx={{ minWidth: 140 }}>
               <Select
-                aria-label={t("proxies.page.connectivityStats.intervalLabel")}
+                aria-label={t(`${KEY}.intervalLabel`)}
                 value={syncIntervalHours}
                 onChange={(event) => {
                   void patchVerge({
@@ -226,43 +326,84 @@ export const ConnectivityStatsDialog = ({
                       event.target.value,
                     ),
                   }).catch((error) => {
-                    showNotice.error(
-                      t("proxies.page.connectivityStats.intervalSaveFailed"),
-                      error,
-                    );
+                    showNotice.error(t(`${KEY}.intervalSaveFailed`), error);
                   });
                 }}
               >
                 {CONNECTIVITY_SYNC_INTERVAL_OPTIONS.map((hours) => (
                   <MenuItem key={hours} value={hours}>
                     {hours === 168
-                      ? t("proxies.page.connectivityStats.interval7Days")
+                      ? t(`${KEY}.interval7Days`)
                       : hours === 1
-                        ? t("proxies.page.connectivityStats.intervalHour")
-                        : t("proxies.page.connectivityStats.intervalHours", {
-                            hours,
-                          })}
+                        ? t(`${KEY}.intervalHour`)
+                        : t(`${KEY}.intervalHours`, { hours })}
                   </MenuItem>
                 ))}
               </Select>
             </FormControl>
             <TooltipIcon
-              title={t("proxies.page.connectivityStats.intervalHint")}
-              aria-label={t("proxies.page.connectivityStats.intervalLabel")}
+              title={t(`${KEY}.intervalHint`)}
+              aria-label={t(`${KEY}.intervalLabel`)}
             />
           </Box>
           <ConnectivityMergeStatusText
             active={open}
-            onFinished={() => void reloadRows()}
+            onFinished={() => {
+              if (!manualMergeActiveRef.current) {
+                void reloadRows();
+              }
+            }}
           />
         </Box>
+
+        <Box
+          display="flex"
+          alignItems="center"
+          gap={1}
+          flexWrap="wrap"
+          sx={{ mb: 1.5 }}
+        >
+          <TextField
+            size="small"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t(`${KEY}.searchPlaceholder`)}
+            sx={{ flex: 1, minWidth: 160 }}
+          />
+          <FormControl size="small" sx={{ minWidth: 130 }}>
+            <Select
+              aria-label={t(`${KEY}.sortLabel`)}
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+            >
+              <MenuItem value="score">{t(`${KEY}.sortScore`)}</MenuItem>
+              <MenuItem value="delay">{t(`${KEY}.sortDelay`)}</MenuItem>
+              <MenuItem value="failures">{t(`${KEY}.sortFailures`)}</MenuItem>
+              <MenuItem value="name">{t(`${KEY}.sortName`)}</MenuItem>
+            </Select>
+          </FormControl>
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={withStatsOnly}
+                onChange={(e) => setWithStatsOnly(e.target.checked)}
+              />
+            }
+            label={
+              <Typography variant="body2">{t(`${KEY}.withStatsOnly`)}</Typography>
+            }
+            sx={{ mr: 0 }}
+          />
+        </Box>
+
         <List sx={{ py: 0, minHeight: 250 }}>
-          {rows.length === 0 ? (
+          {visibleRows.length === 0 ? (
             <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
-              No proxy nodes
+              {rows.length === 0 ? t(`${KEY}.noNodes`) : t(`${KEY}.noMatchingNodes`)}
             </Typography>
           ) : (
-            rows.map((row) => (
+            visibleRows.map((row) => (
               <ListItem
                 key={row.name}
                 sx={[
@@ -274,21 +415,20 @@ export const ConnectivityStatsDialog = ({
                     alignItems: "center",
                     gap: 1,
                   },
-                  ({ palette: { mode, primary } }) => {
-                    const bgcolor =
-                      mode === "light" ? "transparent" : "#24252f";
-                    return {
-                      backgroundColor: bgcolor,
-                      "&:hover": {
-                        backgroundColor: alpha(primary.main, 0.08),
-                      },
-                    };
-                  },
+                  ({ palette: { mode, primary } }) => ({
+                    backgroundColor:
+                      mode === "light" ? "transparent" : "#24252f",
+                    "&:hover": {
+                      backgroundColor: alpha(primary.main, 0.08),
+                    },
+                  }),
                 ]}
                 secondaryAction={
                   <Tooltip
                     title={
-                      row.hasStats ? "Clear node statistics" : "No statistics"
+                      row.hasStats
+                        ? t(`${KEY}.clearOneTooltip`)
+                        : t(`${KEY}.noStats`)
                     }
                   >
                     <span>
@@ -296,7 +436,7 @@ export const ConnectivityStatsDialog = ({
                         edge="end"
                         size="small"
                         color="error"
-                        disabled={!row.hasStats}
+                        disabled={!row.hasStats || clearing || syncing}
                         aria-label={`Clear ${row.name}`}
                         onClick={() => {
                           void handleClearOne(row.name);
@@ -319,7 +459,7 @@ export const ConnectivityStatsDialog = ({
                       {row.name}
                     </Typography>
                   }
-                  secondary={formatRowSecondary(row)}
+                  secondary={formatRowSecondary(row, t)}
                   sx={{ pr: 6 }}
                 />
               </ListItem>
@@ -330,7 +470,7 @@ export const ConnectivityStatsDialog = ({
 
       <DialogActions>
         <Button onClick={onClose} variant="outlined">
-          Close
+          {t(`${KEY}.close`)}
         </Button>
       </DialogActions>
     </Dialog>

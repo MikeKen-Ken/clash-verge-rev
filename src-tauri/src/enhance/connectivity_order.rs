@@ -62,11 +62,14 @@ fn day_age_in_days(day: NaiveDate, today: NaiveDate) -> i64 {
 }
 
 fn connectivity_decay_weight(age_days: i64) -> f64 {
-    if age_days < 0 || age_days >= RETENTION_DAYS {
+    if age_days < -1 || age_days >= RETENTION_DAYS {
         return 0.0;
     }
+    if age_days <= 0 {
+        return 1.0;
+    }
     if DECAY_HALF_LIFE_DAYS <= 0.0 {
-        return if age_days == 0 { 1.0 } else { 0.0 };
+        return 0.0;
     }
     0.5_f64.powf(age_days as f64 / DECAY_HALF_LIFE_DAYS)
 }
@@ -311,15 +314,28 @@ pub fn apply_manual_connectivity_proxy_order(config: Mapping) -> Mapping {
     apply_connectivity_proxy_order_inner(config)
 }
 
-/// 前端同步联通统计 JSON 到数据目录（不触发 reload）。
+fn merge_legacy_stats_file_if_empty(current_raw: &str, raw_json: &str) -> Result<Option<String>, String> {
+    let current: serde_json::Value = serde_json::from_str(current_raw).unwrap_or(serde_json::Value::Null);
+    let has_sync = current.get("_sync").is_some_and(|v| !v.is_null());
+    let has_disk_data = current
+        .get("data")
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| !m.is_empty());
+    if has_sync || has_disk_data {
+        return Ok(None);
+    }
+    let replacement: serde_json::Value = serde_json::from_str(raw_json).map_err(|e| e.to_string())?;
+    Ok(Some(serde_json::to_string(&replacement).map_err(|e| e.to_string())?))
+}
+
+/// 仅当磁盘尚无统计与同步元数据时迁移旧 localStorage（不覆盖已有盘上计数或重置水位）。
 pub fn write_connectivity_stats_file(raw_json: &str) -> Result<(), String> {
     transact_connectivity_stats_file(|current| {
-        let mut replacement: serde_json::Value = serde_json::from_str(raw_json).map_err(|e| e.to_string())?;
-        let current: serde_json::Value = serde_json::from_str(current).unwrap_or(serde_json::Value::Null);
-        if let (Some(target), Some(sync)) = (replacement.as_object_mut(), current.get("_sync").cloned()) {
-            target.entry("_sync").or_insert(sync);
+        if let Some(migrated) = merge_legacy_stats_file_if_empty(current, raw_json)? {
+            Ok((migrated, ()))
+        } else {
+            Ok((current.to_string(), ()))
         }
-        Ok((serde_json::to_string(&replacement).map_err(|e| e.to_string())?, ()))
     })
 }
 
@@ -569,5 +585,18 @@ proxy-groups:
             vec!["fast", "slow"],
             "url-test / fallback members should still be score ordered"
         );
+    }
+
+    #[test]
+    fn legacy_migration_does_not_overwrite_existing_disk_data_or_sync() {
+        let existing_data = r#"{"v":2,"data":{"node":{"days":{"2026-11-30":{"s":10,"f":0,"ds":1000}}}}}"#;
+        let stale_ui = r#"{"v":2,"data":{"node":{"days":{"2026-11-29":{"s":1,"f":0,"ds":100}}}}}"#;
+        assert_eq!(merge_legacy_stats_file_if_empty(existing_data, stale_ui).unwrap(), None);
+
+        let cleared_with_sync = r#"{"v":2,"data":{},"_sync":{"lastOthers":{},"clearAll":{"counter":1,"deviceId":"desktop"}}}"#;
+        assert_eq!(merge_legacy_stats_file_if_empty(cleared_with_sync, stale_ui).unwrap(), None);
+
+        let empty_disk = r#"{"v":2,"data":{}}"#;
+        assert!(merge_legacy_stats_file_if_empty(empty_disk, stale_ui).unwrap().is_some());
     }
 }

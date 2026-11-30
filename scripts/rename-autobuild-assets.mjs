@@ -2,8 +2,8 @@
  * 将 autobuild release 上的安装包重命名为短平台名，并删除 Mac 解压包（.app.tar.gz）。
  *
  * 目标文件名：
- *   ClashVerge-Windows-x64-setup.exe
- *   ClashVerge-macOS-arm64.dmg
+ *   RocketX-Windows-x64-setup.exe
+ *   RocketX-macOS-arm64.dmg
  */
 const tag = "autobuild";
 const token = process.env.GITHUB_TOKEN;
@@ -33,13 +33,13 @@ const rules = [
   {
     match: (name) =>
       /x64-setup\.exe$/i.test(name) &&
-      name !== "ClashVerge-Windows-x64-setup.exe",
-    target: "ClashVerge-Windows-x64-setup.exe",
+      name !== "RocketX-Windows-x64-setup.exe",
+    target: "RocketX-Windows-x64-setup.exe",
   },
   {
     match: (name) =>
-      /aarch64\.dmg$/i.test(name) && name !== "ClashVerge-macOS-arm64.dmg",
-    target: "ClashVerge-macOS-arm64.dmg",
+      /aarch64\.dmg$/i.test(name) && name !== "RocketX-macOS-arm64.dmg",
+    target: "RocketX-macOS-arm64.dmg",
   },
 ];
 

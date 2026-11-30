@@ -61,17 +61,33 @@ fn load() -> ConnectivityMergeStatus {
         .unwrap_or_default();
     if status.phase == MergePhase::Running {
         status.phase = MergePhase::Failed;
+        status.progress = 100;
+        if status.finished_at <= 0 {
+            status.finished_at = Utc::now().timestamp_millis();
+        }
         status.error = Some("Interrupted".to_string());
+        persist(&status);
     }
     status
 }
 
 fn persist(status: &ConnectivityMergeStatus) {
+    use std::io::Write as _;
+
     let Ok(home) = dirs::app_home_dir() else {
         return;
     };
-    if let Ok(raw) = serde_json::to_vec(status) {
-        let _ = fs::write(home.join(STATUS_FILE), raw);
+    let Ok(raw) = serde_json::to_vec(status) else {
+        return;
+    };
+    let path = home.join(STATUS_FILE);
+    let tmp = home.join(format!("{STATUS_FILE}.tmp"));
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).truncate(true).write(true).open(&tmp)
+        && file.write_all(&raw).is_ok()
+        && file.sync_all().is_ok()
+    {
+        drop(file);
+        let _ = fs::rename(&tmp, &path);
     }
 }
 
@@ -92,6 +108,7 @@ pub(super) fn begin() {
         };
         status.clone()
     };
+    persist(&snapshot);
     publish(snapshot);
 }
 

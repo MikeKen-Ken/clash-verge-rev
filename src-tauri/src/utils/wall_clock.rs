@@ -6,6 +6,10 @@ pub fn next_unix_timestamp(last_at: i64, interval: i64, now: i64, just_completed
     if interval <= 0 {
         return soon;
     }
+    if last_at > now {
+        // Clock rolled back relative to the persisted sync timestamp; wait at most one interval.
+        return now.saturating_add(interval).max(now + 2) as u64;
+    }
     let due = if last_at <= 0 {
         now
     } else {
@@ -24,6 +28,10 @@ pub fn next_unix_timestamp(last_at: i64, interval: i64, now: i64, just_completed
 pub fn is_due(last_at: i64, interval: i64, now: i64) -> bool {
     if interval <= 0 || last_at <= 0 {
         return true;
+    }
+    if last_at > now {
+        // If the clock jumped backward beyond the sync interval, recover by allowing a sync.
+        return last_at.saturating_sub(now) >= interval;
     }
     now.saturating_sub(last_at) >= interval
 }

@@ -65,7 +65,7 @@ fn push_pid(pids: &mut Vec<u32>, pid: u32) {
 pub fn exe_is_ui(name: &str) -> bool {
     let file = file_name(name);
     let stem = file.strip_suffix(".exe").unwrap_or(&file);
-    stem == "clash-verge" || stem == "clash verge"
+    stem == "rocketx" || stem == "clash-verge" || stem == "clash verge"
 }
 
 fn exe_is_service(name: &str) -> bool {
@@ -309,6 +309,8 @@ mod tests {
     fn ui_and_sidecar_names_match_the_running_executables() {
         use super::{exe_is_sidecar, exe_is_ui};
 
+        assert!(exe_is_ui("rocketx.exe"));
+        assert!(exe_is_ui(r"C:\Program Files\RocketX\rocketx.exe"));
         assert!(exe_is_ui("clash-verge.exe"));
         assert!(exe_is_ui(r"C:\Program Files\Clash Verge\clash-verge.exe"));
         assert!(!exe_is_ui("clash-verge-service.exe"));
@@ -316,6 +318,7 @@ mod tests {
         assert!(!exe_is_ui("verge-mihomo-custom.exe"));
         assert!(exe_is_sidecar("verge-mihomo-custom.exe"));
         assert!(exe_is_sidecar("mihomo.exe"));
+        assert!(!exe_is_sidecar("rocketx.exe"));
         assert!(!exe_is_sidecar("clash-verge.exe"));
         assert!(!exe_is_sidecar("msedgewebview2.exe"));
     }

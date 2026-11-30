@@ -33,7 +33,7 @@ export function EffectiveDelayLabel({ proxyName, selected }: Props) {
         lineHeight: 1.1,
         textAlign: "right",
         fontWeight: 600,
-        color: selected ? "rgba(255, 255, 255, 0.72)" : "rgba(0, 0, 0, 0.62)",
+        color: selected ? "rgba(255, 255, 255, 0.72)" : "text.secondary",
       }}
     >
       {ms}

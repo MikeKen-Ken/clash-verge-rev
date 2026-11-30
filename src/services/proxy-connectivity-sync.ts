@@ -30,19 +30,18 @@ export async function syncConnectivityStatsToDisk(): Promise<void> {
   }
 }
 
-/** 启动时同步联通统计到磁盘。 */
+/** 仅当磁盘为空且无同步元数据时，由 hydrateConnectivityStatsFromDisk 调用将旧 localStorage 迁移到磁盘。 */
 export async function syncConnectivityPersistenceToDisk(): Promise<void> {
-  await syncConnectivityStatsToDisk();
+  await persistenceSyncChain;
 }
 
-/** 测速记统计后调度异步同步（不阻塞 UI）。 */
+/** 测速记统计后调度异步同步（仅在遗留空盘迁移路径使用，不阻塞 UI）。 */
 export function scheduleConnectivityPersistenceSync(): void {
-  enqueuePersistenceSync(() => syncConnectivityPersistenceToDisk());
+  enqueuePersistenceSync(() => syncConnectivityStatsToDisk());
 }
 
-/** 在触发配置 generate/reload 前调用，确保磁盘统计与 UI 一致。 */
+/** 在触发配置 generate/reload 前等待正在进行的迁移或重置事务完成，不再用陈旧 localStorage 覆写磁盘。 */
 export async function flushConnectivityPersistenceSync(): Promise<void> {
-  enqueuePersistenceSync(() => syncConnectivityPersistenceToDisk());
   await persistenceSyncChain;
 }
 

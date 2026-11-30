@@ -35,8 +35,8 @@ import {
   buildConnectivityScoreContext,
   hydrateConnectivityStatsFromDisk,
 } from "@/services/proxy-connectivity-stats";
-import { syncConnectivityPersistenceToDisk } from "@/services/proxy-connectivity-sync";
 import {
+  applyLiveConnectivityOrderForGroups,
   applyStartupLiveConnectivityOrder,
   createDelayTestEarlyPicker,
   isAutoSelectGroupType,
@@ -77,9 +77,7 @@ export const AppDataProvider = ({
   }, []);
 
   useEffect(() => {
-    void hydrateConnectivityStatsFromDisk().finally(() => {
-      void syncConnectivityPersistenceToDisk();
-    });
+    void hydrateConnectivityStatsFromDisk();
   }, []);
 
   useEffect(() => {
@@ -94,6 +92,8 @@ export const AppDataProvider = ({
     calcuProxies,
     SWR_MIHOMO,
   );
+  const proxiesDataRef = useRef(proxiesData);
+  proxiesDataRef.current = proxiesData;
 
   /** 用于按出站解析 test-url（对齐原生），与 UI 列表父组无关 */
   useEffect(() => {
@@ -161,7 +161,27 @@ export const AppDataProvider = ({
       ({ payload }) => {
         if (payload.phase !== "success" && payload.phase !== "partial") return;
         void hydrateConnectivityStatsFromDisk().finally(() => {
-          refreshProxy().catch(() => {});
+          const groups = (proxiesDataRef.current?.groups ??
+            []) as IProxyGroupItem[];
+          const targets = groups
+            .filter(
+              (g) =>
+                isAutoSelectGroupType(g.type) &&
+                g.name !== "Direct" &&
+                g.name !== "Final",
+            )
+            .map((g) => ({
+              name: g.name,
+              type: g.type,
+              members: memberNamesFromGroupAll(g.all),
+            }));
+          void applyLiveConnectivityOrderForGroups(targets, undefined, {
+            has: hasDelayCheckManualOverride,
+          })
+            .catch(() => {})
+            .finally(() => {
+              refreshProxy().catch(() => {});
+            });
         });
       },
     ).then((fn) => {

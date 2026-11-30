@@ -76,6 +76,9 @@ Var VC_REDIST_URL
 Var VC_REDIST_EXE
 Var VC_RUNTIME_READY
 Var VC_RUNTIME_NEEDED
+Var HadVergeService
+Var MigratingFromLegacyClashVerge
+Var LegacyInstDir
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -496,6 +499,37 @@ FunctionEnd
 
 
 !macro CheckAllVergeProcesses
+  ; Check if legacy clash-verge.exe / Clash Verge.exe is running
+  !if "${INSTALLMODE}" == "currentUser"
+    nsis_tauri_utils::FindProcessCurrentUser "clash-verge.exe"
+  !else
+    nsis_tauri_utils::FindProcess "clash-verge.exe"
+  !endif
+  Pop $R0
+  ${If} $R0 = 0
+    DetailPrint "Kill clash-verge.exe..."
+    !if "${INSTALLMODE}" == "currentUser"
+      nsis_tauri_utils::KillProcessCurrentUser "clash-verge.exe"
+    !else
+      nsis_tauri_utils::KillProcess "clash-verge.exe"
+    !endif
+  ${EndIf}
+
+  !if "${INSTALLMODE}" == "currentUser"
+    nsis_tauri_utils::FindProcessCurrentUser "Clash Verge.exe"
+  !else
+    nsis_tauri_utils::FindProcess "Clash Verge.exe"
+  !endif
+  Pop $R0
+  ${If} $R0 = 0
+    DetailPrint "Kill Clash Verge.exe..."
+    !if "${INSTALLMODE}" == "currentUser"
+      nsis_tauri_utils::KillProcessCurrentUser "Clash Verge.exe"
+    !else
+      nsis_tauri_utils::KillProcess "Clash Verge.exe"
+    !endif
+  ${EndIf}
+
   ; Check if clash-verge-service.exe is running
   !if "${INSTALLMODE}" == "currentUser"
     nsis_tauri_utils::FindProcessCurrentUser "clash-verge-service.exe"
@@ -655,6 +689,90 @@ FunctionEnd
       MessageBox MB_OK|MB_ICONSTOP "Check Service Status Error ($0)"
     ${EndIf}
   ${EndIf}
+!macroend
+
+!macro MigrateFromLegacyClashVerge
+  StrCpy $HadVergeService "0"
+  StrCpy $MigratingFromLegacyClashVerge "0"
+  StrCpy $LegacyInstDir ""
+
+  SimpleSC::ExistsService "clash_verge_service"
+  Pop $0
+  ${If} $0 == 0
+    StrCpy $HadVergeService "1"
+  ${EndIf}
+
+  ; Detect legacy Clash Verge installation (HKLM first, fallback HKCU)
+  SetRegView 64
+  StrCpy $R1 ""
+  ReadRegStr $R1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge" "UninstallString"
+  ${If} $R1 == ""
+    ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge" "UninstallString"
+  ${EndIf}
+
+  ReadRegStr $LegacyInstDir HKLM "Software\Clash Verge Rev\Clash Verge" ""
+  ${If} $LegacyInstDir == ""
+    ReadRegStr $LegacyInstDir HKCU "Software\Clash Verge Rev\Clash Verge" ""
+  ${EndIf}
+  ${If} $LegacyInstDir == ""
+    ReadRegStr $LegacyInstDir HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge" "InstallLocation"
+  ${EndIf}
+  ${If} $LegacyInstDir == ""
+    ReadRegStr $LegacyInstDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge" "InstallLocation"
+  ${EndIf}
+
+  ; Strip surrounding quotes from InstallLocation if present
+  ${If} $LegacyInstDir != ""
+    StrCpy $R3 $LegacyInstDir 1
+    ${If} $R3 == '"'
+      StrCpy $LegacyInstDir $LegacyInstDir "" 1
+    ${EndIf}
+    StrCpy $R3 $LegacyInstDir 1 -1
+    ${If} $R3 == '"'
+      StrCpy $LegacyInstDir $LegacyInstDir -1
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $R1 != ""
+  ${OrIf} $LegacyInstDir != ""
+    StrCpy $MigratingFromLegacyClashVerge "1"
+    DetailPrint "Detected legacy Clash Verge installation, migrating cleanly..."
+
+    ${If} $HadVergeService == "1"
+      !insertmacro RemoveVergeService
+    ${EndIf}
+
+    ${If} $R1 != ""
+      ${If} $LegacyInstDir != ""
+        StrCpy $R2 '$R1 /S /P _?=$LegacyInstDir'
+      ${Else}
+        StrCpy $R2 '$R1 /S /P'
+      ${EndIf}
+      ExecWait '$R2' $0
+      ${If} $LegacyInstDir != ""
+        Delete "$LegacyInstDir\uninstall.exe"
+        RMDir "$LegacyInstDir"
+      ${EndIf}
+    ${EndIf}
+
+    nsExec::Exec 'schtasks /Delete /TN "Clash Verge" /F'
+    nsExec::Exec 'schtasks /Delete /TN "Clash Verge (Admin)" /F'
+
+    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge"
+    DeleteRegKey HKLM "Software\Clash Verge Rev"
+    DeleteRegKey HKCU "Software\Clash Verge Rev"
+
+    SetShellVarContext current
+    Delete "$DESKTOP\Clash Verge.lnk"
+    RMDir /r "$SMPROGRAMS\Clash Verge"
+    SetShellVarContext all
+    Delete "$DESKTOP\Clash Verge.lnk"
+    Delete "C:\Users\Public\Desktop\Clash Verge.lnk"
+    RMDir /r "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Clash Verge"
+  ${EndIf}
+
+  !insertmacro SetContext
 !macroend
 
 Section EarlyChecks
@@ -864,6 +982,7 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckAllVergeProcesses
+  !insertmacro MigrateFromLegacyClashVerge
 
   ; Ensure startup folders exist
   CreateDirectory "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
@@ -921,6 +1040,14 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+
+  ${If} $MigratingFromLegacyClashVerge == "1"
+  ${AndIf} $HadVergeService == "1"
+    ${If} ${FileExists} "$INSTDIR\resources\clash-verge-service-install.exe"
+      DetailPrint "Reinstalling ${PRODUCTNAME} Service for new install path..."
+      nsExec::ExecToLog '"$INSTDIR\resources\clash-verge-service-install.exe"'
+    ${EndIf}
+  ${EndIf}
 
   !insertmacro StartVergeService
 
@@ -1222,6 +1349,8 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    nsExec::Exec 'schtasks /Delete /TN "RocketX" /F'
+    nsExec::Exec 'schtasks /Delete /TN "RocketX (Admin)" /F'
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

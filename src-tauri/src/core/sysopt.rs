@@ -253,6 +253,13 @@ impl Sysopt {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub async fn sync_launch_on_startup(&self) -> Result<()> {
+        let is_enable = Config::verge().await.latest_arc().enable_auto_launch.unwrap_or(false);
+        let is_admin = is_current_app_handle_admin(Handle::app_handle());
+        startup_task::sync_auto_launch_on_startup(is_enable, is_admin).await
+    }
+
     /// 尝试使用原来的自启动方法
     #[cfg(not(target_os = "windows"))]
     fn try_original_autostart_method(&self, is_enable: bool) {

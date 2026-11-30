@@ -2,9 +2,16 @@ use crate::{config::Config, core::backup::WebDavClient, enhance::connectivity_or
 use anyhow::{Context, Error};
 use chrono::{Duration, Local, NaiveDate, Utc};
 use clash_verge_logging::{Type, logging};
+use futures::stream::{self, StreamExt};
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, io::Write as _, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write as _,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 mod protocol;
 mod status;
@@ -188,12 +195,13 @@ fn parse_local_stats_file(raw: &str) -> Result<StatsFile, Error> {
 fn prune(data: &mut StatsData) {
     let today = Local::now().date_naive();
     let cutoff = today - Duration::days(RETENTION_DAYS - 1);
+    let max_day = today + Duration::days(1);
     data.retain(|_, entry| {
         entry.days.retain(|day, counts| {
             let Ok(parsed) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
                 return false;
             };
-            parsed >= cutoff && parsed <= today && (counts.s > 0 || counts.f > 0 || counts.ds > 0)
+            parsed >= cutoff && parsed <= max_day && (counts.s > 0 || counts.f > 0 || counts.ds > 0)
         });
         !entry.days.is_empty()
     });
@@ -340,7 +348,7 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
     client.ensure_collection(REMOTE_DEVICES_DIR).await?;
     status::progress(10);
 
-    let mut state = load_state()?;
+    let mut state = tokio::task::spawn_blocking(load_state).await.map_err(Error::from)??;
     let mut files = client.list_files_at(REMOTE_DEVICES_DIR).await?;
     files.sort_by(|a, b| a.href.cmp(&b.href));
     let listed = listed_snapshot_refs(files.iter().map(|file| file.href.as_str()));
@@ -360,58 +368,81 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
     let mut newest_by_device: HashMap<String, DeviceSnapshot> = HashMap::new();
     let mut skipped = Vec::new();
     let device_total = references_by_device.len().max(1);
-    for (index, (device_id, references)) in references_by_device.into_iter().enumerate() {
-        let mut candidates = Vec::with_capacity(references.len());
-        let mut skip_reason = None;
-        for reference in references {
-            let path = format!(
-                "{REMOTE_DEVICES_DIR}/{}",
-                snapshot_filename(&reference.device_id, reference.slot)
-            );
-            let bytes = match client.get_bytes(&path, MAX_SNAPSHOT_BYTES).await {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    skip_reason = Some(format!("unreadable snapshot: {error}"));
-                    candidates.push(None);
-                    break;
+    let completed_devices = AtomicUsize::new(0);
+    let own_device_id = state.device_id.clone();
+    let fetched = stream::iter(references_by_device.into_iter())
+        .map(|(device_id, references)| {
+            let own_device_id = own_device_id.as_str();
+            let completed_ref = &completed_devices;
+            async move {
+                let mut candidates = Vec::with_capacity(references.len());
+                let mut skip_reason = None;
+                for reference in references {
+                    let path = format!(
+                        "{REMOTE_DEVICES_DIR}/{}",
+                        snapshot_filename(&reference.device_id, reference.slot)
+                    );
+                    let bytes = match client.get_bytes(&path, MAX_SNAPSHOT_BYTES).await {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            skip_reason = Some(format!("unreadable snapshot: {error}"));
+                            candidates.push(None);
+                            break;
+                        }
+                    };
+                    let mut snapshot = match serde_json::from_slice::<DeviceSnapshot>(&bytes) {
+                        Ok(snapshot) if snapshot_matches(&snapshot, &reference, PROTOCOL_VERSION) => snapshot,
+                        Ok(_) => {
+                            skip_reason = Some("snapshot identity mismatch".to_string());
+                            candidates.push(None);
+                            break;
+                        }
+                        Err(error) => {
+                            skip_reason = Some(format!("invalid snapshot: {error}"));
+                            candidates.push(None);
+                            break;
+                        }
+                    };
+                    prune(&mut snapshot.data);
+                    candidates.push(Some(snapshot));
                 }
-            };
-            let mut snapshot = match serde_json::from_slice::<DeviceSnapshot>(&bytes) {
-                Ok(snapshot) if snapshot_matches(&snapshot, &reference, PROTOCOL_VERSION) => snapshot,
-                Ok(_) => {
-                    skip_reason = Some("snapshot identity mismatch".to_string());
-                    candidates.push(None);
-                    break;
+                let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                status::progress((20 + 50 * done / device_total) as u8);
+                if let Some(newest) = newest_complete_snapshot(candidates) {
+                    Ok((device_id, newest))
+                } else {
+                    let reason = skip_reason.unwrap_or_else(|| "no complete snapshot".to_string());
+                    logging!(
+                        info,
+                        Type::Network,
+                        "Skipping connectivity device {device_id}: {reason}"
+                    );
+                    let label = if device_id == own_device_id {
+                        "This device".to_string()
+                    } else {
+                        device_label("", &device_id)
+                    };
+                    Err(format!("{label}: {reason}"))
                 }
-                Err(error) => {
-                    skip_reason = Some(format!("invalid snapshot: {error}"));
-                    candidates.push(None);
-                    break;
-                }
-            };
-            prune(&mut snapshot.data);
-            candidates.push(Some(snapshot));
+            }
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+    for outcome in fetched {
+        match outcome {
+            Ok((device_id, newest)) => {
+                newest_by_device.insert(device_id, newest);
+            }
+            Err(entry) => skipped.push(entry),
         }
-        if let Some(newest) = newest_complete_snapshot(candidates) {
-            newest_by_device.insert(device_id, newest);
-        } else {
-            let reason = skip_reason.unwrap_or_else(|| "no complete snapshot".to_string());
-            logging!(
-                info,
-                Type::Network,
-                "Skipping connectivity device {device_id}: {reason}"
-            );
-            let label = if device_id == state.device_id {
-                "This device".to_string()
-            } else {
-                device_label("", &device_id)
-            };
-            skipped.push(format!("{label}: {reason}"));
-        }
-        status::progress((20 + 50 * (index + 1) / device_total) as u8);
     }
+    skipped.sort();
 
-    let local_raw = connectivity_order::read_connectivity_stats_file().map_err(Error::msg)?;
+    let local_raw = tokio::task::spawn_blocking(connectivity_order::read_connectivity_stats_file)
+        .await
+        .map_err(Error::from)?
+        .map_err(Error::msg)?;
     let local_sync = parse_local_stats_file(&local_raw)?.sync.unwrap_or_default();
     let local_resets = local_sync.reset_watermarks;
     let local_clear_all = local_sync.clear_all;
@@ -439,23 +470,27 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
             });
         }
     }
-    pulled.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    pulled.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.device.cmp(&b.device)));
     prune(&mut remote_others);
     let fallback_others = state.last_others.clone();
     let transaction_others = remote_others.clone();
     let transaction_resets = active_resets.clone();
     let transaction_clear_all = active_clear_all.clone();
-    let local_merge = connectivity_order::transact_connectivity_stats_file(|current_raw| {
-        let (replacement, outcome) = prepare_local_merge(
-            current_raw,
-            &fallback_others,
-            &transaction_others,
-            &transaction_resets,
-            &transaction_clear_all,
-        )
-        .map_err(|error| error.to_string())?;
-        Ok((replacement, outcome))
+    let local_merge = tokio::task::spawn_blocking(move || {
+        connectivity_order::transact_connectivity_stats_file(|current_raw| {
+            let (replacement, outcome) = prepare_local_merge(
+                current_raw,
+                &fallback_others,
+                &transaction_others,
+                &transaction_resets,
+                &transaction_clear_all,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((replacement, outcome))
+        })
     })
+    .await
+    .map_err(Error::from)?
     .map_err(Error::msg)?;
     let now = Utc::now().timestamp_millis();
     status::progress(80);
@@ -464,7 +499,12 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
     // the merge successful or committing its revision/imported baseline.
     state.resets = local_merge.resets.clone();
     state.clear_all = local_merge.clear_all.clone();
-    save_state(&state)?;
+    state = tokio::task::spawn_blocking(move || {
+        save_state(&state)?;
+        Ok::<SyncState, Error>(state)
+    })
+    .await
+    .map_err(Error::from)??;
 
     let own_remote_revision = newest_by_device
         .get(&state.device_id)
@@ -493,15 +533,22 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
     let own_path = format!("{REMOTE_DEVICES_DIR}/{}", snapshot_filename(&state.device_id, slot));
     client.put_bytes(&own_path, serde_json::to_vec(&own_snapshot)?).await?;
 
+    let device_count = if newest_by_device.contains_key(&state.device_id) {
+        newest_by_device.len()
+    } else {
+        newest_by_device.len() + 1
+    };
     state.revision = revision;
     state.last_others = remote_others;
     state.resets = local_merge.resets;
     state.clear_all = local_merge.clear_all;
     state.last_sync_at = now;
-    save_state(&state)?;
+    tokio::task::spawn_blocking(move || save_state(&state))
+        .await
+        .map_err(Error::from)??;
 
     Ok(ConnectivitySyncResult {
-        device_count: newest_by_device.len().max(1),
+        device_count,
         proxy_count: local_merge.merged.len(),
         last_sync_at: now,
         uploaded: PulledDevice {
@@ -516,13 +563,13 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
 
 pub async fn reset_connectivity_statistics(proxy_name: Option<&str>) -> Result<(), Error> {
     let _guard = sync_lock().lock().await;
-    let mut state = load_state()?;
+    let mut state = tokio::task::spawn_blocking(load_state).await.map_err(Error::from)??;
     let fallback_others = state.last_others.clone();
     let device_id = state.device_id.clone();
     let state_resets = state.resets.clone();
     let state_clear_all = state.clear_all.clone();
     let selected_name = proxy_name.filter(|name| !name.is_empty()).map(str::to_string);
-    let (next_others, next_resets, next_clear_all) =
+    let (next_others, next_resets, next_clear_all) = tokio::task::spawn_blocking(move || {
         connectivity_order::transact_connectivity_stats_file(|current_raw| {
             let mut current = parse_local_stats_file(current_raw).map_err(|error| error.to_string())?;
             let embedded = current.sync.take().unwrap_or_else(|| LocalSyncMetadata {
@@ -554,11 +601,16 @@ pub async fn reset_connectivity_statistics(proxy_name: Option<&str>) -> Result<(
             let replacement = serde_json::to_string(&current).map_err(|error| error.to_string())?;
             Ok((replacement, (last_others, resets, clear_all)))
         })
-        .map_err(Error::msg)?;
+    })
+    .await
+    .map_err(Error::from)?
+    .map_err(Error::msg)?;
     state.last_others = next_others;
     state.resets = next_resets;
     state.clear_all = next_clear_all;
-    save_state(&state)
+    tokio::task::spawn_blocking(move || save_state(&state))
+        .await
+        .map_err(Error::from)?
 }
 
 #[cfg(test)]
@@ -952,5 +1004,25 @@ mod tests {
         assert_eq!(MAX_REMOTE_FILES, 64);
         assert_eq!(snapshot_filename("device-a", 0), "device-a-0.json");
         assert_eq!(snapshot_filename("device-a", 1), "device-a-1.json");
+    }
+
+    #[test]
+    fn prune_tolerates_one_day_ahead_for_timezone_skew() {
+        let today = Local::now().date_naive();
+        let tomorrow = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+        let two_days_ahead = (today + Duration::days(2)).format("%Y-%m-%d").to_string();
+        let mut stats = StatsData::from([(
+            "node".to_string(),
+            ProxyEntry {
+                days: HashMap::from([
+                    (tomorrow.clone(), DayCounts { s: 2, f: 0, ds: 200 }),
+                    (two_days_ahead.clone(), DayCounts { s: 4, f: 0, ds: 400 }),
+                ]),
+                ls: 0,
+            },
+        )]);
+        prune(&mut stats);
+        assert!(stats["node"].days.contains_key(&tomorrow));
+        assert!(!stats["node"].days.contains_key(&two_days_ahead));
     }
 }

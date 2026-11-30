@@ -190,21 +190,39 @@ impl NetworkManager {
             request_builder = request_builder.header(key, value);
         }
 
-        let response = match request_builder.send().await {
+        let mut response = match request_builder.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 return Err(anyhow::anyhow!("Request failed: {}", e));
             }
         };
 
+        const MAX_TEXT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_TEXT_RESPONSE_BYTES as u64)
+        {
+            return Err(anyhow::anyhow!("Response body exceeds 4 MiB limit"));
+        }
+
         let status = response.status();
         let headers = response.headers().to_owned();
-        let body = match response.text().await {
-            Ok(text) => text.into(),
-            Err(e) => {
-                return Err(anyhow::anyhow!("Failed to read response body: {}", e));
+        let mut bytes = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_RESPONSE_BYTES {
+                        return Err(anyhow::anyhow!("Response body exceeds 4 MiB limit"));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    return Err(anyhow::anyhow!("Failed to read response body: {}", e));
+                }
             }
-        };
+        }
+        let body: String = std::string::String::from_utf8_lossy(&bytes).as_ref().into();
 
         Ok(HttpResponse::new(status, headers, body))
     }

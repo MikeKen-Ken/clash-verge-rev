@@ -4,13 +4,19 @@ use crate::{enhance::connectivity_order, feat};
 /// 将前端 localStorage 中的联通统计 JSON 同步到数据目录（不触发 reload）。
 #[tauri::command]
 pub async fn sync_connectivity_stats_file(raw_json: String) -> CmdResult {
-    connectivity_order::write_connectivity_stats_file(&raw_json).map_err(|e| e.into())
+    tokio::task::spawn_blocking(move || connectivity_order::write_connectivity_stats_file(&raw_json))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.into())
 }
 
 /// 读取数据目录联通统计（含内核 URLTest 写入），供前端 hydrate。
 #[tauri::command]
 pub async fn read_connectivity_stats_file() -> CmdResult<String> {
-    connectivity_order::read_connectivity_stats_file().map_err(|e| e.into())
+    tokio::task::spawn_blocking(connectivity_order::read_connectivity_stats_file)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.into())
 }
 
 /// Merge this installation's connectivity statistics with all WebDAV device snapshots.

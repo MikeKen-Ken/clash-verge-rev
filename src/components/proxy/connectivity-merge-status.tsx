@@ -80,12 +80,17 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
       text: t(`${KEY}.mergeRunning`, { progress: status?.progress ?? 0 }),
       color: "primary.main",
     });
-  } else if (phase === "failed" && finishedAt > 0) {
+  } else if (phase === "failed") {
     lines.push({
-      text: t(`${KEY}.mergeFailedAt`, {
-        time: formatMergeTime(finishedAt),
-        error: status?.error ?? "",
-      }),
+      text:
+        finishedAt > 0
+          ? t(`${KEY}.mergeFailedAt`, {
+              time: formatMergeTime(finishedAt),
+              error: status?.error ?? "",
+            })
+          : t(`${KEY}.mergeFailedNoTime`, {
+              error: status?.error ?? "Interrupted",
+            }),
       color: "error.main",
     });
   } else if ((phase === "success" || phase === "partial") && finishedAt > 0) {

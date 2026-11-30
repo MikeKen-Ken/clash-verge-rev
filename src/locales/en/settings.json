@@ -151,7 +151,7 @@
   "components": {
     "verge": {
       "basic": {
-        "title": "Verge Basic Setting",
+        "title": "RocketX Basic Setting",
         "actions": {
           "browse": "Browse"
         },
@@ -174,7 +174,7 @@
         }
       },
       "advanced": {
-        "title": "Verge Advanced Setting",
+        "title": "RocketX Advanced Setting",
         "tooltips": {
           "backupInfo": "Support local or WebDAV backup of configuration files",
           "openConfDir": "If the software runs abnormally, BACKUP and delete all files in this folder then restart the software",
@@ -198,7 +198,7 @@
           "liteModeSettings": "LightWeight Mode Settings",
           "exit": "Exit",
           "exportDiagnostics": "Export Diagnostic Info",
-          "vergeVersion": "Verge Version"
+          "vergeVersion": "RocketX Version"
         }
       },
       "theme": {

@@ -56,7 +56,7 @@ async function resolvePortable() {
     );
   }
 
-  zip.addLocalFile(path.join(releaseDir, "Clash Verge.exe"));
+  zip.addLocalFile(path.join(releaseDir, "rocketx.exe"));
   zip.addLocalFile(path.join(releaseDir, customSidecar));
   zip.addLocalFolder(path.join(releaseDir, "resources"), "resources");
   zip.addLocalFolder(
@@ -72,7 +72,7 @@ async function resolvePortable() {
   const packageJson = require("../package.json");
   const { version } = packageJson;
 
-  const zipFile = `Clash.Verge_${version}_${arch}_fixed_webview2_portable.zip`;
+  const zipFile = `RocketX_${version}_${arch}_fixed_webview2_portable.zip`;
   zip.writeZip(zipFile);
 
   console.log("[INFO]: create portable zip successfully");

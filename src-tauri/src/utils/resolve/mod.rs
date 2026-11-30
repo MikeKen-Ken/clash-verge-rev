@@ -73,6 +73,18 @@ pub fn resolve_setup_async() {
             refresh_tray_menu().await;
         };
 
+        #[cfg(target_os = "windows")]
+        let _ = futures::join!(
+            core_init,
+            tray_init,
+            init_timer(),
+            init_hotkey(),
+            init_auto_lightweight_boot(),
+            init_auto_backup(),
+            init_connectivity_sync(),
+            init_auto_launch_sync(),
+        );
+        #[cfg(not(target_os = "windows"))]
         let _ = futures::join!(
             core_init,
             tray_init,
@@ -143,6 +155,11 @@ pub(super) async fn init_auto_backup() {
 
 pub(super) async fn init_connectivity_sync() {
     logging_error!(Type::Setup, ConnectivitySyncScheduler::global().init().await);
+}
+
+#[cfg(target_os = "windows")]
+pub(super) async fn init_auto_launch_sync() {
+    logging_error!(Type::Setup, sysopt::Sysopt::global().sync_launch_on_startup().await);
 }
 
 pub fn init_signal() {

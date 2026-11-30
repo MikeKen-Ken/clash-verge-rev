@@ -115,14 +115,15 @@ function dayAgeInDays(dayKey: string, now: Date): number {
   return Math.round((todayStart.getTime() - dayStart.getTime()) / MS_PER_DAY);
 }
 
-/** weight = 0.5 ^ (ageDays / halfLife) */
+/** weight = 0.5 ^ (ageDays / halfLife); tolerates -1 day for midnight/timezone skew */
 export function connectivityDecayWeight(
   ageDays: number,
   halfLifeDays = CONNECTIVITY_DECAY_HALF_LIFE_DAYS,
 ): number {
-  if (!Number.isFinite(ageDays) || ageDays < 0) return 0;
+  if (!Number.isFinite(ageDays) || ageDays < -1) return 0;
   if (ageDays >= RETENTION_DAYS) return 0;
-  if (halfLifeDays <= 0) return ageDays === 0 ? 1 : 0;
+  if (ageDays <= 0) return 1;
+  if (halfLifeDays <= 0) return 0;
   return 0.5 ** (ageDays / halfLifeDays);
 }
 
@@ -244,10 +245,13 @@ function persistStore(store: Record<string, ProxyConnectivityEntry>) {
   try {
     const payload: StatsFileV2 = { v: STORE_VERSION, data: store };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    scheduleConnectivityPersistenceSync();
   } catch {
     // ignore localStorage failure
   }
+}
+
+export function hasStoredConnectivityStats(): boolean {
+  return Object.keys(loadStore()).length > 0;
 }
 
 /**
@@ -259,7 +263,7 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
   try {
     const raw = await invoke<string>("read_connectivity_stats_file");
     const diskStoreRaw = parseStatsPayload(raw);
-    const { store: diskStore, changed } = pruneEmptyProxyEntries(diskStoreRaw);
+    const { store: diskStore } = pruneEmptyProxyEntries(diskStoreRaw);
     const diskHasData = Object.keys(diskStore).length > 0;
 
     if (!diskHasData) {
@@ -268,6 +272,7 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
       // Copying localStorage back would restore the counters the wipe removed.
       if (Object.keys(existing).length > 0 && !diskCarriesSyncMetadata(raw)) {
         persistStore(existing);
+        scheduleConnectivityPersistenceSync();
         return;
       }
     }
@@ -275,10 +280,6 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
     cachedStore = diskStore;
     const payload: StatsFileV2 = { v: STORE_VERSION, data: diskStore };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    // 磁盘上若仍有过期空条目，写回裁剪后的结果，与内核 prune 行为对齐
-    if (changed) {
-      scheduleConnectivityPersistenceSync();
-    }
   } catch {
     // ignore hydrate failure
   } finally {
@@ -325,15 +326,7 @@ export function getConnectivityStats(
   const store = loadStore();
   const entry = store[proxyName];
   if (!entry?.days) return { success: 0, failure: 0, delaySum: 0 };
-  const now = new Date();
-  pruneDays(entry.days, now);
-  if (Object.keys(entry.days).length === 0) {
-    const next = { ...store };
-    delete next[proxyName];
-    persistStore(next);
-    return { success: 0, failure: 0, delaySum: 0 };
-  }
-  return sumWeightedDays(entry.days, now);
+  return sumWeightedDays(entry.days, new Date());
 }
 
 export function getConnectivitySuccessCount(proxyName: string): number {
@@ -343,6 +336,7 @@ export function getConnectivitySuccessCount(proxyName: string): number {
 function collectWeightedStatsFromStore(
   store: Record<string, ProxyConnectivityEntry>,
   now = new Date(),
+  allowedNames?: ReadonlySet<string>,
 ): {
   global: ProxyConnectivityStats;
   byProxy: Record<string, ProxyConnectivityStats>;
@@ -352,6 +346,7 @@ function collectWeightedStatsFromStore(
 
   for (const [name, entry] of Object.entries(store)) {
     if (!entry?.days) continue;
+    if (allowedNames && !allowedNames.has(name)) continue;
     const weighted = sumWeightedDays(entry.days, now);
     if (weighted.success <= 0 && weighted.failure <= 0) continue;
     byProxy[name] = weighted;
@@ -376,6 +371,7 @@ export function computePriorEffectiveDelayMs(
 
 let effectiveDelayCache: {
   store: Record<string, ProxyConnectivityEntry>;
+  dayKey: string;
   byProxy: Record<string, ProxyConnectivityStats>;
   priorDelayMs: number;
 } | null = null;
@@ -384,10 +380,17 @@ let effectiveDelayCache: {
 export function effectiveDelayMsFor(proxyName: string): number | null {
   if (!proxyName) return null;
   const store = loadStore();
-  if (!effectiveDelayCache || effectiveDelayCache.store !== store) {
-    const { global, byProxy } = collectWeightedStatsFromStore(store);
+  const now = new Date();
+  const dayKey = formatDayKey(now);
+  if (
+    !effectiveDelayCache ||
+    effectiveDelayCache.store !== store ||
+    effectiveDelayCache.dayKey !== dayKey
+  ) {
+    const { global, byProxy } = collectWeightedStatsFromStore(store, now);
     effectiveDelayCache = {
       store,
+      dayKey,
       byProxy,
       priorDelayMs: computePriorEffectiveDelayMs(global),
     };
@@ -542,6 +545,7 @@ export interface ConnectivityScoreRow {
   weightedSuccess: number;
   weightedFailure: number;
   effectiveAvgDelayMs: number;
+  lastSuccessAt?: number;
   hasStats: boolean;
 }
 
@@ -555,7 +559,12 @@ export function listConnectivityScoreRows(
   if (proxyNames.length === 0) return [];
 
   const store = loadStore();
-  const { global, byProxy } = collectWeightedStatsFromStore(store);
+  const allowed = new Set(proxyNames);
+  const { global, byProxy } = collectWeightedStatsFromStore(
+    store,
+    new Date(),
+    allowed,
+  );
   const priorDelayMs = computePriorEffectiveDelayMs(global);
 
   const keyed = proxyNames.map((name, index) => {
@@ -565,6 +574,7 @@ export function listConnectivityScoreRows(
       stats,
       priorDelayMs,
     );
+    const lastSuccessAt = store[name]?.ls;
     return {
       index,
       rankScore: computeConnectivityScoreFromAvgDelay(effectiveAvgDelayMs),
@@ -574,6 +584,7 @@ export function listConnectivityScoreRows(
         weightedSuccess: stats.success,
         weightedFailure: stats.failure,
         effectiveAvgDelayMs,
+        ...(lastSuccessAt && lastSuccessAt > 0 ? { lastSuccessAt } : {}),
         hasStats,
       } satisfies ConnectivityScoreRow,
     };

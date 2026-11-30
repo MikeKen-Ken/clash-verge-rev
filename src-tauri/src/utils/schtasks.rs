@@ -9,11 +9,12 @@ use winapi::um::stringapiset::MultiByteToWideChar;
 use winapi::um::winnls::{GetACP, GetOEMCP};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const TASK_NAME_USER: &str = "Clash Verge";
-const TASK_NAME_ADMIN: &str = "Clash Verge (Admin)";
+const TASK_NAME_USER: &str = "RocketX";
+const TASK_NAME_ADMIN: &str = "RocketX (Admin)";
+const LEGACY_TASK_NAMES: &[&str] = &["Clash Verge", "Clash Verge (Admin)"];
 const TASK_XML_DIR: &str = "tasks";
-const TASK_XML_USER: &str = "clash-verge-task-user.xml";
-const TASK_XML_ADMIN: &str = "clash-verge-task-admin.xml";
+const TASK_XML_USER: &str = "rocketx-task-user.xml";
+const TASK_XML_ADMIN: &str = "rocketx-task-admin.xml";
 
 #[derive(Clone, Copy)]
 pub enum TaskMode {
@@ -280,14 +281,18 @@ fn schtasks_output(mut cmd: Command) -> Result<Output> {
         .map_err(|e| anyhow!("failed to execute schtasks: {}", e))
 }
 
-pub fn is_task_enabled(mode: TaskMode) -> Result<bool> {
+fn is_task_name_enabled(task_name: &str) -> Result<bool> {
     let output = schtasks_output({
         let mut cmd = Command::new("schtasks");
-        cmd.args(["/Query", "/TN", mode.name()]);
+        cmd.args(["/Query", "/TN", task_name]);
         cmd
     })?;
 
     Ok(output.status.success())
+}
+
+pub fn is_task_enabled(mode: TaskMode) -> Result<bool> {
+    is_task_name_enabled(mode.name())
 }
 
 pub fn create_task(mode: TaskMode) -> Result<()> {
@@ -312,33 +317,51 @@ pub fn create_task(mode: TaskMode) -> Result<()> {
     Ok(())
 }
 
-pub fn remove_task(mode: TaskMode) -> Result<()> {
+fn remove_task_name(task_name: &str, label: &str) -> Result<()> {
     let output = schtasks_output({
         let mut cmd = Command::new("schtasks");
-        cmd.args(["/Delete", "/TN", mode.name(), "/F"]);
+        cmd.args(["/Delete", "/TN", task_name, "/F"]);
         cmd
     })?;
 
     if output.status.success() {
-        logging!(info, Type::Setup, "Removed {} auto-launch task", mode.label());
+        logging!(info, Type::Setup, "Removed {} auto-launch task", label);
         return Ok(());
     }
 
-    if !is_task_enabled(mode)? {
+    if !is_task_name_enabled(task_name)? {
         logging!(
             info,
             Type::Setup,
             "{} auto-launch task not found, skipping removal",
-            mode.label()
+            label
         );
         return Ok(());
     }
 
     Err(anyhow!(
         "failed to remove {} task: {}",
-        mode.label(),
+        label,
         output_message(&output)
     ))
+}
+
+pub fn remove_task(mode: TaskMode) -> Result<()> {
+    remove_task_name(mode.name(), mode.label())
+}
+
+fn cleanup_legacy_tasks() {
+    for task_name in LEGACY_TASK_NAMES {
+        if let Err(err) = remove_task_name(task_name, task_name) {
+            logging!(
+                warn,
+                Type::Setup,
+                "Failed to cleanup legacy auto-launch task '{}': {}",
+                task_name,
+                err
+            );
+        }
+    }
 }
 
 pub async fn set_auto_launch(is_enable: bool, is_admin: bool) -> Result<()> {
@@ -348,6 +371,7 @@ pub async fn set_auto_launch(is_enable: bool, is_admin: bool) -> Result<()> {
     if let Err(err) = cleanup_legacy_shortcuts().await {
         logging!(warn, Type::Setup, "Failed to cleanup legacy startup shortcuts: {}", err);
     }
+    cleanup_legacy_tasks();
 
     if is_enable {
         if is_admin {
@@ -399,4 +423,27 @@ pub fn is_auto_launch_enabled() -> Result<bool> {
     }
 
     is_task_enabled(TaskMode::User)
+}
+
+pub async fn sync_auto_launch_on_startup(is_enable: bool, is_admin: bool) -> Result<()> {
+    cleanup_legacy_tasks();
+
+    if is_enable && !is_auto_launch_enabled()? {
+        set_auto_launch(true, is_admin).await?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LEGACY_TASK_NAMES, TASK_NAME_ADMIN, TASK_NAME_USER};
+
+    #[test]
+    fn task_names_use_rocketx_and_track_legacy_clash_verge() {
+        assert_eq!(TASK_NAME_USER, "RocketX");
+        assert_eq!(TASK_NAME_ADMIN, "RocketX (Admin)");
+        assert!(LEGACY_TASK_NAMES.contains(&"Clash Verge"));
+        assert!(LEGACY_TASK_NAMES.contains(&"Clash Verge (Admin)"));
+    }
 }
