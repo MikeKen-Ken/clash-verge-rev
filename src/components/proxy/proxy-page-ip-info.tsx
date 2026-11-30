@@ -3,6 +3,7 @@ import { alpha, Box, IconButton, Tooltip, Typography } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { useLockFn } from "ahooks";
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import { showNotice } from "@/services/notice-service";
 
@@ -29,6 +30,7 @@ export const ProxyPageIpInfo = ({
   ports = [],
   onRefreshPort,
 }: Props) => {
+  const { t } = useTranslation();
   const [refreshingPort, setRefreshingPort] = useState(false);
   const endpoints = allowLan ? buildEndpoints(localIp, ports) : [];
   const displayText =
@@ -81,10 +83,10 @@ export const ProxyPageIpInfo = ({
   });
 
   const tooltipTitle = !canCopy
-    ? "Local IP"
+    ? t("proxies.page.labels.localIp")
     : allowLan && endpoints.length > 0
-      ? "Click to copy LAN address"
-      : "Click to copy local IP";
+      ? t("proxies.page.tooltips.copyLanAddress")
+      : t("proxies.page.tooltips.copyLocalIp");
 
   return (
     <Box sx={{ ...cardSx, display: "flex", alignItems: "center", gap: 0.5 }}>
@@ -119,7 +121,9 @@ export const ProxyPageIpInfo = ({
               fontSize: compact ? 11 : undefined,
             }}
           >
-            {compact ? "LAN" : "Local IP"}
+            {compact
+              ? t("proxies.page.labels.lanShort")
+              : t("proxies.page.labels.localIp")}
           </Typography>
           {endpoints.length > 1 ? (
             <Box
@@ -175,11 +179,11 @@ export const ProxyPageIpInfo = ({
         </Box>
       </Tooltip>
       {allowLan && onRefreshPort ? (
-        <Tooltip title="Refresh LAN port">
+        <Tooltip title={t("proxies.page.tooltips.refreshLanPort")}>
           <span>
             <IconButton
               size="small"
-              aria-label="Refresh LAN port"
+              aria-label={t("proxies.page.tooltips.refreshLanPort")}
               disabled={refreshingPort}
               onClick={() => void handleRefreshPort()}
               sx={{

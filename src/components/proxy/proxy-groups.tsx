@@ -76,6 +76,7 @@ interface Props {
   isChainMode?: boolean;
   chainConfigData?: string | null;
   regionFilter?: string;
+  searchQuery?: string;
   hideUnavailableNodes?: boolean;
   showProxyDetail?: boolean;
   onRegisterCheckAll?: ((runner: (() => void) | null) => void) | null;
@@ -116,6 +117,7 @@ export const ProxyGroups = (props: Props) => {
     isChainMode = false,
     chainConfigData,
     regionFilter,
+    searchQuery,
     hideUnavailableNodes = false,
     showProxyDetail = true,
     onRegisterCheckAll,
@@ -275,6 +277,7 @@ export const ProxyGroups = (props: Props) => {
     activeSelectedGroup,
     regionFilter,
     hideUnavailableNodes,
+    searchQuery,
   );
 
   // 统代理选择

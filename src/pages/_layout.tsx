@@ -38,6 +38,7 @@ import getSystem from "@/utils/get-system";
 import {
   useAppInitialization,
   useCustomTheme,
+  useGlobalShortcuts,
   useLayoutEvents,
   useLoadingOverlay,
   useNavMenuOrder,
@@ -206,6 +207,7 @@ const Layout = () => {
   useWindowHeartbeat();
   useCloseAllWithDelayCheck();
   useFallbackSwitchNotify();
+  useGlobalShortcuts({ menuOrder, navigate });
 
   const handleNotice = useCallback(
     (payload: [string, string]) => {

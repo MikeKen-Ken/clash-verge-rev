@@ -6,7 +6,6 @@ import { useAppData } from "@/providers/app-data-context";
 import delayManager, { DEFAULT_GROUP_TIMEOUT_MS } from "@/services/delay";
 import { subscribeConnectivityStats } from "@/services/proxy-connectivity-stats";
 import { buildConnectivityScoreContext } from "@/services/proxy-region-sort";
-import { debugLog } from "@/utils/debug";
 
 import { filterSort } from "./use-filter-sort";
 import {
@@ -115,6 +114,7 @@ export const useRenderList = (
   selectedGroup?: string | null,
   regionFilter?: string,
   hideUnavailableNodes = false,
+  searchQuery?: string,
 ) => {
   // 使用全局数据提供者
   const { proxies: proxiesData, refreshProxy } = useAppData();
@@ -166,46 +166,6 @@ export const useRenderList = (
       return () => clearTimeout(handle);
     }
   }, [proxiesData, mode, refreshProxy]);
-
-  // 链式代理模式节点自动计算延迟
-  useEffect(() => {
-    if (!isChainMode || !runtimeConfig) return;
-
-    const allProxies: IProxyItem[] = Object.values(
-      (runtimeConfig as any).proxies || {},
-    );
-    if (allProxies.length === 0) return;
-
-    // 设置组监听器，当有延迟更新时自动刷新
-    const groupListener = () => {
-      debugLog("[ChainMode] Delay updated; refreshing UI");
-      refreshProxy();
-    };
-
-    delayManager.setGroupListener("chain-mode", groupListener);
-
-    const calculateDelays = async () => {
-      try {
-        const timeout = 5000;
-        const proxyNames = allProxies.map((proxy) => proxy.name);
-
-        debugLog(`[ChainMode] Calculating delay for ${proxyNames.length} nodes`);
-
-        // 使用 delayManager 计算延迟，每个节点计算完成后会自动触发监听器刷新界面
-        delayManager.checkListDelay(proxyNames, "chain-mode", timeout);
-      } catch (error) {
-        console.error("Failed to calculate delays for chain mode:", error);
-      }
-    };
-
-    const handle = setTimeout(calculateDelays, 100);
-
-    return () => {
-      clearTimeout(handle);
-      delayManager.cancelGroupDelayCheck("chain-mode");
-      delayManager.removeGroupListener("chain-mode");
-    };
-  }, [isChainMode, runtimeConfig, refreshProxy]);
 
   // 处理渲染列表
   const renderList: IRenderItem[] = useMemo(() => {
@@ -423,32 +383,32 @@ export const useRenderList = (
         ? proxiesData.groups
         : [proxiesData.global!];
     const sharedScoreContext = buildConnectivityScoreContext();
+    const trimmedSearch = (searchQuery ?? "").trim();
+    const hasGlobalSearch = trimmedSearch.length > 0;
 
     const retList = renderGroups.flatMap((group: ProxyGroup) => {
       const headState = headStates[group.name] || DEFAULT_STATE;
-      const ret: IRenderItem[] = [
-        {
-          type: 0,
-          key: group.name,
-          group,
-          headState,
-          icon: group.icon,
-          testUrl: group.testUrl,
-        },
-      ];
+      const shouldRenderItems =
+        hasGlobalSearch || Boolean(headState?.open) || !useRule;
 
-      if (headState?.open || !useRule) {
-        const proxies = filterSort(
+      let proxies: IProxyItem[] = [];
+      if (shouldRenderItems) {
+        const effectiveFilter = hasGlobalSearch
+          ? trimmedSearch
+          : headState.filterText;
+        proxies = filterSort(
           group.all,
           group.name,
-          headState.filterText,
+          effectiveFilter,
           0,
           group?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS,
-          {
-            matchCase: headState.filterMatchCase,
-            matchWholeWord: headState.filterMatchWholeWord,
-            useRegularExpression: headState.filterUseRegularExpression,
-          },
+          hasGlobalSearch
+            ? undefined
+            : {
+                matchCase: headState.filterMatchCase,
+                matchWholeWord: headState.filterMatchWholeWord,
+                useRegularExpression: headState.filterUseRegularExpression,
+              },
           group.type,
           regionFilter,
           hideUnavailableNodes,
@@ -457,7 +417,39 @@ export const useRenderList = (
           ),
           sharedScoreContext,
         );
+        if (hasGlobalSearch && headState.filterText.trim()) {
+          proxies = filterSort(
+            proxies,
+            group.name,
+            headState.filterText,
+            0,
+            group?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS,
+            {
+              matchCase: headState.filterMatchCase,
+              matchWholeWord: headState.filterMatchWholeWord,
+              useRegularExpression: headState.filterUseRegularExpression,
+            },
+            group.type,
+          );
+        }
+      }
 
+      if (hasGlobalSearch && useRule && proxies.length === 0) {
+        return [];
+      }
+
+      const ret: IRenderItem[] = [
+        {
+          type: 0,
+          key: group.name,
+          group,
+          headState: hasGlobalSearch ? { ...headState, open: true } : headState,
+          icon: group.icon,
+          testUrl: group.testUrl,
+        },
+      ];
+
+      if (shouldRenderItems) {
         if (!proxies.length) {
           ret.push({
             type: 3,
@@ -494,7 +486,20 @@ export const useRenderList = (
     });
 
     if (!useRule) return retList.slice(1);
-    return retList.filter((item: IRenderItem) => !item.group.hidden);
+    const visibleItems = retList.filter(
+      (item: IRenderItem) => !item.group.hidden,
+    );
+    if (hasGlobalSearch && visibleItems.length === 0 && renderGroups.length > 0) {
+      return [
+        {
+          type: 3,
+          key: "empty-search-results",
+          group: renderGroups[0],
+          headState: DEFAULT_STATE,
+        },
+      ];
+    }
+    return visibleItems;
   }, [
     headStates,
     proxiesData,
@@ -505,6 +510,7 @@ export const useRenderList = (
     selectedGroup,
     regionFilter,
     hideUnavailableNodes,
+    searchQuery,
     delayRevision,
     statsRevision,
   ]);

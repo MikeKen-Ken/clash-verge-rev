@@ -1,8 +1,7 @@
+import { Box } from "@mui/material";
 import React from "react";
-import { useTranslation } from "react-i18next";
 
 import SettingClash from "./setting-clash";
-import { SettingList } from "./mods/setting-comp";
 import SettingVergeAdvanced from "./setting-verge-advanced";
 import SettingVergeBasic from "./setting-verge-basic";
 
@@ -11,14 +10,12 @@ interface Props {
 }
 
 const SettingSystem = ({ onError }: Props) => {
-  const { t } = useTranslation();
-
   return (
-    <SettingList title={t("settings.sections.system.title")}>
-      <SettingClash onError={onError ?? (() => {})} embedded />
-      <SettingVergeBasic onError={onError} embedded />
-      <SettingVergeAdvanced onError={onError} embedded />
-    </SettingList>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
+      <SettingClash onError={onError ?? (() => {})} />
+      <SettingVergeBasic onError={onError} />
+      <SettingVergeAdvanced onError={onError} />
+    </Box>
   );
 };
 

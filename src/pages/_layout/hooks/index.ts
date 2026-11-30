@@ -1,4 +1,5 @@
 export { useAppInitialization } from "./use-app-initialization";
+export { useGlobalShortcuts } from "./use-global-shortcuts";
 export { useLayoutEvents } from "./use-layout-events";
 export { useLoadingOverlay } from "./use-loading-overlay";
 export { useNavMenuOrder } from "./use-nav-menu-order";

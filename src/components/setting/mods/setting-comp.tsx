@@ -71,10 +71,26 @@ export const SettingList: React.FC<{
   title: string;
   children: ReactNode;
 }> = ({ title, children }) => (
-  <List>
+  <List
+    sx={(theme) => ({
+      bgcolor: theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
+      border: `1px solid ${
+        theme.palette.mode === "dark"
+          ? "rgba(255, 255, 255, 0.08)"
+          : "rgba(15, 23, 42, 0.08)"
+      }`,
+      borderRadius: "12px",
+      mb: 1.5,
+      py: 0.5,
+      overflow: "hidden",
+      "& .MuiListItem-root:not(:last-child)": {
+        borderBottom: "1px solid var(--divider-color)",
+      },
+    })}
+  >
     <ListSubheader
       sx={[
-        { background: "transparent", fontSize: "16px", fontWeight: "700" },
+        { background: "transparent", fontSize: "15px", fontWeight: "700" },
         ({ palette }) => {
           return {
             color: palette.text.primary,

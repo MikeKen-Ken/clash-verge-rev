@@ -21,6 +21,7 @@ import { useCallback, useEffect, useReducer } from "react";
 import { BaseLoading } from "@/components/base";
 import { EffectiveDelayLabel } from "@/components/proxy/effective-delay-label";
 import {
+  getProxyDelayTone,
   PROXY_CARD_SELECTED_TEXT,
   proxyCardBg,
   proxyCardBorder,
@@ -28,7 +29,7 @@ import {
   proxyCardSelectedBg,
   proxyCardSelectedHoverBg,
   proxyCardText,
-  proxyDelayTimeoutColor,
+  proxyDelayToneColor,
 } from "@/components/proxy/proxy-card-colors";
 import delayManager, {
   getGroupDelayTimeout,
@@ -303,13 +304,14 @@ export const ProxyItem = (props: Props) => {
                 e.stopPropagation();
                 onDelay();
               }}
-              color={
-                delayManager.formatDelayColor(delayValue, timeout) ===
-                "error.main"
-                  ? proxyDelayTimeoutColor(muiTheme.palette.mode, selected)
-                  : "inherit"
-              }
+              color={proxyDelayToneColor(
+                muiTheme.palette.mode,
+                selected,
+                getProxyDelayTone(delayValue, timeout),
+              )}
               sx={({ palette }) => ({
+                fontWeight: 600,
+                fontVariantNumeric: "tabular-nums",
                 ":hover": { bgcolor: alpha(palette.primary.main, 0.15) },
               })}
             >

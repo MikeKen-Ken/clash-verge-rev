@@ -183,6 +183,7 @@ export const BaseSearchBox = ({
   return (
     <Tooltip title={effectiveErrorMessage || ""} placement="bottom-start">
       <StyledTextField
+        data-shortcut-search="true"
         autoComplete="new-password"
         hiddenLabel
         fullWidth

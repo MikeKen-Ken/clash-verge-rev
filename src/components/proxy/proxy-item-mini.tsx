@@ -10,6 +10,7 @@ import { memo, useCallback, useEffect, useReducer } from "react";
 import { BaseLoading } from "@/components/base";
 import { EffectiveDelayLabel } from "@/components/proxy/effective-delay-label";
 import {
+  getProxyDelayTone,
   PROXY_CARD_SELECTED_TEXT,
   proxyCardBg,
   proxyCardBorder,
@@ -17,7 +18,7 @@ import {
   proxyCardSelectedBg,
   proxyCardSelectedHoverBg,
   proxyCardText,
-  proxyDelayTimeoutColor,
+  proxyDelayToneColor,
 } from "@/components/proxy/proxy-card-colors";
 import delayManager, {
   getGroupDelayTimeout,
@@ -187,12 +188,7 @@ function ProxyItemMiniInner(props: Props) {
         {delayValue >= 0 && (
           <Widget
             className="the-delay"
-            data-tone={
-              delayManager.formatDelayColor(delayValue, timeout) ===
-              "error.main"
-                ? "error"
-                : "success"
-            }
+            data-tone={getProxyDelayTone(delayValue, timeout)}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -258,8 +254,6 @@ const CellButton = styled("button")(({ theme }) => {
   const cardText = proxyCardText(mode);
   const selectedBg = proxyCardSelectedBg(mode);
   const selectedHoverBg = proxyCardSelectedHoverBg(mode);
-  const timeoutColor = proxyDelayTimeoutColor(mode, false);
-  const selectedTimeoutColor = proxyDelayTimeoutColor(mode, true);
   return {
     position: "relative",
     display: "flex",
@@ -286,9 +280,25 @@ const CellButton = styled("button")(({ theme }) => {
       backgroundColor: selectedHoverBg,
       borderColor: selectedHoverBg,
     },
-    "& [data-tone='error']": { color: timeoutColor },
+    "& .the-delay": {
+      fontWeight: 600,
+      fontVariantNumeric: "tabular-nums",
+    },
+    "& [data-tone='fast']": { color: proxyDelayToneColor(mode, false, "fast") },
+    "& [data-tone='medium']": { color: proxyDelayToneColor(mode, false, "medium") },
+    "& [data-tone='slow']": { color: proxyDelayToneColor(mode, false, "slow") },
+    "& [data-tone='error']": { color: proxyDelayToneColor(mode, false, "error") },
+    "&[data-selected='1'] [data-tone='fast']": {
+      color: proxyDelayToneColor(mode, true, "fast"),
+    },
+    "&[data-selected='1'] [data-tone='medium']": {
+      color: proxyDelayToneColor(mode, true, "medium"),
+    },
+    "&[data-selected='1'] [data-tone='slow']": {
+      color: proxyDelayToneColor(mode, true, "slow"),
+    },
     "&[data-selected='1'] [data-tone='error']": {
-      color: selectedTimeoutColor,
+      color: proxyDelayToneColor(mode, true, "error"),
     },
     "& .the-check": { display: "none" },
     "&[data-has-delay='0']:hover .the-check": { display: "block" },

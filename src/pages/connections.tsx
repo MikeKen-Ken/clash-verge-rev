@@ -13,11 +13,9 @@ import {
   IconButton,
   Menu,
   MenuItem,
-  Typography,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
@@ -34,6 +32,7 @@ import {
 } from "@/components/connection/connection-detail";
 import { ConnectionItem } from "@/components/connection/connection-item";
 import { ConnectionTable } from "@/components/connection/connection-table";
+import { LanDevicesGrid } from "@/components/connection/lan-devices-grid";
 import {
   CONNECTION_ORDER_OPTIONS,
   filterConnectionsForDisplay,
@@ -60,7 +59,6 @@ import {
   normalizeBlockedLanSourceIps,
 } from "@/features/lan-devices/state";
 import { useNetworkInterfaces } from "@/hooks/use-network";
-import parseTraffic from "@/utils/parse-traffic";
 import {
   closeConnectionsBySourceIp,
   closeConnectionsExcludingDirect,
@@ -500,7 +498,7 @@ const ConnectionsPage = () => {
             startIcon={<RuleRounded />}
             onClick={() => setSessionRulesOpen(true)}
           >
-                Temporary rules {sessionRules.length}
+            {t("connections.components.actions.temporaryRules", { count: sessionRules.length })}
           </Button>
           <IconButton
             color="inherit"
@@ -522,7 +520,7 @@ const ConnectionsPage = () => {
           <ButtonGroup size="small" variant="contained">
             <Button onClick={handleCloseExcludingDirect}>
               <span style={{ whiteSpace: "nowrap" }}>
-                Close non-DIRECT connections
+                {t("connections.components.actions.closeNonDirect")}
               </span>
             </Button>
             <Button
@@ -545,7 +543,7 @@ const ConnectionsPage = () => {
             }}
           >
             <MenuItem onClick={handleCloseExcludingDirect}>
-                Close non-DIRECT connections
+              {t("connections.components.actions.closeNonDirect")}
             </MenuItem>
             <MenuItem onClick={handleCloseAll}>
               {t("shared.actions.closeAll")}
@@ -555,10 +553,11 @@ const ConnectionsPage = () => {
       }
     >
       <Box
-        sx={{
+        sx={(theme) => ({
           pt: 1,
+          pb: 0.75,
           mb: 0.5,
-          mx: "10px",
+          px: "10px",
           minHeight: "36px",
           display: "flex",
           flexWrap: "wrap",
@@ -570,7 +569,9 @@ const ConnectionsPage = () => {
           position: "sticky",
           top: 0,
           zIndex: 2,
-        }}
+          bgcolor: theme.palette.mode === "dark" ? "#12151C" : "#F4F6F9",
+          borderBottom: "1px solid var(--divider-color)",
+        })}
       >
         <ButtonGroup sx={{ mr: 1, flexBasis: "content", flexShrink: 0 }}>
           <Button
@@ -621,7 +622,7 @@ const ConnectionsPage = () => {
               })
             }
           >
-          Device view {activeLanDeviceCount}
+            {t("connections.components.actions.deviceView", { count: activeLanDeviceCount })}
           </Button>
         )}
         {connectionsType === "active" && connectionsView === "devices" && (
@@ -630,11 +631,13 @@ const ConnectionsPage = () => {
               value={String(lanMaxDevices)}
               onChange={(e) => onLanMaxDevicesChange(Number(e.target.value))}
               sx={{ minWidth: 110 }}
-              title="Maximum devices (0 = unlimited)"
+              title={t("connections.components.devices.maxDevicesTitle")}
             >
               {[0, 1, 2, 3, 4, 5, 8, 10, 15, 20].map((value) => (
                 <MenuItem key={value} value={String(value)}>
-                  <span style={{ fontSize: 14 }}>Device limit: {value}</span>
+                  <span style={{ fontSize: 14 }}>
+                    {t("connections.components.devices.deviceLimitOption", { count: value })}
+                  </span>
                 </MenuItem>
               ))}
             </BaseStyledSelect>
@@ -642,11 +645,13 @@ const ConnectionsPage = () => {
               value={String(lanSilentThresholdSeconds)}
               onChange={(e) => onLanSilentThresholdChange(Number(e.target.value))}
               sx={{ minWidth: 170 }}
-              title="Idle detection threshold (seconds)"
+              title={t("connections.components.devices.idleThresholdTitle")}
             >
               {[15, 30, 45, 60, 90, 120, 180, 300, 600].map((value) => (
                 <MenuItem key={value} value={String(value)}>
-                  <span style={{ fontSize: 14 }}>Idle threshold: {value}s</span>
+                  <span style={{ fontSize: 14 }}>
+                    {t("connections.components.devices.idleThresholdOption", { seconds: value })}
+                  </span>
                 </MenuItem>
               ))}
             </BaseStyledSelect>
@@ -693,11 +698,13 @@ const ConnectionsPage = () => {
                 })
               }
               sx={{ minWidth: 100, flexShrink: 0 }}
-              title="Closed connection retention"
+              title={t("connections.components.closedRetention")}
             >
               {CLOSED_CONNECTIONS_LIMITS.map((n) => (
                 <MenuItem key={n} value={String(n)}>
-                  <span style={{ fontSize: 14 }}>{n} entries</span>
+                  <span style={{ fontSize: 14 }}>
+                    {t("connections.components.retentionEntries", { count: n })}
+                  </span>
                 </MenuItem>
               ))}
             </BaseStyledSelect>
@@ -734,221 +741,15 @@ const ConnectionsPage = () => {
         !hasDeviceData ? (
           <BaseEmpty />
         ) : (
-          <Box
-            sx={{
-              px: 1.5,
-              pb: 1.5,
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-              gap: 1,
-              overflowY: "auto",
-            }}
-          >
-            {lanDeviceItems.map((device) => (
-              <Box
-                key={device.sourceIp}
-                sx={(theme) => ({
-                  bgcolor:
-                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
-                  border: `1px solid ${theme.palette.divider}`,
-                  borderRadius: "12px",
-                  p: 1.5,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 0.625,
-                })}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 1,
-                  }}
-                >
-                  <Typography variant="body2" fontWeight={700}>
-                    {device.sourceIp}
-                  </Typography>
-                  <Box
-                    component="span"
-                    sx={(theme) => ({
-                      px: 0.875,
-                      py: 0.125,
-                      borderRadius: "999px",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      bgcolor: `${theme.palette.success.main}1A`,
-                      color: theme.palette.success.main,
-                    })}
-                  >
-                    Active
-                  </Box>
-                </Box>
-                <Typography variant="caption" color="text.secondary">
-                  Connections: {device.connectionCount}
-                </Typography>
-                <Typography variant="caption" color="text.secondary" noWrap>
-                  Latest host: {device.latestHost || "-"}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Started: {dayjs(device.latestStart).format("YYYY-MM-DD HH:mm:ss")}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  ↓ {parseTraffic(device.download)} / ↑ {parseTraffic(device.upload)}
-                </Typography>
-                <Box sx={{ pt: 0.5, display: "flex", gap: 0.75, flexWrap: "wrap" }}>
-                  <Button
-                    size="small"
-                    color="info"
-                    variant="outlined"
-                    sx={{ borderRadius: "8px" }}
-                    onClick={() => onDisconnectDevice(device.sourceIp)}
-                  >
-                    Disconnect device
-                  </Button>
-                  <Button
-                    size="small"
-                    color="warning"
-                    variant="outlined"
-                    sx={{ borderRadius: "8px" }}
-                    onClick={() => onDisableDevice(device.sourceIp)}
-                  >
-                    Disable device
-                  </Button>
-                </Box>
-              </Box>
-            ))}
-            {blockedLanIps.map((ip) => (
-              <Box
-                key={`blocked-${ip}`}
-                sx={(theme) => ({
-                  bgcolor:
-                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
-                  border: "1px dashed",
-                  borderColor: "warning.main",
-                  borderRadius: "12px",
-                  p: 1.5,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 0.625,
-                })}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 1,
-                  }}
-                >
-                  <Typography variant="body2" fontWeight={700}>
-                    {ip}
-                  </Typography>
-                  <Box
-                    component="span"
-                    sx={(theme) => ({
-                      px: 0.875,
-                      py: 0.125,
-                      borderRadius: "999px",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      bgcolor: `${theme.palette.warning.main}1A`,
-                      color: theme.palette.warning.main,
-                    })}
-                  >
-                    Disabled
-                  </Box>
-                </Box>
-                <Typography variant="caption" color="text.secondary">
-                  Last used: {(() => {
-                    const ts = blockedLastUsedMap.get(ip) ?? 0;
-                    return ts > 0
-                      ? dayjs(ts).format("YYYY-MM-DD HH:mm:ss")
-                      : "No record";
-                  })()}
-                </Typography>
-                <Box sx={{ pt: 0.5 }}>
-                  <Button
-                    size="small"
-                    color="info"
-                    variant="outlined"
-                    sx={{ borderRadius: "8px" }}
-                    onClick={() => onEnableDevice(ip)}
-                  >
-                    Remove disable
-                  </Button>
-                </Box>
-              </Box>
-            ))}
-            {disconnectedDeviceItems.map((item) => (
-              <Box
-                key={`disconnected-${item.ip}`}
-                sx={(theme) => ({
-                  bgcolor:
-                    theme.palette.mode === "dark" ? "#1B202B" : "#FFFFFF",
-                  border: `1px dashed ${theme.palette.divider}`,
-                  borderRadius: "12px",
-                  p: 1.5,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 0.625,
-                })}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 1,
-                  }}
-                >
-                  <Typography variant="body2" fontWeight={700}>
-                    {item.ip}
-                  </Typography>
-                  <Box
-                    component="span"
-                    sx={(theme) => ({
-                      px: 0.875,
-                      py: 0.125,
-                      borderRadius: "999px",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      bgcolor: `${theme.palette.text.secondary}1A`,
-                      color: theme.palette.text.secondary,
-                    })}
-                  >
-                    {item.status === "silent" ? "Idle" : "Disconnected"}
-                  </Box>
-                </Box>
-                <Typography variant="caption" color="text.secondary">
-                  {item.status === "silent" ? "Idle (connection remains)" : "Disconnected"}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Last used: {dayjs(item.lastUsed).format("YYYY-MM-DD HH:mm:ss")}
-                </Typography>
-                <Box sx={{ pt: 0.5, display: "flex", gap: 0.75, flexWrap: "wrap" }}>
-                  <Button
-                    size="small"
-                    color="info"
-                    variant="outlined"
-                    sx={{ borderRadius: "8px" }}
-                    onClick={() => onDisconnectDevice(item.ip)}
-                  >
-                    Disconnect device
-                  </Button>
-                  <Button
-                    size="small"
-                    color="warning"
-                    variant="outlined"
-                    sx={{ borderRadius: "8px" }}
-                    onClick={() => onDisableDevice(item.ip)}
-                  >
-                    Disable device
-                  </Button>
-                </Box>
-              </Box>
-            ))}
-          </Box>
+          <LanDevicesGrid
+            lanDeviceItems={lanDeviceItems}
+            blockedLanIps={blockedLanIps}
+            blockedLastUsedMap={blockedLastUsedMap}
+            disconnectedDeviceItems={disconnectedDeviceItems}
+            onDisconnectDevice={onDisconnectDevice}
+            onDisableDevice={onDisableDevice}
+            onEnableDevice={onEnableDevice}
+          />
         )
       ) : !hasTableData ? (
         <BaseEmpty />

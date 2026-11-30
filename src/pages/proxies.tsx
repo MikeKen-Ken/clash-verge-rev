@@ -8,13 +8,10 @@ import {
   Button,
   ButtonGroup,
   FormControl,
-  FormControlLabel,
   IconButton,
   MenuItem,
   Select,
-  Switch,
   Tooltip,
-  Typography,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -27,7 +24,6 @@ import {
 } from "tauri-plugin-mihomo-api";
 
 import { BasePage, ToolbarControlTooltip } from "@/components/base";
-import { GuardState } from "@/components/setting/mods/guard-state";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 import { resetConnectionTrafficSession } from "@/hooks/use-connection-data";
 import { useClash } from "@/hooks/use-clash";
@@ -60,8 +56,7 @@ import { HideUnavailableNodesControl } from "@/components/proxy/hide-unavailable
 import { ProviderButton } from "@/components/proxy/provider-button";
 import { ProviderButton as RuleProviderButton } from "@/components/rule/provider-button";
 import { ProxyGroups } from "@/components/proxy/proxy-groups";
-import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
-import { ProxySessionTraffic } from "@/components/proxy/proxy-session-traffic";
+import { ProxySearchInput } from "@/components/proxy/proxy-search-input";
 import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons";
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
 import { ProxyToolsPopover } from "@/components/proxy/proxy-tools-popover";
@@ -103,11 +98,8 @@ const ProxyPage = () => {
   const {
     allowLan,
     preferredLanIpv4,
-    lanListenPorts,
-    handleRefreshLanPort,
   } = useLanEndpoints();
-  const { isServiceOk, isTunModeAvailable, mutateSystemState } =
-    useSystemState();
+  const { isServiceOk, mutateSystemState } = useSystemState();
   const { installServiceAndRestartCore } = useServiceInstaller();
   const { reinstallServiceAndRestartCore } = useServiceReinstaller();
   const { uninstallServiceAndRestartCore } = useServiceUninstaller();
@@ -136,6 +128,7 @@ const ProxyPage = () => {
   const [siteTestSelection, setSiteTestSelection] =
     useState<ProxySiteTestSelection | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const { hideUnavailableNodes, setHideUnavailableNodes } =
     useHideUnavailableNodes();
   const [connectivityStatsOpen, setConnectivityStatsOpen] = useState(false);
@@ -228,7 +221,6 @@ const ProxyPage = () => {
     };
   }, [refreshProxy, visible]);
 
-  const { enable_tun_mode, collapse_navbar: navCollapsed } = verge ?? {};
   const strictRoute = clash?.tun?.["strict-route"] ?? true;
   const proxyAdsBlockEnabled = clash?.["proxy-ads-block"] ?? true;
 
@@ -277,17 +269,62 @@ const ProxyPage = () => {
   });
 
   const handleTunToggle = useLockFn(async (value: boolean) => {
-    if (!isTunModeAvailable) {
-      showNotice.error(
-        t("settings.sections.proxyControl.tooltips.tunUnavailable"),
-      );
-      return;
-    }
     if (value) markProxyModeChanged();
     resetConnectionTrafficSession();
     mutateVerge({ ...verge, enable_tun_mode: value }, false);
     await patchVerge({ enable_tun_mode: value });
   });
+
+  const handleAllowLanChange = async (v: boolean) => {
+    const patchPayload: Partial<IConfigData> = { "allow-lan": v };
+    if (v && preferredLanIpv4) {
+      patchPayload["bind-address"] = preferredLanIpv4;
+    }
+    mutateClash(
+      (prev) =>
+        prev != null
+          ? {
+              ...prev,
+              "allow-lan": v,
+              ...(v && preferredLanIpv4
+                ? { "bind-address": preferredLanIpv4 }
+                : {}),
+            }
+          : prev,
+      false,
+    );
+    await patchRuntimeConfig(patchPayload);
+    if (!v) {
+      const closedCount = await closeLanConnections();
+      if (closedCount > 0) {
+        showNotice.success(`Closed ${closedCount} LAN connection(s)`);
+      }
+    }
+  };
+
+  const handleStrictRouteChange = async (v: boolean) => {
+    const currentTun = clash?.tun;
+    if (!currentTun) return;
+    mutateClash(
+      (prev) =>
+        prev != null
+          ? {
+              ...prev,
+              tun: {
+                ...(prev.tun ?? {}),
+                "strict-route": v,
+              },
+            }
+          : prev,
+      false,
+    );
+    await patchRuntimeConfig({
+      tun: {
+        ...currentTun,
+        "strict-route": v,
+      },
+    });
+  };
 
   const onInstallService = useLockFn(async () => {
     try {
@@ -365,157 +402,13 @@ const ProxyPage = () => {
                 </Button>
               ))}
             </ButtonGroup>
-            {navCollapsed && (
-              <FormControlLabel
-                sx={{ mr: 0 }}
-                control={
-                  <GuardState
-                    value={enable_tun_mode ?? false}
-                    valueProps="checked"
-                    onFormat={(_, v) => v}
-                    onGuard={handleTunToggle}
-                  >
-                    <Switch size="small" disabled={!isTunModeAvailable} />
-                  </GuardState>
-                }
-                label={
-                  <Typography variant="body2" sx={{ whiteSpace: "nowrap" }}>
-                    {t("settings.sections.system.toggles.tunMode")}
-                    {!isTunModeAvailable && (
-                      <>
-                        {" "}
-                        <Box
-                          component="span"
-                          sx={{ color: "error.main", fontSize: "inherit" }}
-                        >
-                          {t(
-                            "settings.sections.proxyControl.fields.tunModeRequiresAdmin",
-                          )}
-                        </Box>
-                      </>
-                    )}
-                  </Typography>
-                }
-              />
-            )}
-            <FormControlLabel
-              sx={{ mr: 0 }}
-              control={
-                <GuardState
-                  value={allowLan}
-                  valueProps="checked"
-                  onFormat={(_, v) => v}
-                  onGuard={async (v) => {
-                    const patchPayload: Partial<IConfigData> = { "allow-lan": v };
-                    if (v && preferredLanIpv4) {
-                      patchPayload["bind-address"] = preferredLanIpv4;
-                    }
-                    mutateClash(
-                      (prev) =>
-                        prev != null
-                          ? {
-                            ...prev,
-                            "allow-lan": v,
-                            ...(v && preferredLanIpv4
-                              ? { "bind-address": preferredLanIpv4 }
-                              : {}),
-                          }
-                          : prev,
-                      false,
-                    );
-                    await patchRuntimeConfig(patchPayload);
-                    if (!v) {
-                      const closedCount = await closeLanConnections();
-                      if (closedCount > 0) {
-                        showNotice.success(`Closed ${closedCount} LAN connection(s)`);
-                      }
-                    }
-                  }}
-                >
-                  <Switch size="small" />
-                </GuardState>
-              }
-              label={
-                <Typography variant="body2" sx={{ whiteSpace: "nowrap" }}>
-                  {t("settings.sections.clash.form.fields.allowLan")}
-                </Typography>
-              }
-            />
-            <FormControlLabel
-              sx={{ mr: 0 }}
-              control={
-                <GuardState
-                  value={strictRoute}
-                  valueProps="checked"
-                  onFormat={(_, v) => v}
-                  onGuard={async (v) => {
-                    const currentTun = clash?.tun;
-                    if (!currentTun) return;
-                    mutateClash(
-                      (prev) =>
-                        prev != null
-                          ? {
-                            ...prev,
-                            tun: {
-                              ...(prev.tun ?? {}),
-                              "strict-route": v,
-                            },
-                          }
-                          : prev,
-                      false,
-                    );
-                    await patchRuntimeConfig({
-                      tun: {
-                        ...currentTun,
-                        "strict-route": v,
-                      },
-                    });
-                  }}
-                >
-                  <Switch size="small" />
-                </GuardState>
-              }
-              label={
-                <Typography variant="body2" sx={{ whiteSpace: "nowrap" }}>
-                  {t("settings.modals.tun.fields.strictRoute")}
-                </Typography>
-              }
-            />
-            <FormControlLabel
-              sx={{ mr: 0 }}
-              control={
-                <GuardState
-                  value={proxyAdsBlockEnabled}
-                  valueProps="checked"
-                  onFormat={(_, checked) => checked}
-                  onChange={(checked) => {
-                    mutateClash(
-                      (prev) =>
-                        prev != null
-                          ? { ...prev, "proxy-ads-block": checked }
-                          : prev,
-                      false,
-                    );
-                  }}
-                  onGuard={async (checked) => {
-                    await patchRuntimeConfig({ "proxy-ads-block": checked });
-                  }}
-                >
-                  <Switch size="small" />
-                </GuardState>
-              }
-              label={
-                <Typography variant="body2" sx={{ whiteSpace: "nowrap" }}>
-                  {t("proxies.page.labels.blockAds")}
-                </Typography>
-              }
-            />
+            <ProxySearchInput value={searchQuery} onChange={setSearchQuery} />
             <HideUnavailableNodesControl
               checked={hideUnavailableNodes}
               onChange={setHideUnavailableNodes}
             />
             <ToolbarControlTooltip
-              title="Filter nodes by country"
+              title={t("proxies.page.tooltips.filterByCountry")}
               panelOpen={regionSelectOpen}
             >
               <FormControl size="small" sx={{ minWidth: 112 }}>
@@ -529,13 +422,13 @@ const ProxyPage = () => {
                   }}
                   sx={{ height: 32 }}
                   renderValue={(value) => {
-                    if (!value) return "Country";
+                    if (!value) return t("proxies.page.labels.countryFilter");
                     const label = REGION_FLAG_LABELS[value];
                     return label ? `${value} ${label}` : value;
                   }}
                 >
                   <MenuItem value="">
-                    <em>All countries</em>
+                    <em>{t("proxies.page.labels.allCountries")}</em>
                   </MenuItem>
                   {availableRegions.map(({ flag, label }) => (
                     <MenuItem key={flag} value={flag}>
@@ -585,10 +478,10 @@ const ProxyPage = () => {
                 )}
               </IconButton>
             </Tooltip>
-            <Tooltip title="Node connectivity statistics">
+            <Tooltip title={t("proxies.page.tooltips.connectivityStats")}>
               <IconButton
                 size="small"
-                aria-label="Node connectivity statistics"
+                aria-label={t("proxies.page.tooltips.connectivityStats")}
                 onClick={() => {
                   setConnectivityStatsOpen(true);
                 }}
@@ -596,11 +489,11 @@ const ProxyPage = () => {
                 <QueryStatsRounded fontSize="small" />
               </IconButton>
             </Tooltip>
-            <Tooltip title="Refresh UI">
+            <Tooltip title={t("proxies.page.tooltips.refreshUi")}>
               <IconButton
                 size="small"
                 onClick={handleRefreshProxy}
-                aria-label="Refresh UI"
+                aria-label={t("proxies.page.tooltips.refreshUi")}
               >
                 <RefreshRounded fontSize="small" />
               </IconButton>
@@ -618,18 +511,24 @@ const ProxyPage = () => {
             </Tooltip>
             <RuleProviderButton />
             <ProviderButton />
-            {navCollapsed && (
-              <>
-                <ProxySessionTraffic />
-                <ProxyPageIpInfo
-                  localIp={preferredLanIpv4}
-                  allowLan={allowLan}
-                  ports={lanListenPorts}
-                  onRefreshPort={handleRefreshLanPort}
-                />
-              </>
-            )}
             <ProxyToolsPopover
+              allowLan={allowLan}
+              onAllowLanChange={handleAllowLanChange}
+              strictRoute={strictRoute}
+              onStrictRouteChange={handleStrictRouteChange}
+              proxyAdsBlock={proxyAdsBlockEnabled}
+              onProxyAdsBlockToggle={(checked) => {
+                mutateClash(
+                  (prev) =>
+                    prev != null
+                      ? { ...prev, "proxy-ads-block": checked }
+                      : prev,
+                  false,
+                );
+              }}
+              onProxyAdsBlockGuard={async (checked) => {
+                await patchRuntimeConfig({ "proxy-ads-block": checked });
+              }}
               healthCheckTimeout={verge?.health_check_timeout}
               healthCheckPresets={HEALTH_CHECK_PRESETS}
               onHealthCheckTimeoutChange={(raw) => {
@@ -662,6 +561,7 @@ const ProxyPage = () => {
         isChainMode={false}
         chainConfigData={null}
         regionFilter={regionFilter || undefined}
+        searchQuery={searchQuery}
         hideUnavailableNodes={hideUnavailableNodes}
         showProxyDetail={showProxyDetail}
         onRegisterCheckAll={(runner) => {

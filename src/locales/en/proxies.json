@@ -37,7 +37,11 @@
       "openWindowsFirewallApps": "Firewall: allowed apps",
       "openWindowsFirewallAppsTooltip": "Open Windows Security firewall settings (allow app through firewall)",
       "openWindowsSystemProxySettings": "System proxy settings",
-      "openWindowsSystemProxySettingsTooltip": "Open Windows Settings → Network & internet → Proxy (manual HTTP/HTTPS proxy, etc.)"
+      "openWindowsSystemProxySettingsTooltip": "Open Windows Settings → Network & internet → Proxy (manual HTTP/HTTPS proxy, etc.)",
+      "countryFilter": "Country",
+      "allCountries": "All countries",
+      "localIp": "Local IP",
+      "lanShort": "LAN"
     },
     "tooltips": {
       "locate": "locate",
@@ -51,10 +55,32 @@
       "delayCheckUrl": "Delay check URL",
       "showBasic": "Proxy basic",
       "showDetail": "Proxy detail",
-      "filter": "Filter"
+      "filter": "Filter",
+      "filterByCountry": "Filter nodes by country",
+      "connectivityStats": "Node connectivity statistics",
+      "refreshUi": "Refresh UI",
+      "networkTools": "Network & test tools",
+      "copyLanAddress": "Click to copy LAN address",
+      "copyLocalIp": "Click to copy local IP",
+      "refreshLanPort": "Refresh LAN port"
+    },
+    "tools": {
+      "networkToggles": "Network toggles",
+      "healthCheckSection": "Timeout & concurrency",
+      "threads": "{{count}} threads",
+      "coreAndDns": "Core & DNS",
+      "installService": "Install service",
+      "reinstallService": "Reinstall",
+      "uninstallService": "Uninstall",
+      "confirmUninstall": "Confirm?",
+      "systemSection": "System",
+      "firewall": "Firewall",
+      "systemProxy": "System Proxy",
+      "checkForUpdates": "Check for updates"
     },
     "placeholders": {
-      "delayCheckUrl": "Delay check URL"
+      "delayCheckUrl": "Delay check URL",
+      "searchNodes": "Search nodes..."
     },
     "chain": {
       "header": "Chain Proxy Config",
@@ -95,7 +121,29 @@
       "mergeUploaded": "Uploaded {{device}} · {{time}} · {{count}} nodes",
       "mergePulled": "Pulled {{device}} · uploaded {{time}} · {{count}} nodes",
       "mergeNoDevices": "No other devices found on WebDAV",
-      "mergeSkipped": "Skipped {{device}}"
+      "mergeSkipped": "Skipped {{device}}",
+      "mergeFailedNoTime": "Merge failed: {{error}}",
+      "title": "Node Connectivity Statistics",
+      "clearAll": "Clear All",
+      "clearAllConfirm": "Clear connectivity statistics for all nodes? This action cannot be undone.",
+      "clearAllSuccess": "Cleared connectivity statistics for all nodes",
+      "clearAllFailed": "Failed to clear all connectivity statistics",
+      "clearOneSuccess": "Cleared connectivity statistics for \"{{name}}\"",
+      "clearOneFailed": "Failed to clear connectivity statistics for \"{{name}}\"",
+      "clearOneTooltip": "Clear node statistics",
+      "noStats": "No statistics",
+      "noNodes": "No proxy nodes",
+      "noMatchingNodes": "No matching proxy nodes",
+      "rowSummary": "Score {{score}} · Success {{success}} · Failure {{failure}} · Effective delay {{delay}}",
+      "rowSummaryWithLastSuccess": "Score {{score}} · Success {{success}} · Failure {{failure}} · Effective delay {{delay}} · Last success {{time}}",
+      "searchPlaceholder": "Filter nodes...",
+      "withStatsOnly": "With stats only",
+      "sortLabel": "Sort by",
+      "sortScore": "Score",
+      "sortDelay": "Effective delay",
+      "sortFailures": "Failures",
+      "sortName": "Name",
+      "close": "Close"
     }
   },
   "feedback": {

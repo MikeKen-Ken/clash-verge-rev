@@ -837,7 +837,7 @@ const ProfilePage = () => {
           <IconButton
             size="small"
             color="inherit"
-            title="Open Clash data directory"
+            title={t("profiles.page.actions.openDataDir")}
             onClick={() => void openAppDir()}
           >
             <FolderOpenRounded />
@@ -846,7 +846,7 @@ const ProfilePage = () => {
           <IconButton
             size="small"
             color="inherit"
-            title="Generate merged local profile with backup"
+            title={t("profiles.page.actions.generateMerged")}
             onClick={() => void onGenerateMergedProfile()}
           >
             <DataObjectRounded />
@@ -958,7 +958,7 @@ const ProfilePage = () => {
           loading={loading}
           variant="contained"
           size="small"
-          sx={{ borderRadius: "6px" }}
+          sx={{ borderRadius: "8px" }}
           onClick={onImport}
         >
           {t("profiles.page.actions.import")}
@@ -966,7 +966,7 @@ const ProfilePage = () => {
         <Button
           variant="contained"
           size="small"
-          sx={{ borderRadius: "6px" }}
+          sx={{ borderRadius: "8px" }}
           onClick={() => viewerRef.current?.create()}
         >
           {t("shared.actions.new")}

@@ -33,3 +33,38 @@ export function proxyDelayTimeoutColor(
   if (selected) return "#FCA5A5";
   return mode === "dark" ? "#F87171" : "#DC2626";
 }
+
+export type ProxyDelayTone = "fast" | "medium" | "slow" | "error";
+
+/** Classify a measured latency into a 4-tier semantic tone against the group timeout. */
+export function getProxyDelayTone(
+  delay: number,
+  timeout: number,
+): ProxyDelayTone {
+  if (delay === 0 || delay >= timeout || delay > 1e5) return "error";
+  if (delay < 150) return "fast";
+  if (delay < 350) return "medium";
+  return "slow";
+}
+
+/** Resolve accessible foreground color for each delay tone across card states. */
+export function proxyDelayToneColor(
+  mode: string,
+  selected: boolean,
+  tone: ProxyDelayTone,
+): string {
+  switch (tone) {
+    case "fast":
+      if (selected) return "#BBF7D0";
+      return mode === "dark" ? "#4ADE80" : "#15803D";
+    case "medium":
+      if (selected) return "#FDE68A";
+      return mode === "dark" ? "#FBBF24" : "#B45309";
+    case "slow":
+      if (selected) return "#FED7AA";
+      return mode === "dark" ? "#FB923C" : "#C2410C";
+    case "error":
+      if (selected) return "#FCA5A5";
+      return mode === "dark" ? "#F87171" : "#DC2626";
+  }
+}

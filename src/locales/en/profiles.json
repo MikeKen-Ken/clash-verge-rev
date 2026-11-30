@@ -4,7 +4,9 @@
       "updateAll": "Update All Profiles",
       "viewRuntimeConfig": "View Runtime Config",
       "reactivate": "Reactivate Profiles",
-      "import": "Import"
+      "import": "Import",
+      "openDataDir": "Open Clash data directory",
+      "generateMerged": "Generate merged local profile with backup"
     },
     "batch": {
       "actions": {

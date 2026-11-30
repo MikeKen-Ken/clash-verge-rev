@@ -278,6 +278,16 @@ export const useCustomTheme = () => {
 
         .MuiDialog-paper {
           background-color: ${mode === "light" ? "#ffffff" : "#1B202B"} !important;
+          border: 1px solid ${mode === "light" ? "rgba(15, 23, 42, 0.10)" : "rgba(255, 255, 255, 0.12)"} !important;
+          box-shadow: ${mode === "light" ? "0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06)" : "0 10px 28px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32)"} !important;
+        }
+
+        .MuiPopover-paper,
+        .MuiMenu-paper,
+        .MuiAutocomplete-paper {
+          background-color: ${mode === "light" ? "#FFFFFF" : "#1B202B"} !important;
+          border: 1px solid ${mode === "light" ? "rgba(15, 23, 42, 0.10)" : "rgba(255, 255, 255, 0.12)"} !important;
+          box-shadow: ${mode === "light" ? "0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06)" : "0 10px 28px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32)"} !important;
         }
 
         /* 去掉布局层杂散描边，但保留菜单/弹出层阴影 */
