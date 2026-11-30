@@ -529,7 +529,7 @@ impl ServiceManager {
 
     pub const fn config() -> clash_verge_service_ipc::IpcConfig {
         clash_verge_service_ipc::IpcConfig {
-            default_timeout: Duration::from_millis(100),
+            default_timeout: Duration::from_secs(5),
             retry_delay: Duration::from_millis(200),
             max_retries: 6,
         }
@@ -649,7 +649,8 @@ pub static SERVICE_MANAGER: Lazy<Mutex<ServiceManager>> = Lazy::new(|| Mutex::ne
 
 #[cfg(test)]
 mod tests {
-    use super::{macos_admin_command, shell_single_quote};
+    use super::{ServiceManager, macos_admin_command, shell_single_quote};
+    use std::time::Duration;
 
     #[test]
     fn macos_service_path_is_safe_for_shell_and_applescript() {
@@ -658,5 +659,10 @@ mod tests {
 
         assert!(command.contains(r#"'Ken'\"'\"'s App/service'"#));
         assert!(command.contains(r#"prompt "Install \"Service\"""#));
+    }
+
+    #[test]
+    fn service_ipc_timeout_allows_macos_daemon_startup() {
+        assert!(ServiceManager::config().default_timeout >= Duration::from_secs(3));
     }
 }

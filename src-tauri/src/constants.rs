@@ -32,9 +32,7 @@ pub mod timing {
     pub const CORE_RELOAD_ATTEMPTS: u32 = 2;
     pub const CORE_SELECT_NODE_TIMEOUT: Duration = Duration::from_secs(3);
 
-    #[cfg(target_os = "windows")]
     pub const SERVICE_WAIT_MAX: Duration = Duration::from_millis(3000);
-    #[cfg(target_os = "windows")]
     pub const SERVICE_WAIT_INTERVAL: Duration = Duration::from_millis(200);
 }
 

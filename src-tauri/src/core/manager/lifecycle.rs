@@ -98,7 +98,6 @@ impl CoreManager {
     }
 
     async fn prepare_startup(&self) -> Result<()> {
-        #[cfg(target_os = "windows")]
         self.wait_for_service_if_needed().await;
 
         let value = SERVICE_MANAGER.lock().await.current();
@@ -116,14 +115,23 @@ impl CoreManager {
         tauri_plugin_clash_verge_sysinfo::set_app_core_mode(app_handle, self.get_running_mode().to_string());
     }
 
-    #[cfg(target_os = "windows")]
     async fn wait_for_service_if_needed(&self) {
         use crate::{config::Config, constants::timing};
         use backoff::{Error as BackoffError, ExponentialBackoff};
 
+        if matches!(SERVICE_MANAGER.lock().await.current(), ServiceStatus::Ready) {
+            return;
+        }
+
         let needs_service = Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false);
 
         if !needs_service {
+            if crate::core::service::is_service_ipc_path_exists() {
+                let mut manager = SERVICE_MANAGER.lock().await;
+                if manager.init().await.is_ok() {
+                    let _ = manager.refresh().await;
+                }
+            }
             return;
         }
 
@@ -146,10 +154,12 @@ impl CoreManager {
             manager.init().await.map_err(BackoffError::transient)?;
             let _ = manager.refresh().await;
 
-            if matches!(manager.current(), ServiceStatus::Ready) {
-                Ok(())
-            } else {
-                Err(BackoffError::transient(anyhow::anyhow!("Service not ready")))
+            match manager.current() {
+                ServiceStatus::Ready => Ok(()),
+                ServiceStatus::NeedsReinstall => {
+                    Err(BackoffError::permanent(anyhow::anyhow!("Service version mismatch")))
+                }
+                _ => Err(BackoffError::transient(anyhow::anyhow!("Service not ready"))),
             }
         };
 

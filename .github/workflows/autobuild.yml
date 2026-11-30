@@ -2,8 +2,10 @@ name: Auto Build
 
 on:
   workflow_dispatch:
-  # 推送时触发；是否真正执行构建由 check_commit 判定（手动运行 force_build）
+  # 推送 dev 时触发；是否真正执行构建由 check_commit 判定（手动运行 force_build）
   push:
+    branches:
+      - dev
 permissions: write-all
 env:
   TAG_NAME: autobuild
@@ -73,6 +75,7 @@ jobs:
         run: |
           pnpm exec tsc --noEmit
           node --test scripts/network-health.test.cjs scripts/connection-merge.test.cjs scripts/profile-activation.test.cjs
+          cargo test --locked --lib core::service::tests
           cargo test --locked --lib profile_
           cargo test --locked --lib enhance::tests::
           cargo test --locked --lib app_home_dir_without_app_handle_returns_error

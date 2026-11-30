@@ -19,11 +19,12 @@ pub async fn set_public_dns(dns_server: String) {
         return;
     }
     let script = script.to_string_lossy().into_owned();
+    let state_dir = dirs::app_home_dir().unwrap_or(resource_dir);
     match app_handle
         .shell()
         .command("bash")
         .args([script, dns_server])
-        .current_dir(resource_dir)
+        .current_dir(state_dir)
         .status()
         .await
     {
@@ -60,11 +61,12 @@ pub async fn restore_public_dns() {
         return;
     }
     let script = script.to_string_lossy().into_owned();
+    let state_dir = dirs::app_home_dir().unwrap_or(resource_dir);
     match app_handle
         .shell()
         .command("bash")
         .args([script])
-        .current_dir(resource_dir)
+        .current_dir(state_dir)
         .status()
         .await
     {
