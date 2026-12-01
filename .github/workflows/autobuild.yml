@@ -129,16 +129,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           generate_release_notes: false
 
-  clean_old_assets:
-    name: Clean Old Release Assets
-    needs: [check_commit, update_tag]
-    if: ${{ needs.check_commit.outputs.should_run == 'true' && needs.update_tag.result == 'success' }}
-
-    uses: clash-verge-rev/clash-verge-rev/.github/workflows/clean-old-assets.yml@dev
-    with:
-      tag_name: autobuild
-      dry_run: false
-
   # 自用构建：不签名、不公证。Windows + macOS Apple Silicon（M1/M2 等）
   autobuild-windows-macos:
     name: Autobuild Windows / macOS
@@ -241,6 +231,85 @@ jobs:
           fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(config, null, 2));
           "
           echo "Autobuild will check updates from autobuild release (unsigned)"
+
+      - name: Cache Tauri Windows tools (NSIS)
+        if: matrix.os == 'windows-latest'
+        uses: actions/cache@v5
+        with:
+          path: ~/AppData/Local/tauri
+          key: tauri-tools-v1-nsis-3.11-utils-0.5.2-${{ matrix.os }}
+
+      - name: Prepare Windows NSIS toolchain (with retry and SHA1 verify)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tauriTools = Join-Path $env:LOCALAPPDATA "tauri"
+          $nsisDir = Join-Path $tauriTools "NSIS"
+          $utilsDir = Join-Path $nsisDir "Plugins\x86-unicode\additional"
+          $utilsPath = Join-Path $utilsDir "nsis_tauri_utils.dll"
+          $makensisPath = Join-Path $nsisDir "makensis.exe"
+
+          $nsisUrl = "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip"
+          $nsisSha1 = "EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D"
+          $utilsUrl = "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.2/nsis_tauri_utils.dll"
+          $utilsSha1 = "D0C502F45DF55C0465C9406088FF016C2E7E6817"
+
+          function Download-Verified {
+            param(
+              [string]$Url,
+              [string]$ExpectedSha1,
+              [string]$Destination,
+              [int]$MaxAttempts = 5
+            )
+            for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+              if (Test-Path $Destination) { Remove-Item -Force $Destination }
+              Write-Host "Downloading $Url (attempt $attempt/$MaxAttempts)..."
+              & curl.exe --fail --silent --show-error --location --retry 3 --retry-delay 2 --output $Destination $Url
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $Destination)) {
+                $actual = (Get-FileHash -Algorithm SHA1 -Path $Destination).Hash.ToUpperInvariant()
+                if ($actual -eq $ExpectedSha1) {
+                  Write-Host "Verified SHA1 for $(Split-Path -Leaf $Destination): $actual"
+                  return
+                }
+                $size = (Get-Item $Destination).Length
+                Write-Warning "SHA1 mismatch for $Url (size=$size, expected=$ExpectedSha1, actual=$actual)"
+              } else {
+                Write-Warning "curl.exe failed with exit code $LASTEXITCODE for $Url"
+              }
+              if ($attempt -lt $MaxAttempts) {
+                Start-Sleep -Seconds (3 * $attempt)
+              }
+            }
+            throw "Failed to download and verify $Url after $MaxAttempts attempts"
+          }
+
+          $utilsValid = (Test-Path $utilsPath) -and ((Get-FileHash -Algorithm SHA1 -Path $utilsPath).Hash.ToUpperInvariant() -eq $utilsSha1)
+          if ((Test-Path $makensisPath) -and $utilsValid) {
+            Write-Host "Cached NSIS toolchain verified at $nsisDir"
+            exit 0
+          }
+
+          New-Item -ItemType Directory -Force -Path $tauriTools | Out-Null
+          if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
+          $extractedDir = Join-Path $tauriTools "nsis-3.11"
+          if (Test-Path $extractedDir) { Remove-Item -Recurse -Force $extractedDir }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "nsis-3.11.zip"
+          Download-Verified -Url $nsisUrl -ExpectedSha1 $nsisSha1 -Destination $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $tauriTools -Force
+          Remove-Item -Force $zipPath
+          if (-not (Test-Path $extractedDir)) {
+            throw "Expected extracted directory not found: $extractedDir"
+          }
+          Move-Item -Path $extractedDir -Destination $nsisDir -Force
+
+          New-Item -ItemType Directory -Force -Path $utilsDir | Out-Null
+          Download-Verified -Url $utilsUrl -ExpectedSha1 $utilsSha1 -Destination $utilsPath
+          if (-not (Test-Path $makensisPath)) {
+            throw "makensis.exe missing after NSIS extraction: $makensisPath"
+          }
+          Write-Host "Prepared NSIS toolchain at $nsisDir"
 
       - name: Tauri build for ${{ matrix.target }}
         uses: tauri-apps/tauri-action@v0

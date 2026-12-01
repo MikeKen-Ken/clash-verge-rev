@@ -1,9 +1,11 @@
 /**
- * 将 autobuild release 上的安装包重命名为短平台名，并删除 Mac 解压包（.app.tar.gz）。
+ * 将 autobuild release 上的最新安装包重命名为短平台名，并在构建完成后清理多余旧资产。
  *
- * 目标文件名：
+ * 保留的目标资产：
  *   RocketX-Windows-x64-setup.exe
  *   RocketX-macOS-arm64.dmg
+ *   update.json
+ *   update-proxy.json
  */
 const tag = "autobuild";
 const token = process.env.GITHUB_TOKEN;
@@ -22,14 +24,15 @@ const headers = {
   "X-GitHub-Api-Version": "2022-11-28",
 };
 
-/** @type {Array<{ match: (name: string) => boolean; target: string | null }>} */
-const rules = [
-  {
-    match: (name) =>
-      name.toLowerCase().endsWith(".app.tar.gz") ||
-      name.toLowerCase().endsWith(".app.tar.gz.sig"),
-    target: null, // 删除：不需要解压安装包
-  },
+const MANAGED_KEEP_NAMES = new Set([
+  "RocketX-Windows-x64-setup.exe",
+  "RocketX-macOS-arm64.dmg",
+  "update.json",
+  "update-proxy.json",
+]);
+
+/** @type {Array<{ match: (name: string) => boolean; target: string }>} */
+const renameRules = [
   {
     match: (name) =>
       /x64-setup\.exe$/i.test(name) &&
@@ -84,32 +87,46 @@ async function main() {
   const releaseId = release.id;
   const assets = release.assets || [];
 
-  for (const asset of assets) {
-    const rule = rules.find((r) => r.match(asset.name));
-    if (!rule) continue;
+  for (const rule of renameRules) {
+    const matches = assets.filter((asset) => rule.match(asset.name));
+    if (matches.length === 0) continue;
 
-    if (rule.target === null) {
-      await deleteAsset(asset);
-      continue;
-    }
+    matches.sort(
+      (a, b) =>
+        (Date.parse(b.updated_at || b.created_at || "") || 0) -
+          (Date.parse(a.updated_at || a.created_at || "") || 0) ||
+        (Number(b.id) - Number(a.id)),
+    );
+    const winner = matches[0];
 
-    // 目标名已存在则先删旧的短名，再上传新文件
+    // 目标名已存在则先删旧的短名，再上传最新产物
     const existing = assets.find((a) => a.name === rule.target);
     if (existing) {
       await deleteAsset(existing);
     }
 
-    console.log(`重命名: ${asset.name} -> ${rule.target}`);
-    const body = await api(`${base}/releases/assets/${asset.id}`, {
+    console.log(`重命名: ${winner.name} -> ${rule.target}`);
+    const body = await api(`${base}/releases/assets/${winner.id}`, {
       headers: {
         Accept: "application/octet-stream",
       },
     });
     await uploadAsset(releaseId, rule.target, body);
-    await deleteAsset(asset);
+
+    for (const stale of matches) {
+      await deleteAsset(stale);
+    }
   }
 
-  console.log("autobuild 资源重命名完成");
+  // 构建并重命名完成后，统一清理白名单之外的遗留资产（保留 update*.json 与短名安装包）
+  const refreshedRelease = await api(`${base}/releases/tags/${tag}`);
+  for (const asset of refreshedRelease.assets || []) {
+    if (!MANAGED_KEEP_NAMES.has(asset.name)) {
+      await deleteAsset(asset);
+    }
+  }
+
+  console.log("autobuild 资源重命名与清理完成");
 }
 
 main().catch((err) => {
