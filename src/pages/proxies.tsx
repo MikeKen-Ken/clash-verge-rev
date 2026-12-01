@@ -31,6 +31,7 @@ import { useUpdate } from "@/hooks/use-update";
 import { useVerge } from "@/hooks/use-verge";
 import { useVisibility } from "@/hooks/use-visibility";
 import { useAppData } from "@/providers/app-data-context";
+import { dispatchOpenUpdateDialog } from "@/services/auto-update-policy";
 import {
   patchClashMode,
   patchRuntimeConfig,
@@ -40,6 +41,7 @@ import {
   setDelayCheckConcurrency,
 } from "@/services/delay";
 import { showNotice } from "@/services/notice-service";
+import { useUpdateState } from "@/services/states";
 import {
   listAvailableRegionsFromProxyGroups,
   REGION_FLAG_LABELS,
@@ -233,6 +235,7 @@ const ProxyPage = () => {
   });
 
   const { checkUpdate: triggerCheckUpdate } = useUpdate(false);
+  const hasUpdate = useUpdateState();
 
   const handleCheckUpdate = useLockFn(async () => {
     setCheckingUpdate(true);
@@ -249,8 +252,7 @@ const ProxyPage = () => {
       if (!info?.available) {
         throw new Error("检查更新返回异常结果");
       }
-      showNotice.info("shared.feedback.notifications.updateAvailable", 2000);
-      await info.downloadAndInstall();
+      dispatchOpenUpdateDialog(info);
     } catch (err) {
       showNotice.error(err);
     } finally {
@@ -472,6 +474,7 @@ const ProxyPage = () => {
               }}
               onFlushFakeIp={() => void handleFlushFakeIp()}
               checkingUpdate={checkingUpdate}
+              hasUpdate={hasUpdate}
               onCheckUpdate={() => void handleCheckUpdate()}
             />
           </Box>

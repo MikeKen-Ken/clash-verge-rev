@@ -25,6 +25,7 @@ type ForkUpdateManifest = {
 
 export type ForkUpdateInfo = {
   version: string;
+  currentVersion: string;
   body: string;
   date: string;
   available: true;
@@ -53,11 +54,15 @@ const resolvePlatformKeys = (): string[] => {
 const resolveDownloadUrl = (manifest: ForkUpdateManifest): string | null => {
   const platforms = manifest.platforms;
   if (!platforms) return null;
-  for (const key of resolvePlatformKeys()) {
-    const url = platforms[key]?.url?.trim();
-    if (url) return url;
+  const keys = resolvePlatformKeys();
+  if (keys.length > 0) {
+    for (const key of keys) {
+      const url = platforms[key]?.url?.trim();
+      if (url) return url;
+    }
+    return null;
   }
-  // 兜底：取任意带 url 的平台
+  // 仅当无法识别当前平台时才兜底取任意带 url 的平台，避免跨操作系统下错安装包
   for (const entry of Object.values(platforms)) {
     const url = entry?.url?.trim();
     if (url) return url;
@@ -195,6 +200,7 @@ export const checkForkUpdate = async (): Promise<ForkUpdateInfo | null> => {
 
   return {
     version: remoteVersion,
+    currentVersion: localVersion,
     body: manifest.notes ?? "",
     date: manifest.pub_date ?? "",
     available: true,

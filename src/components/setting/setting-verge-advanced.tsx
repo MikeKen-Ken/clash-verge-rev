@@ -1,9 +1,11 @@
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-import { DialogRef, TooltipIcon } from "@/components/base";
+import { DialogRef, Switch, TooltipIcon } from "@/components/base";
+import { useVerge } from "@/hooks/use-verge";
 
 import { BackupViewer } from "./mods/backup-viewer";
+import { GuardState } from "./mods/guard-state";
 import { SettingItem, SettingList } from "./mods/setting-comp";
 
 interface Props {
@@ -11,14 +13,42 @@ interface Props {
   embedded?: boolean;
 }
 
-const SettingVergeAdvanced = ({ onError: _, embedded }: Props) => {
+const SettingVergeAdvanced = ({ onError, embedded }: Props) => {
   const { t } = useTranslation();
+  const { verge, mutateVerge, patchVerge } = useVerge();
+  const autoCheckUpdate = verge?.auto_check_update ?? true;
 
   const backupRef = useRef<DialogRef>(null);
 
   const content = (
     <>
       <BackupViewer ref={backupRef} />
+
+      <SettingItem
+        label={t("settings.modals.misc.fields.autoCheckUpdate")}
+        extra={
+          <TooltipIcon
+            title={t("settings.modals.misc.tooltips.autoCheckUpdate")}
+            sx={{ opacity: "0.7" }}
+          />
+        }
+      >
+        <GuardState
+          value={autoCheckUpdate}
+          valueProps="checked"
+          onCatch={onError}
+          onFormat={(_, checked) => checked}
+          onChange={(checked) => {
+            mutateVerge(
+              (prev) => (prev ? { ...prev, auto_check_update: checked } : prev),
+              false,
+            );
+          }}
+          onGuard={(checked) => patchVerge({ auto_check_update: checked })}
+        >
+          <Switch edge="end" />
+        </GuardState>
+      </SettingItem>
 
       <SettingItem
         onClick={() => backupRef.current?.open()}

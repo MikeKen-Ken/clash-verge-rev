@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+
 /**
  * Generate update.json and update-proxy.json for the autobuild release,
  * then upload them to that release. Uses GitHub API (no @actions/github).
@@ -11,15 +13,6 @@ const version =
   process.argv[2] ||
   process.argv[3]; /* via ${{ env.VERSION }} */
 
-if (!token) {
-  console.error("GITHUB_TOKEN is required");
-  process.exit(1);
-}
-if (!version) {
-  console.error("AUTOBUILD_VERSION or version argument is required");
-  process.exit(1);
-}
-
 const repo = process.env.GITHUB_REPOSITORY || "clash-verge-rev/clash-verge-rev";
 const [owner, repoName] = repo.split("/");
 const base = `https://api.github.com/repos/${owner}/${repoName}`;
@@ -29,7 +22,7 @@ const headers = {
   "X-GitHub-Api-Version": "2022-11-28",
 };
 
-function makePlatforms() {
+export function makePlatforms() {
   return {
     win64: { signature: "", url: "" },
     linux: { signature: "", url: "" },
@@ -49,7 +42,7 @@ function makePlatforms() {
   };
 }
 
-function fillFromAsset(platforms, name, url) {
+export function fillFromAsset(platforms, name, url) {
   const n = name.toLowerCase();
   // 短名优先：RocketX-Windows-x64-setup.exe
   if (
@@ -68,10 +61,31 @@ function fillFromAsset(platforms, name, url) {
   if ((n.includes("arm64-setup") || n.endsWith("arm64-setup.exe")) && n.endsWith(".exe")) {
     platforms["windows-aarch64"].url = url;
   }
-  // Mac 仅发布 dmg 安装包；Tauri updater 需要 .app.tar.gz，autobuild 不提供自动更新产物
+  if (
+    n === "rocketx-macos-arm64.dmg" ||
+    (n.endsWith(".dmg") && (n.includes("arm64") || n.includes("aarch64")))
+  ) {
+    platforms["darwin-aarch64"].url = url;
+    platforms.darwin.url = url;
+  }
+  if (
+    n.endsWith(".dmg") &&
+    (n.includes("x64") || n.includes("x86_64") || n.includes("intel"))
+  ) {
+    platforms["darwin-x86_64"].url = url;
+    platforms["darwin-intel"].url = url;
+  }
 }
 
 async function main() {
+  if (!token) {
+    console.error("GITHUB_TOKEN is required");
+    process.exit(1);
+  }
+  if (!version) {
+    console.error("AUTOBUILD_VERSION or version argument is required");
+    process.exit(1);
+  }
   const r = await fetch(`${base}/releases/tags/${tag}`, { headers });
   if (!r.ok) {
     console.error("Get release failed:", r.status, await r.text());
@@ -135,7 +149,12 @@ async function main() {
   await upload("update-proxy.json", JSON.stringify(proxyData, null, 2));
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  pathToFileURL(process.argv[1]).href === import.meta.url
+) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

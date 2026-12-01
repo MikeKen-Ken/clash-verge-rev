@@ -410,6 +410,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "Terminate established connections when the proxy group selection or proxy mode changes",
+        "autoCheckUpdate": "Silently check for updates in the background on startup (at most once every 6 hours)",
         "enableBuiltinEnhanced": "Compatibility handling for the configuration file",
         "autoDelayDetection": "Periodically test the current node latency in the background",
         "defaultLatencyTest": "Used for HTTP client request testing only and won't make a difference to the configuration file"
@@ -426,9 +427,15 @@
     },
     "update": {
       "title": "New Version v{{version}}",
+      "dialogTitle": "Update Available",
+      "currentVersion": "Current Version",
+      "latestVersion": "Latest Version",
       "actions": {
         "goToRelease": "Go to Release Page",
-        "update": "Update"
+        "update": "Update",
+        "download": "Download Update",
+        "later": "Later",
+        "ignore": "Ignore This Version"
       },
       "messages": {
         "portableError": "The portable version does not support in-app updates. Please manually download and replace it",

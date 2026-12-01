@@ -39,6 +39,7 @@ interface Props {
   onDelayConcurrencyChange: (value: number) => void;
   onFlushFakeIp: () => void;
   checkingUpdate: boolean;
+  hasUpdate?: boolean;
   onCheckUpdate: () => void;
 }
 
@@ -61,6 +62,7 @@ export const ProxyToolsPopover = ({
   onDelayConcurrencyChange,
   onFlushFakeIp,
   checkingUpdate,
+  hasUpdate = false,
   onCheckUpdate,
 }: Props) => {
   const { t } = useTranslation();
@@ -96,7 +98,7 @@ export const ProxyToolsPopover = ({
           })}
         >
           <TuneRounded fontSize="small" />
-          {allowLan && (
+          {(hasUpdate || allowLan) && (
             <Box
               component="span"
               sx={(theme) => ({
@@ -106,7 +108,9 @@ export const ProxyToolsPopover = ({
                 width: 6,
                 height: 6,
                 borderRadius: "50%",
-                bgcolor: theme.palette.primary.main,
+                bgcolor: hasUpdate
+                  ? theme.palette.error.main
+                  : theme.palette.primary.main,
               })}
             />
           )}
@@ -285,9 +289,26 @@ export const ProxyToolsPopover = ({
               onCheckUpdate();
               handleClose();
             }}
-            sx={{ justifyContent: "center", borderRadius: "8px" }}
+            sx={{
+              justifyContent: "center",
+              borderRadius: "8px",
+              position: "relative",
+            }}
           >
             {t("proxies.page.tools.checkForUpdates")}
+            {hasUpdate && (
+              <Box
+                component="span"
+                sx={(theme) => ({
+                  ml: 0.75,
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  bgcolor: theme.palette.error.main,
+                  flexShrink: 0,
+                })}
+              />
+            )}
           </Button>
         </Box>
       </Popover>

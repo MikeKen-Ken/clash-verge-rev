@@ -410,6 +410,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "当代理组选中节点或代理模式变动时，关闭已建立的连接",
+        "autoCheckUpdate": "启动时后台静默检查新版本，每 6 小时最多检查一次",
         "enableBuiltinEnhanced": "配置文件的兼容性处理",
         "autoDelayDetection": "后台定时检测当前节点延迟",
         "defaultLatencyTest": "仅用于 HTTP 客户端请求测试，不会对配置文件产生影响"
@@ -426,9 +427,15 @@
     },
     "update": {
       "title": "新版本 v{{version}}",
+      "dialogTitle": "发现新版本",
+      "currentVersion": "当前版本",
+      "latestVersion": "最新版本",
       "actions": {
         "goToRelease": "前往发布页",
-        "update": "更新"
+        "update": "更新",
+        "download": "下载更新",
+        "later": "稍后再说",
+        "ignore": "忽略此版本"
       },
       "messages": {
         "portableError": "便携版不支持应用内更新，请手动下载替换",
