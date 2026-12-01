@@ -41,6 +41,7 @@ import {
 import {
   useConnectionData,
 } from "@/hooks/use-connection-data";
+import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
 import {
   CLOSED_CONNECTIONS_LIMITS,
   DEFAULT_CLOSED_CONNECTIONS_LIMIT,
@@ -160,6 +161,8 @@ const ConnectionsPage = () => {
     ],
   );
 
+  const isDevicesView = connectionsType === "active" && connectionsView === "devices";
+
   const activeLanConnections = useMemo(() => {
     const active = connections?.activeConnections ?? [];
     return active.filter(
@@ -169,7 +172,7 @@ const ConnectionsPage = () => {
     );
   }, [connections?.activeConnections, blockedLanIpSet, localInterfaceIps]);
   const silentDeviceItems = useMemo(() => {
-    if (connectionsType !== "active") return [];
+    if (!isDevicesView) return [];
     const byIp = new Map<string, IConnectionsItem[]>();
     activeLanConnections.forEach((conn) => {
       const sourceIp = conn.metadata?.sourceIP || "";
@@ -184,7 +187,7 @@ const ConnectionsPage = () => {
         (conn) => (conn.curUpload ?? 0) > 0 || (conn.curDownload ?? 0) > 0,
       );
       const latestStart = list.reduce(
-        (latest, conn) => Math.max(latest, new Date(conn.start || 0).getTime()),
+        (latest, conn) => Math.max(latest, getConnectionStartMs(conn)),
         0,
       );
       if (hasTraffic) {
@@ -197,7 +200,7 @@ const ConnectionsPage = () => {
       }
     });
     return result.sort((a, b) => b.lastUsed - a.lastUsed);
-  }, [activeLanConnections, connectionsType, lanSilentThresholdSeconds]);
+  }, [activeLanConnections, isDevicesView, lanSilentThresholdSeconds]);
   const silentIpSet = useMemo(
     () => new Set(silentDeviceItems.map((item) => item.ip)),
     [silentDeviceItems],
@@ -212,32 +215,40 @@ const ConnectionsPage = () => {
     [activeLanConnections],
   );
   const lanDeviceItems = useMemo(() => {
-    if (connectionsType !== "active") return [];
+    if (!isDevicesView) return [];
     const nonSilent = activeLanConnections.filter(
       (conn) => !silentIpSet.has(conn.metadata?.sourceIP || ""),
     );
     return buildLanDeviceItems(nonSilent);
-  }, [activeLanConnections, connectionsType, silentIpSet]);
+  }, [activeLanConnections, isDevicesView, silentIpSet]);
   const blockedLastUsedMap = useMemo(() => {
     const map = new Map<string, number>();
-    const all = [
-      ...(connections?.activeConnections ?? []),
-      ...(connections?.closedConnections ?? []),
-    ];
-    all.forEach((conn) => {
+    if (!isDevicesView || blockedLanIpSet.size === 0) return map;
+    for (const conn of connections?.activeConnections ?? []) {
       const sourceIp = conn.metadata?.sourceIP || "";
-      if (!sourceIp || !blockedLanIpSet.has(sourceIp)) return;
-      const startMs = new Date(conn.start || 0).getTime();
-      if (!Number.isFinite(startMs)) return;
-      map.set(sourceIp, Math.max(map.get(sourceIp) ?? 0, startMs));
-    });
+      if (!sourceIp || !blockedLanIpSet.has(sourceIp)) continue;
+      const startMs = getConnectionStartMs(conn);
+      if (startMs > 0) {
+        map.set(sourceIp, Math.max(map.get(sourceIp) ?? 0, startMs));
+      }
+    }
+    for (const conn of connections?.closedConnections ?? []) {
+      const sourceIp = conn.metadata?.sourceIP || "";
+      if (!sourceIp || !blockedLanIpSet.has(sourceIp)) continue;
+      const startMs = getConnectionStartMs(conn);
+      if (startMs > 0) {
+        map.set(sourceIp, Math.max(map.get(sourceIp) ?? 0, startMs));
+      }
+    }
     return map;
   }, [
+    isDevicesView,
     connections?.activeConnections,
     connections?.closedConnections,
     blockedLanIpSet,
   ]);
   const disconnectedDeviceItems = useMemo(() => {
+    if (!isDevicesView) return [];
     const active = connections?.activeConnections ?? [];
     const closed = connections?.closedConnections ?? [];
     const activeIpSet = new Set(
@@ -253,8 +264,8 @@ const ConnectionsPage = () => {
       if (!isRemoteLanClientConnection(conn, localInterfaceIps)) return;
       if (blockedLanIpSet.has(ip)) return;
       if (activeIpSet.has(ip)) return;
-      const startMs = new Date(conn.start || 0).getTime();
-      if (!Number.isFinite(startMs)) return;
+      const startMs = getConnectionStartMs(conn);
+      if (startMs <= 0) return;
       closedLastUsed.set(ip, Math.max(closedLastUsed.get(ip) ?? 0, startMs));
     });
     const disconnected = Array.from(closedLastUsed.entries()).map(([ip, lastUsed]) => ({
@@ -269,6 +280,7 @@ const ConnectionsPage = () => {
     }));
     return [...silent, ...disconnected].sort((a, b) => b.lastUsed - a.lastUsed);
   }, [
+    isDevicesView,
     connections?.activeConnections,
     connections?.closedConnections,
     blockedLanIpSet,

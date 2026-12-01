@@ -61,6 +61,7 @@ export const initConnData: ConnectionMonitorData = {
 };
 // 跨页面保留最近一次稳定连接数据，避免路由切回时先闪回空状态。
 let latestStableConnData: ConnectionMonitorData = initConnData;
+let hasHydratedFromStorage = false;
 
 export interface ConnectionMonitorData {
   uploadTotal: number;
@@ -457,35 +458,68 @@ export const useConnectionData = () => {
     }
   }, [visible]);
 
-  // 重新进入连接页时从 IndexedDB 恢复上次快照（活跃+已关闭），避免列表空白；若无快照则仅恢复已关闭列表
+  // 仅在首次冷启动且内存尚无连接数据时从 IndexedDB 恢复上次快照，避免切回连接页时用旧快照覆盖实时数据
   useEffect(() => {
-    if (!subscriptionCacheKey) return;
+    if (!subscriptionCacheKey || hasHydratedFromStorage) return;
+    if (
+      latestStableConnData.activeConnections.length > 0 ||
+      latestStableConnData.closedConnections.length > 0
+    ) {
+      hasHydratedFromStorage = true;
+      return;
+    }
+    let cancelled = false;
     getConnectionSnapshot()
       .then((snapshot) => {
-        if (snapshot && (snapshot.activeConnections?.length > 0 || snapshot.closedConnections?.length > 0)) {
+        if (cancelled) return;
+        if (
+          snapshot &&
+          (snapshot.activeConnections?.length > 0 ||
+            snapshot.closedConnections?.length > 0)
+        ) {
           const closed = trimClosedConnectionsByMaxCount(
             compactRejectClosed(snapshot.closedConnections ?? []),
             activeClosedConnectionsLimit,
           );
           const next = { ...snapshot, closedConnections: closed };
-          latestStableConnData = next;
-          mutate(subscriptionCacheKey, next, { revalidate: false });
+          hasHydratedFromStorage = true;
+          mutate(
+            subscriptionCacheKey,
+            (prev: ConnectionMonitorData | undefined) => {
+              const current = prev ?? latestStableConnData;
+              if (
+                current.activeConnections.length > 0 ||
+                current.closedConnections.length > 0
+              ) {
+                return current;
+              }
+              latestStableConnData = next;
+              return next;
+            },
+            { revalidate: false },
+          );
           return;
         }
         return getClosedConnectionsFromStorage();
       })
       .then((raw) => {
-        if (!raw || !Array.isArray(raw)) return;
+        if (cancelled || !raw || !Array.isArray(raw)) return;
         const closed = trimClosedConnectionsByMaxCount(
           compactRejectClosed(raw),
           activeClosedConnectionsLimit,
         );
+        hasHydratedFromStorage = true;
         if (closed.length === 0) return;
         mutate(
           subscriptionCacheKey,
           (prev: ConnectionMonitorData | undefined) => {
-            const current = prev ?? initConnData;
-            if ((current.closedConnections?.length ?? 0) > 0) return current;
+            const current = prev ?? latestStableConnData;
+            if (
+              current.activeConnections.length > 0 ||
+              current.closedConnections.length > 0
+            ) {
+              return current;
+            }
             const next = { ...current, closedConnections: closed };
             latestStableConnData = next;
             return next;
@@ -493,7 +527,10 @@ export const useConnectionData = () => {
           { revalidate: false },
         );
       })
-      .catch(() => { });
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [subscriptionCacheKey]);
 
   // 用户调低条数上限时，立即裁剪内存与落盘

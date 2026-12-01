@@ -9,6 +9,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
@@ -33,7 +34,7 @@ export interface StatusPanelProps {
 }
 
 /** Shared status control body rendered in the expanded sidebar and the collapsed-sidebar popover. */
-export const SidebarStatusPanel = ({
+const SidebarStatusPanelInner = ({
   tunEnabled,
   isTunModeAvailable,
   onTunToggle,
@@ -277,3 +278,5 @@ export const SidebarStatusPanel = ({
     </Box>
   );
 };
+
+export const SidebarStatusPanel = memo(SidebarStatusPanelInner);

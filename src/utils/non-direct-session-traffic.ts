@@ -13,6 +13,17 @@ type ConnectionTrafficInput = {
   closedConnections?: IConnectionsItem[];
 };
 
+const startMsCache = new WeakMap<IConnectionsItem, number>();
+
+export const getConnectionStartMs = (c: IConnectionsItem): number => {
+  const cached = startMsCache.get(c);
+  if (cached !== undefined) return cached;
+  const ms = new Date(c.start || 0).getTime();
+  const safeMs = Number.isFinite(ms) ? ms : 0;
+  startMsCache.set(c, safeMs);
+  return safeMs;
+};
+
 export const computeNonDirectSessionTraffic = (
   connections: ConnectionTrafficInput | undefined,
   sessionStartMs: number,
@@ -23,14 +34,14 @@ export const computeNonDirectSessionTraffic = (
   let upload = 0;
   for (const c of active) {
     if (c.chains?.includes?.("DIRECT")) continue;
-    const connStartMs = new Date(c.start || 0).getTime();
+    const connStartMs = getConnectionStartMs(c);
     if (connStartMs < sessionStartMs) continue;
     download += c.download ?? 0;
     upload += c.upload ?? 0;
   }
   for (const c of closed) {
     if (c.chains?.includes?.("DIRECT")) continue;
-    const connStartMs = new Date(c.start || 0).getTime();
+    const connStartMs = getConnectionStartMs(c);
     if (connStartMs < sessionStartMs) continue;
     download += c.download ?? 0;
     upload += c.upload ?? 0;
