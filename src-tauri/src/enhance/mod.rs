@@ -150,22 +150,24 @@ async fn get_config_values() -> ConfigValues {
 }
 
 #[allow(clippy::cognitive_complexity)]
-async fn collect_profile_items() -> ProfileItems {
+async fn collect_profile_items_for_uid(target_uid: Option<&str>) -> ProfileItems {
     let profiles = Config::profiles().await;
     let profiles_arc = profiles.latest_arc();
     drop(profiles);
 
-    let current = profiles_arc.current_mapping().await.unwrap_or_default();
-
-    let current_profile_uid = match profiles_arc.get_current() {
-        Some(uid) => uid,
-        None => {
-            drop(profiles_arc);
-            return ProfileItems::default();
-        }
+    let resolved_uid: Option<String> = match target_uid {
+        Some(uid) => Some(uid.into()),
+        None => profiles_arc.get_current().cloned(),
     };
 
-    let current_item = match profiles_arc.get_item(current_profile_uid) {
+    let Some(profile_uid) = resolved_uid else {
+        drop(profiles_arc);
+        return ProfileItems::default();
+    };
+
+    let current = profiles_arc.mapping_by_uid(profile_uid.as_str()).await.unwrap_or_default();
+
+    let current_item = match profiles_arc.get_item(&profile_uid) {
         Ok(item) => item,
         Err(_) => {
             drop(profiles_arc);
@@ -200,7 +202,7 @@ async fn collect_profile_items() -> ProfileItems {
     };
 
     let name = profiles_arc
-        .get_item(current_profile_uid)
+        .get_item(&profile_uid)
         .ok()
         .and_then(|item| item.name.clone())
         .unwrap_or_default();
@@ -675,6 +677,15 @@ async fn apply_dns_settings(mut config: Mapping, enable_dns_settings: bool) -> M
 /// Enhance mode
 /// 返回最终订阅、该订阅包含的键、和script执行的结果
 pub async fn enhance() -> (Mapping, HashSet<String>, HashMap<String, ResultLog>) {
+    enhance_with_uid(None).await
+}
+
+/// Render the runtime config for a specific profile UID without switching the active runtime.
+pub async fn enhance_for_profile(uid: &str) -> Mapping {
+    enhance_with_uid(Some(uid)).await.0
+}
+
+async fn enhance_with_uid(target_uid: Option<&str>) -> (Mapping, HashSet<String>, HashMap<String, ResultLog>) {
     // gather config values
     let cfg_vals = get_config_values().await;
     let ConfigValues {
@@ -693,7 +704,7 @@ pub async fn enhance() -> (Mapping, HashSet<String>, HashMap<String, ResultLog>)
     } = cfg_vals;
 
     // collect profile items
-    let profile = collect_profile_items().await;
+    let profile = collect_profile_items_for_uid(target_uid).await;
     let config = profile.config;
     let merge_item = profile.merge_item;
     let script_item = profile.script_item;
@@ -804,11 +815,19 @@ fn apply_lan_mixed_port(mut config: Mapping, port: Option<u16>) -> Mapping {
     config
 }
 
+fn strip_nameserver_policy_for_mode_override(config: &mut Mapping) {
+    config.remove("nameserver-policy");
+    if let Some(Value::Mapping(dns)) = config.get_mut("dns") {
+        dns.remove("nameserver-policy");
+        dns.remove("proxy-server-nameserver-policy");
+    }
+}
+
 /// 离线模式：强制 rule + MATCH,REJECT，拒绝全部流量。
 fn apply_offline_overrides(mut config: Mapping) -> Mapping {
     config.insert("mode".into(), Value::from("rule"));
     config.insert("rules".into(), Value::Sequence(vec![Value::from("MATCH,REJECT")]));
-    config.remove("nameserver-policy");
+    strip_nameserver_policy_for_mode_override(&mut config);
     logging!(info, Type::Core, "applied offline mode overrides (all traffic REJECT)");
     config
 }
@@ -825,8 +844,8 @@ fn apply_direct_global_overrides(mut config: Mapping, mode: ClashMode) -> Mappin
         config.insert("rules".into(), Value::Sequence(vec![Value::from(match_rule)]));
     }
 
-    // 删除顶层 nameserver-policy；不改动 nameserver / dns 块
-    config.remove("nameserver-policy");
+    // 删除顶层与 dns 下的 nameserver-policy；不改动 nameserver / dns 基础服务器
+    strip_nameserver_policy_for_mode_override(&mut config);
 
     logging!(info, Type::Core, "applied {} mode overrides (rules)", mode.as_str());
     config
@@ -1137,17 +1156,38 @@ rules:
         let config: Mapping = serde_yaml_ng::from_str(
             r#"
 mode: rule
+proxy-groups:
+  - name: "Direct"
+    type: select
+    proxies:
+      - "DIRECT"
+dns:
+  nameserver:
+    - https://dns.alidns.com/dns-query
+  nameserver-policy:
+    "rule-set:google": https://1.1.1.1/dns-query#JP
+  proxy-server-nameserver-policy:
+    "rule-set:cn": https://dns.alidns.com/dns-query
 rules:
   - DOMAIN,example.com,PROXY
   - MATCH,PROXY
 "#,
         )
         .expect("yaml");
-        let config = finalize_runtime_config(config, false, ClashMode::Offline);
-        assert_eq!(config.get("mode").and_then(|v| v.as_str()), Some("rule"));
-        let rules = config.get("rules").and_then(|v| v.as_sequence()).expect("rules");
+        let offline = finalize_runtime_config(config.clone(), false, ClashMode::Offline);
+        assert_eq!(offline.get("mode").and_then(|v| v.as_str()), Some("rule"));
+        let rules = offline.get("rules").and_then(|v| v.as_sequence()).expect("rules");
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].as_str(), Some("MATCH,REJECT"));
+        let offline_dns = offline.get("dns").and_then(|v| v.as_mapping()).expect("dns");
+        assert!(offline_dns.get("nameserver-policy").is_none());
+        assert!(offline_dns.get("proxy-server-nameserver-policy").is_none());
+        assert!(offline_dns.get("nameserver").is_some());
+
+        let direct = finalize_runtime_config(config, false, ClashMode::Direct);
+        let direct_dns = direct.get("dns").and_then(|v| v.as_mapping()).expect("dns");
+        assert!(direct_dns.get("nameserver-policy").is_none());
+        assert!(direct_dns.get("proxy-server-nameserver-policy").is_none());
     }
 
     #[test]

@@ -318,20 +318,26 @@ impl IProfiles {
         Ok(current == *uid)
     }
 
+    /// 获取指定 uid 指向的订阅内容
+    pub async fn mapping_by_uid(&self, uid: &str) -> Result<Mapping> {
+        let Some(items) = self.items.as_ref() else {
+            return Ok(Mapping::new());
+        };
+        if let Some(item) = items.iter().find(|e| e.uid.as_deref() == Some(uid)) {
+            let file_path = match item.file.as_ref() {
+                Some(file) => dirs::app_profiles_dir()?.join(file.as_str()),
+                None => bail!("failed to get the file field"),
+            };
+            return help::read_mapping(&file_path).await;
+        }
+        bail!("failed to find the profile \"uid:{uid}\"");
+    }
+
     /// 获取current指向的订阅内容
     pub async fn current_mapping(&self) -> Result<Mapping> {
-        match (self.current.as_ref(), self.items.as_ref()) {
-            (Some(current), Some(items)) => {
-                if let Some(item) = items.iter().find(|e| e.uid.as_ref() == Some(current)) {
-                    let file_path = match item.file.as_ref() {
-                        Some(file) => dirs::app_profiles_dir()?.join(file.as_str()),
-                        None => bail!("failed to get the file field"),
-                    };
-                    return help::read_mapping(&file_path).await;
-                }
-                bail!("failed to find the current profile \"uid:{current}\"");
-            }
-            _ => Ok(Mapping::new()),
+        match self.current.as_ref() {
+            Some(current) => self.mapping_by_uid(current.as_str()).await,
+            None => Ok(Mapping::new()),
         }
     }
 

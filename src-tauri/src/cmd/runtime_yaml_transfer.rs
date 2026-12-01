@@ -40,11 +40,17 @@ impl Drop for ProfileSwitchLock {
 }
 
 const MAX_RUNTIME_YAML_BYTES: usize = 10 * 1024 * 1024;
-const REMOTE_OBJECT: &str = "clash-runtime.yaml";
+pub(crate) const REMOTE_OBJECT: &str = "clash-runtime.yaml";
+pub(crate) const REMOTE_OBJECT_ALL: &str = "clash-runtime-all.yaml";
 const LEGACY_REMOTE_OBJECT: &str = "clash-runtime-yaml/runtime.yaml";
-const SLOT_UID: &str = "LRuntimeYaml";
+const LEGACY_REMOTE_OBJECT_ALL: &str = "clash-runtime-yaml/runtime-all.yaml";
+pub(crate) const SLOT_UID: &str = "LRuntimeYaml";
 const SLOT_NAME: &str = "Imported runtime YAML";
-const SLOT_DESC: &str = "Managed WebDAV runtime YAML slot";
+pub(crate) const SLOT_DESC: &str = "Managed WebDAV runtime YAML slot";
+pub(crate) const SLOT_ALL_UID: &str = "LRuntimeYamlAll";
+const SLOT_ALL_NAME: &str = "Imported runtime YAML (All)";
+pub(crate) const SLOT_ALL_DESC: &str = "Managed WebDAV runtime YAML slot (all nodes)";
+pub(crate) const LOCAL_ALL_MERGE_DESC: &str = "auto managed all-nodes merge variant";
 
 pub(crate) fn validate_runtime_yaml(content: &str) -> anyhow::Result<()> {
     if content.is_empty() {
@@ -65,8 +71,9 @@ pub(crate) fn validate_runtime_yaml(content: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_RUNTIME_YAML_BYTES, SLOT_DESC, SLOT_NAME, SLOT_UID, find_runtime_yaml_slot, new_runtime_yaml_slot_uid,
-        validate_runtime_yaml,
+        MAX_RUNTIME_YAML_BYTES, SLOT_ALL_DESC, SLOT_ALL_NAME, SLOT_ALL_UID, SLOT_DESC, SLOT_NAME, SLOT_UID,
+        find_runtime_yaml_all_slot, find_runtime_yaml_slot, is_local_runtime_yaml_all_slot,
+        is_local_runtime_yaml_slot, new_runtime_yaml_all_slot_uid, new_runtime_yaml_slot_uid, validate_runtime_yaml,
     };
     use crate::config::PrfItem;
     use smartstring::alias::String;
@@ -148,6 +155,22 @@ mod tests {
         assert_ne!(uid.as_str(), SLOT_UID);
         assert!(uid.starts_with(SLOT_UID));
     }
+
+    #[test]
+    fn isolates_primary_and_all_nodes_runtime_slots() {
+        let primary = local_item(SLOT_UID, SLOT_NAME, Some(SLOT_DESC));
+        let all_nodes = local_item(SLOT_ALL_UID, SLOT_ALL_NAME, Some(SLOT_ALL_DESC));
+        let items = vec![primary.clone(), all_nodes.clone()];
+
+        assert!(is_local_runtime_yaml_slot(&primary));
+        assert!(!is_local_runtime_yaml_slot(&all_nodes));
+        assert!(is_local_runtime_yaml_all_slot(&all_nodes));
+        assert!(!is_local_runtime_yaml_all_slot(&primary));
+
+        assert_eq!(find_runtime_yaml_slot(&items, None).as_deref(), Some(SLOT_UID));
+        assert_eq!(find_runtime_yaml_all_slot(&items, None).as_deref(), Some(SLOT_ALL_UID));
+        assert_ne!(new_runtime_yaml_all_slot_uid(&items).as_str(), SLOT_ALL_UID);
+    }
 }
 
 async fn require_https_webdav() -> anyhow::Result<()> {
@@ -164,7 +187,7 @@ pub(crate) async fn current_runtime_yaml() -> anyhow::Result<std::string::String
     serde_yaml_ng::to_string(config).context("failed to convert config to yaml")
 }
 
-fn is_local_runtime_yaml_slot(item: &PrfItem) -> bool {
+pub(crate) fn is_local_runtime_yaml_slot(item: &PrfItem) -> bool {
     let Some(uid) = item.uid.as_deref() else {
         return false;
     };
@@ -175,26 +198,58 @@ fn is_local_runtime_yaml_slot(item: &PrfItem) -> bool {
         && item.desc.as_deref() == Some(SLOT_DESC)
 }
 
-fn find_runtime_yaml_slot(items: &[PrfItem], current: Option<&String>) -> Option<String> {
+pub(crate) fn is_local_runtime_yaml_all_slot(item: &PrfItem) -> bool {
+    let Some(uid) = item.uid.as_deref() else {
+        return false;
+    };
+    let expected_file = format!("{uid}.yaml");
+    item.itype.as_deref() == Some("local")
+        && uid.starts_with(SLOT_ALL_UID)
+        && item.file.as_deref() == Some(expected_file.as_str())
+        && item.desc.as_deref() == Some(SLOT_ALL_DESC)
+}
+
+fn find_runtime_yaml_slot_with(
+    items: &[PrfItem],
+    current: Option<&String>,
+    well_known_uid: &str,
+    predicate: fn(&PrfItem) -> bool,
+) -> Option<String> {
     if let Some(current) = current
         && let Some(item) = items.iter().find(|item| item.uid.as_ref() == Some(current))
-        && is_local_runtime_yaml_slot(item)
+        && predicate(item)
     {
         return item.uid.clone();
     }
     items
         .iter()
-        .find(|item| item.uid.as_deref() == Some(SLOT_UID) && is_local_runtime_yaml_slot(item))
-        .or_else(|| items.iter().find(|item| is_local_runtime_yaml_slot(item)))
+        .find(|item| item.uid.as_deref() == Some(well_known_uid) && predicate(item))
+        .or_else(|| items.iter().find(|item| predicate(item)))
         .and_then(|item| item.uid.clone())
 }
 
-fn new_runtime_yaml_slot_uid(items: &[PrfItem]) -> String {
-    if items.iter().any(|item| item.uid.as_deref() == Some(SLOT_UID)) {
-        help::get_uid(SLOT_UID).into()
+fn find_runtime_yaml_slot(items: &[PrfItem], current: Option<&String>) -> Option<String> {
+    find_runtime_yaml_slot_with(items, current, SLOT_UID, is_local_runtime_yaml_slot)
+}
+
+fn find_runtime_yaml_all_slot(items: &[PrfItem], current: Option<&String>) -> Option<String> {
+    find_runtime_yaml_slot_with(items, current, SLOT_ALL_UID, is_local_runtime_yaml_all_slot)
+}
+
+fn new_runtime_yaml_slot_uid_with(items: &[PrfItem], prefix: &str) -> String {
+    if items.iter().any(|item| item.uid.as_deref() == Some(prefix)) {
+        help::get_uid(prefix).into()
     } else {
-        SLOT_UID.into()
+        prefix.into()
     }
+}
+
+fn new_runtime_yaml_slot_uid(items: &[PrfItem]) -> String {
+    new_runtime_yaml_slot_uid_with(items, SLOT_UID)
+}
+
+fn new_runtime_yaml_all_slot_uid(items: &[PrfItem]) -> String {
+    new_runtime_yaml_slot_uid_with(items, SLOT_ALL_UID)
 }
 
 async fn remove_candidate_file(file: &String) {
@@ -342,7 +397,7 @@ async fn create_runtime_yaml_slot(
     }
 }
 
-async fn import_runtime_yaml_content(name: String, content: std::string::String) -> CmdResult<String> {
+async fn import_runtime_yaml_content(name: String, content: std::string::String, activate: bool) -> CmdResult<String> {
     validate_runtime_yaml(content.as_str()).stringify_err()?;
 
     let mut switch_lock =
@@ -358,9 +413,108 @@ async fn import_runtime_yaml_content(name: String, content: std::string::String)
     });
 
     if let Some(existing) = existing {
-        overwrite_runtime_yaml_slot(&mut switch_lock, &existing, content).await
-    } else {
+        if activate {
+            overwrite_runtime_yaml_slot(&mut switch_lock, &existing, content).await
+        } else {
+            let uid = existing
+                .uid
+                .clone()
+                .ok_or_else(|| String::from("Runtime YAML profile is missing a uid"))?;
+            let mut item = existing.clone();
+            item.updated = Some(chrono::Local::now().timestamp() as usize);
+            item.file_data = Some(content.into());
+            profiles_draft_update_item_safe(&uid, &mut item).await.stringify_err()?;
+            Ok(uid)
+        }
+    } else if activate {
         create_runtime_yaml_slot(&mut switch_lock, name, content, previous_items).await
+    } else {
+        let uid = new_runtime_yaml_slot_uid(&previous_items);
+        let file: String = format!("{uid}.yaml").into();
+        let display_name = if name.trim().is_empty() {
+            SLOT_NAME.into()
+        } else {
+            name.trim().into()
+        };
+        let mut item = PrfItem {
+            uid: Some(uid.clone()),
+            itype: Some("local".into()),
+            name: Some(display_name),
+            file: Some(file.clone()),
+            desc: Some(SLOT_DESC.into()),
+            updated: Some(chrono::Local::now().timestamp() as usize),
+            option: Some(PrfOption::default()),
+            file_data: Some(content.into()),
+            ..PrfItem::default()
+        };
+        if let Err(error) = profiles_append_item_safe(&mut item).await {
+            Config::profiles().await.discard();
+            remove_candidate_file(&file).await;
+            return Err(error.to_string().into());
+        }
+        Ok(uid)
+    }
+}
+
+async fn upsert_runtime_yaml_all_slot_silent(content: std::string::String, activate: bool) -> CmdResult<String> {
+    validate_runtime_yaml(content.as_str()).stringify_err()?;
+
+    let mut switch_lock =
+        ProfileSwitchLock::acquire().ok_or_else(|| String::from("A profile switch is already in progress"))?;
+
+    let profiles = Config::profiles().await.data_arc();
+    let previous_items = profiles.items.clone().unwrap_or_default();
+    let existing = find_runtime_yaml_all_slot(&previous_items, profiles.current.as_ref()).and_then(|uid| {
+        previous_items
+            .iter()
+            .find(|item| item.uid.as_ref() == Some(&uid))
+            .cloned()
+    });
+
+    if let Some(existing) = existing {
+        if activate {
+            overwrite_runtime_yaml_slot(&mut switch_lock, &existing, content).await
+        } else {
+            let uid = existing
+                .uid
+                .clone()
+                .ok_or_else(|| String::from("Runtime YAML (All) profile is missing a uid"))?;
+            let mut item = existing.clone();
+            item.updated = Some(chrono::Local::now().timestamp() as usize);
+            item.file_data = Some(content.into());
+            profiles_draft_update_item_safe(&uid, &mut item).await.stringify_err()?;
+            Ok(uid)
+        }
+    } else {
+        let uid = new_runtime_yaml_all_slot_uid(&previous_items);
+        let file: String = format!("{uid}.yaml").into();
+        let mut item = PrfItem {
+            uid: Some(uid.clone()),
+            itype: Some("local".into()),
+            name: Some(SLOT_ALL_NAME.into()),
+            file: Some(file.clone()),
+            desc: Some(SLOT_ALL_DESC.into()),
+            updated: Some(chrono::Local::now().timestamp() as usize),
+            option: Some(PrfOption::default()),
+            file_data: Some(content.into()),
+            ..PrfItem::default()
+        };
+        if let Err(error) = profiles_append_item_safe(&mut item).await {
+            Config::profiles().await.discard();
+            remove_candidate_file(&file).await;
+            return Err(error.to_string().into());
+        }
+        if activate {
+            match activate_runtime_yaml_profile(&mut switch_lock, uid.clone()).await {
+                Ok(uid) => Ok(uid),
+                Err(error) => {
+                    rollback_imported_profile(&uid, &file).await;
+                    Err(error)
+                }
+            }
+        } else {
+            Ok(uid)
+        }
     }
 }
 
@@ -387,19 +541,45 @@ async fn get_remote_runtime_yaml_bytes() -> anyhow::Result<Vec<u8>> {
     }
 }
 
-pub(crate) async fn put_remote_runtime_yaml(content: Vec<u8>) -> anyhow::Result<()> {
+async fn get_remote_runtime_yaml_all_bytes() -> anyhow::Result<Option<Vec<u8>>> {
     let client = WebDavClient::global();
-    match client.put_bytes(REMOTE_OBJECT, content.clone()).await {
+    match client.get_bytes(REMOTE_OBJECT_ALL, MAX_RUNTIME_YAML_BYTES).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if webdav_object_missing(&error) => match client
+            .get_bytes(LEGACY_REMOTE_OBJECT_ALL, MAX_RUNTIME_YAML_BYTES)
+            .await
+        {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(legacy) if webdav_object_missing(&legacy) => Ok(None),
+            Err(legacy) => Err(anyhow::anyhow!("Failed to download all-nodes runtime YAML from WebDAV: {legacy}")),
+        },
+        Err(error) => Err(anyhow::anyhow!("Failed to download all-nodes runtime YAML from WebDAV: {error}")),
+    }
+}
+
+pub(crate) async fn put_remote_runtime_yaml_object(object_name: &str, content: Vec<u8>) -> anyhow::Result<()> {
+    let client = WebDavClient::global();
+    let legacy_object = if object_name == REMOTE_OBJECT_ALL {
+        LEGACY_REMOTE_OBJECT_ALL
+    } else {
+        LEGACY_REMOTE_OBJECT
+    };
+    match client.put_bytes(object_name, content.clone()).await {
         Ok(()) => Ok(()),
         Err(error) if webdav_object_missing(&error) => {
             let _ = client.ensure_collection("clash-runtime-yaml").await;
             client
-                .put_bytes(LEGACY_REMOTE_OBJECT, content)
+                .put_bytes(legacy_object, content)
                 .await
                 .context("Failed to upload runtime YAML to WebDAV")
         }
         Err(error) => Err(error).context("Failed to upload runtime YAML to WebDAV"),
     }
+}
+
+#[allow(dead_code)]
+pub(crate) async fn put_remote_runtime_yaml(content: Vec<u8>) -> anyhow::Result<()> {
+    put_remote_runtime_yaml_object(REMOTE_OBJECT, content).await
 }
 
 /// Upload the currently generated runtime YAML to the shared WebDAV object.
@@ -411,7 +591,7 @@ pub async fn export_runtime_yaml_webdav() -> CmdResult<()> {
         .stringify_err()
 }
 
-/// Download the shared WebDAV runtime YAML and reuse a dedicated local profile.
+/// Download the shared WebDAV runtime YAML and reuse dedicated local profiles (primary + optional all-nodes companion).
 #[tauri::command]
 pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
     require_https_webdav().await.stringify_err()?;
@@ -419,5 +599,37 @@ pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
     let content = std::string::String::from_utf8(bytes)
         .context("Runtime YAML is not valid UTF-8")
         .stringify_err()?;
-    import_runtime_yaml_content("Imported runtime YAML".into(), content).await
+
+    let was_on_all_slot = {
+        let profiles = Config::profiles().await.latest_arc();
+        let current = profiles.get_current();
+        profiles
+            .items
+            .as_ref()
+            .and_then(|items| {
+                current.and_then(|uid| items.iter().find(|item| item.uid.as_ref() == Some(uid)))
+            })
+            .is_some_and(is_local_runtime_yaml_all_slot)
+    };
+
+    let all_content = match get_remote_runtime_yaml_all_bytes().await.stringify_err()? {
+        Some(all_bytes) => {
+            let text = std::string::String::from_utf8(all_bytes)
+                .context("All-nodes runtime YAML is not valid UTF-8")
+                .stringify_err()?;
+            validate_runtime_yaml(text.as_str()).stringify_err()?;
+            Some(text)
+        }
+        None => None,
+    };
+
+    let activate_all = was_on_all_slot && all_content.is_some();
+    let primary_uid = import_runtime_yaml_content(SLOT_NAME.into(), content, !activate_all).await?;
+    if let Some(all_text) = all_content {
+        let all_uid = upsert_runtime_yaml_all_slot_silent(all_text, activate_all).await?;
+        if activate_all {
+            return Ok(all_uid);
+        }
+    }
+    Ok(primary_uid)
 }
