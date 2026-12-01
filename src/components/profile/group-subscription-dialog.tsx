@@ -25,7 +25,9 @@ import {
   filterMergeProfileItems,
   generateMergedProfile,
   type GroupSubscriptionInclusionMap,
+  isMergeSourceCandidate,
   isPrimaryMergeTarget,
+  isProfileIncludedInMerge,
   loadGroupSubscriptionInclusionMap,
   loadMergeInclusionMap,
   saveGroupSubscriptionInclusionMap,
@@ -74,15 +76,13 @@ const GroupSubscriptionDialogBody = ({
   );
   const [saving, setSaving] = useState(false);
 
-  const remoteSubscriptions = useMemo(() => {
+  const mergeSources = useMemo(() => {
     const items = filterMergeProfileItems(profiles?.items);
     const targetIndex = items.findIndex(isPrimaryMergeTarget);
     if (targetIndex === -1) {
       return items.filter((item) => item.type === "remote");
     }
-    return items
-      .slice(targetIndex + 1)
-      .filter((item) => item.type === "remote");
+    return items.slice(targetIndex + 1).filter(isMergeSourceCandidate);
   }, [profiles]);
 
   const mergeInclusion = useMemo(() => loadMergeInclusionMap(), []);
@@ -133,7 +133,7 @@ const GroupSubscriptionDialogBody = ({
   const getExcludedCount = (groupName: string) => {
     const rules = draft[groupName];
     if (!rules) return 0;
-    return remoteSubscriptions.filter((sub) => rules[sub.uid] === false).length;
+    return mergeSources.filter((sub) => rules[sub.uid] === false).length;
   };
 
   const toggleSubscription = (uid: string) => {
@@ -168,7 +168,7 @@ const GroupSubscriptionDialogBody = ({
     setDraft((prev) => {
       const prevGroup = prev[activeGroup] ?? {};
       const nextGroup: Record<string, boolean> = {};
-      for (const sub of remoteSubscriptions) {
+      for (const sub of mergeSources) {
         const wasIncluded = prevGroup[sub.uid] !== false;
         if (wasIncluded) {
           nextGroup[sub.uid] = false;
@@ -185,8 +185,8 @@ const GroupSubscriptionDialogBody = ({
   };
 
   const handleApplyAndMerge = async () => {
-    const mergedSubs = remoteSubscriptions.filter(
-      (sub) => mergeInclusion[sub.uid] !== false,
+    const mergedSubs = mergeSources.filter((sub) =>
+      isProfileIncludedInMerge(sub, mergeInclusion),
     );
     if (mergedSubs.length > 0) {
       for (const [groupName, rules] of Object.entries(draft)) {
@@ -277,9 +277,9 @@ const GroupSubscriptionDialogBody = ({
           </Stack>
         </Box>
 
-        {remoteSubscriptions.length === 0 ? (
+        {mergeSources.length === 0 ? (
           <Typography variant="body2" color="text.secondary" sx={{ py: 3 }}>
-            当前本地合并目标配置下方没有远程订阅。
+            当前本地合并目标配置下方没有可参与合并的订阅或本地配置。
           </Typography>
         ) : (
           <List
@@ -292,9 +292,12 @@ const GroupSubscriptionDialogBody = ({
               borderRadius: 1,
             }}
           >
-            {remoteSubscriptions.map((sub) => {
+            {mergeSources.map((sub) => {
               const checked = activeRules[sub.uid] !== false;
-              const mergeDisabled = mergeInclusion[sub.uid] === false;
+              const mergeDisabled = !isProfileIncludedInMerge(
+                sub,
+                mergeInclusion,
+              );
               const title = sub.name || sub.desc || sub.uid;
               return (
                 <ListItemButton
@@ -315,6 +318,14 @@ const GroupSubscriptionDialogBody = ({
                     primary={title}
                     primaryTypographyProps={{ noWrap: true, variant: "body2" }}
                   />
+                  {sub.type === "local" && (
+                    <Chip
+                      size="small"
+                      label="本地"
+                      variant="outlined"
+                      sx={{ ml: 1, height: 20, fontSize: 11 }}
+                    />
+                  )}
                   {mergeDisabled && (
                     <Chip
                       size="small"

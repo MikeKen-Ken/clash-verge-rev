@@ -8,6 +8,8 @@
       "openDataDir": "打开 Clash 数据目录",
       "generateMerged": "备份并生成合并本地配置",
       "groupSubscriptions": "配置各组订阅来源",
+      "googleRegionCheck": "检测 Google 送中",
+      "googleRegionResult": "查看送中检测结果",
       "filterNoUdp": "过滤无UDP",
       "filterNoUdpTooltip": "勾选时使用仅含支持 UDP 节点的配置；取消勾选后切换为全部节点配置"
     },

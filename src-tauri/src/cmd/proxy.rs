@@ -64,3 +64,14 @@ pub async fn clear_proxy_group_manual_selection(group: String) -> CmdResult<()> 
         }
     }
 }
+
+/// 按需对指定节点发起一次 Google 送中检测（不触发连接统计与故障切换）。
+#[tauri::command]
+pub async fn check_proxy_google_region(
+    name: String,
+    timeout: Option<u64>,
+) -> CmdResult<crate::utils::mihomo_ipc::ProxyGoogleCheckDto> {
+    crate::utils::mihomo_ipc::get_proxy_google_check(&name, timeout.unwrap_or(8000))
+        .await
+        .map_err(|e| e.to_string().into())
+}

@@ -49,6 +49,18 @@ pub struct RuleProviderPreviewRuleDto {
     pub policy: String,
 }
 
+#[derive(Debug, serde::Deserialize, serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyGoogleCheckDto {
+    pub status: String,
+    pub supported: bool,
+    pub region: Option<String>,
+    pub reason: Option<String>,
+    pub error: Option<String>,
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+}
+
 pub(crate) async fn build_ipc_client(timeout: Duration) -> Result<(reqwest::Client, HeaderMap)> {
     let socket_path = IClashTemp::guard_external_controller_ipc();
     let secret = Config::clash().await.data_arc().get_client_info().secret;
@@ -387,6 +399,40 @@ pub async fn put_rules_reload(path: &str) -> Result<()> {
 
 pub fn is_rules_reload_unsupported(err: &anyhow::Error) -> bool {
     err.to_string().contains("does not support PUT /rules")
+}
+
+/// GET `/proxies/{name}/google-check?timeout=...` — 对单节点执行一次按需 Google 送中检测。
+pub async fn get_proxy_google_check(name: &str, timeout_ms: u64) -> Result<ProxyGoogleCheckDto> {
+    let clamped_timeout = timeout_ms.clamp(1500, 20000);
+    let (client, headers) = build_ipc_client(Duration::from_millis(clamped_timeout + 3000)).await?;
+    let url = format!(
+        "http://localhost/proxies/{}/google-check?timeout={clamped_timeout}",
+        encode_path_segment(name)
+    );
+    let response = client
+        .get(url)
+        .headers(headers)
+        .send()
+        .await
+        .context("send GET /proxies/{name}/google-check")?;
+
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+        let body = response.text().await.unwrap_or_default();
+        if !body.contains("resource not found") {
+            anyhow::bail!("UNSUPPORTED_MIHOMO_GOOGLE_CHECK: 当前 Mihomo 内核不支持 /google-check 接口，请更新内核后重试");
+        }
+        anyhow::bail!("proxy not found: {name}");
+    }
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        anyhow::bail!("GET /proxies/{name}/google-check failed: {status} {body}");
+    }
+
+    response
+        .json::<ProxyGoogleCheckDto>()
+        .await
+        .context("decode GET /proxies/{name}/google-check response")
 }
 
 #[cfg(test)]

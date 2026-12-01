@@ -1,0 +1,495 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const createLoader = require("./helpers/load-typescript.cjs");
+
+const repoRoot = path.resolve(__dirname, "../..");
+const jsYaml = require(path.join(
+  repoRoot,
+  "clash-verge-rev/node_modules/js-yaml",
+));
+
+function createMemoryStorage(initial = {}) {
+  const store = new Map(Object.entries(initial));
+  return {
+    getItem(key) {
+      return store.has(key) ? store.get(key) : null;
+    },
+    setItem(key, value) {
+      store.set(key, String(value));
+    },
+    removeItem(key) {
+      store.delete(key);
+    },
+    clear() {
+      store.clear();
+    },
+  };
+}
+
+function loadProfileMerge(options = {}) {
+  const storage = createMemoryStorage(options.initialStorage);
+  const profilesData = options.profilesData ?? { items: [], current: undefined };
+  const fileMap = new Map(Object.entries(options.files ?? {}));
+  const readLog = [];
+  const savedFiles = [];
+  const createdProfiles = [];
+  const patchedProfiles = [];
+  const patchedConfigs = [];
+  const notices = [];
+  let enhanceCount = 0;
+
+  const loader = createLoader(
+    {
+      "js-yaml": { default: jsYaml, ...jsYaml },
+      swr: { mutate: async () => {} },
+      "@/services/cmds": {
+        createProfile: async (item, fileData) => {
+          const uid = `created_${createdProfiles.length + 1}`;
+          const created = { ...item, uid };
+          createdProfiles.push({ item: created, fileData });
+          profilesData.items.push(created);
+          if (typeof fileData === "string") {
+            fileMap.set(uid, fileData);
+          }
+        },
+        deleteProfile: async (uid) => {
+          profilesData.items = profilesData.items.filter((x) => x.uid !== uid);
+          fileMap.delete(uid);
+        },
+        enhanceProfiles: async () => {
+          enhanceCount += 1;
+        },
+        exportRuntimeYamlWebdav: async () => {},
+        getProfiles: async () => ({
+          ...profilesData,
+          items: profilesData.items.map((x) => ({ ...x })),
+        }),
+        getVergeConfig: async () => ({}),
+        patchProfile: async (uid, patch) => {
+          patchedProfiles.push({ uid, patch });
+          const target = profilesData.items.find((x) => x.uid === uid);
+          if (target) Object.assign(target, patch);
+        },
+        patchProfilesConfig: async (patch) => {
+          patchedConfigs.push(patch);
+          if (patch.current) profilesData.current = patch.current;
+        },
+        readProfileFile: async (uid) => {
+          readLog.push(uid);
+          if (!fileMap.has(uid)) {
+            throw new Error(`Missing profile file: ${uid}`);
+          }
+          return fileMap.get(uid);
+        },
+        saveProfileFile: async (uid, content) => {
+          savedFiles.push({ uid, content });
+          fileMap.set(uid, content);
+        },
+      },
+      "@/services/notice-service": {
+        showNotice: {
+          info: (msg) => notices.push(["info", msg]),
+          success: (msg) => notices.push(["success", msg]),
+          error: (msg) => notices.push(["error", msg]),
+        },
+      },
+      "@/services/proxy-connectivity-stats": {
+        buildConnectivityScoreContext: () => ({
+          priorDelayMs: 400,
+          scoreFor: () => 0.5,
+        }),
+      },
+      "@/services/proxy-connectivity-sync": {
+        publishConnectivityReset: async () => {},
+        runConnectivityPersistenceTransaction: async (fn) => fn(),
+        scheduleConnectivityPersistenceSync: () => {},
+      },
+      "@tauri-apps/api/core": {
+        invoke: async () => null,
+      },
+      "@/services/ui-preferences-backup": {
+        normalizeGroupSubscriptionInclusion: (raw) => raw ?? {},
+        readGroupSubscriptionInclusionFromStorage: () =>
+          options.groupInclusion ?? {},
+        syncGroupSubscriptionInclusionToBackupFile: async () => {},
+        writeGroupSubscriptionInclusionToStorage: () => {},
+      },
+      "@/services/webdav-status": {
+        isHttpsWebdavUrl: () => false,
+        isWebdavConfigured: () => false,
+      },
+      "@/utils/debug": {
+        debugLog: () => {},
+      },
+    },
+    {
+      localStorage: storage,
+      window: { localStorage: storage },
+    },
+  );
+
+  const mod = loader("src/services/profile-merge.ts");
+  return {
+    mod,
+    storage,
+    fileMap,
+    readLog,
+    savedFiles,
+    createdProfiles,
+    patchedProfiles,
+    patchedConfigs,
+    notices,
+    getEnhanceCount: () => enhanceCount,
+  };
+}
+
+function makeSampleVlessRealityYaml() {
+  return `port: 7890
+socks-port: 7891
+allow-lan: false
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9090
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  fallback:
+    - 8.8.8.8
+    - 1.1.1.1
+proxies:
+  - name: "香港"
+    type: vless
+    server: 192.0.2.10
+    port: 8881
+    uuid: 00000000-0000-4000-8000-000000000001
+    network: tcp
+    udp: true
+    tls: true
+    flow: xtls-rprx-vision
+    servername: example.org
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: EXAMPLE_PUBLIC_KEY_HK_PLACEHOLDER
+      short-id: ""
+  - name: "西班牙1"
+    type: vless
+    server: 198.51.100.11
+    port: 8881
+    uuid: 00000000-0000-4000-8000-000000000002
+    network: tcp
+    udp: true
+    tls: true
+    flow: xtls-rprx-vision
+    servername: example.org
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: EXAMPLE_PUBLIC_KEY_ES1_PLACEHOLDER
+      short-id: ""
+  - name: "西班牙2"
+    type: vless
+    server: 198.51.100.12
+    port: 8881
+    uuid: 00000000-0000-4000-8000-000000000003
+    network: tcp
+    udp: true
+    tls: true
+    flow: xtls-rprx-vision
+    servername: example.org
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: EXAMPLE_PUBLIC_KEY_ES2_PLACEHOLDER
+      short-id: ""
+  - name: "迪拜"
+    type: vless
+    server: 203.0.113.13
+    port: 8881
+    uuid: 00000000-0000-4000-8000-000000000004
+    network: tcp
+    udp: true
+    tls: true
+    flow: xtls-rprx-vision
+    servername: example.org
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: EXAMPLE_PUBLIC_KEY_AE_PLACEHOLDER
+      short-id: ""
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - 自动选择
+      - 香港
+      - 西班牙1
+      - 西班牙2
+      - 迪拜
+  - name: 自动选择
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    proxies:
+      - 香港
+      - 西班牙1
+      - 西班牙2
+      - 迪拜
+rules:
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+`;
+}
+
+function makeTargetBaseYaml() {
+  return `proxies: []
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: fallback
+    proxies:
+      - DIRECT
+  - name: "🎯 全球直连"
+    type: select
+    proxies:
+      - DIRECT
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - DIRECT
+rules: []
+`;
+}
+
+test("getMergeSourceCandidates excludes backups, Local-All, and managed runtime slots", () => {
+  const { mod } = loadProfileMerge();
+  const items = [
+    { uid: "backup_top", type: "local", name: "Local-backup-0" },
+    { uid: "primary_local", type: "local", name: "MainLocal" },
+    { uid: "backup_1", type: "local", name: "Local-backup-1" },
+    {
+      uid: "backup_desc",
+      type: "local",
+      name: "CustomBackupName",
+      desc: "auto backup before merge",
+    },
+    { uid: "local_all", type: "local", name: "Local-All" },
+    {
+      uid: "runtime_primary",
+      type: "local",
+      name: "Imported runtime YAML",
+      desc: "Managed WebDAV runtime YAML slot",
+    },
+    {
+      uid: "runtime_all",
+      type: "local",
+      name: "Imported runtime YAML (All)",
+      desc: "Managed WebDAV runtime YAML slot (all nodes)",
+    },
+    { uid: "LRuntimeYaml_prefix", type: "local", name: "RuntimePrimary" },
+    { uid: "LRuntimeYamlAll_extra", type: "local", name: "RuntimeAll" },
+    { uid: "vps_local", type: "local", name: "自建VPS" },
+    { uid: "sub_remote", type: "remote", name: "机场A" },
+    { uid: "merge_item", type: "merge", name: "Merge" },
+  ];
+
+  const { targetIndex, targetProfile, candidates } =
+    mod.getMergeSourceCandidates(items);
+  assert.equal(targetProfile.uid, "primary_local");
+  assert.ok(targetIndex >= 0);
+  assert.deepEqual(
+    candidates.map((x) => x.uid),
+    ["vps_local", "sub_remote"],
+  );
+});
+
+test("isProfileIncludedInMerge defaults remote to true and local to false", () => {
+  const { mod } = loadProfileMerge();
+  const remoteItem = { uid: "r1", type: "remote", name: "机场A" };
+  const localItem = { uid: "l1", type: "local", name: "自建VPS" };
+
+  assert.equal(mod.isProfileIncludedInMerge(remoteItem, {}), true);
+  assert.equal(mod.isProfileIncludedInMerge(remoteItem, { r1: false }), false);
+  assert.equal(mod.isProfileIncludedInMerge(localItem, {}), false);
+  assert.equal(mod.isProfileIncludedInMerge(localItem, { l1: true }), true);
+  assert.equal(mod.isProfileIncludedInMerge(localItem, { l1: false }), false);
+});
+
+test("generateMergedProfile respects local opt-in and never reads backups even if marked true", async () => {
+  const remoteYaml = `proxies:
+  - name: "美国 01"
+    type: ss
+    server: 192.0.2.50
+    port: 443
+    cipher: aes-128-gcm
+    password: pass
+    udp: true
+`;
+  const vpsYaml = makeSampleVlessRealityYaml();
+  const mergeScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-merge-script.js"),
+    "utf8",
+  );
+
+  // Case 1: local VPS omitted from inclusion -> defaults to excluded
+  const env1 = loadProfileMerge({
+    profilesData: {
+      current: "primary_local",
+      items: [
+        { uid: "primary_local", type: "local", name: "MainLocal" },
+        { uid: "Local-backup-1", type: "local", name: "Local-backup-1" },
+        { uid: "vps_local", type: "local", name: "自建VPS" },
+        { uid: "sub_remote", type: "remote", name: "机场A" },
+      ],
+    },
+    files: {
+      primary_local: makeTargetBaseYaml(),
+      "Local-backup-1": vpsYaml,
+      vps_local: vpsYaml,
+      sub_remote: remoteYaml,
+      MergeScript: mergeScriptSource,
+    },
+  });
+
+  await env1.mod.generateMergedProfile({ "Local-backup-1": true });
+  assert.deepEqual(
+    env1.notices.filter(([level]) => level === "error"),
+    [],
+  );
+  assert.ok(!env1.readLog.includes("vps_local"));
+  assert.ok(!env1.readLog.includes("Local-backup-1"));
+  assert.ok(env1.readLog.includes("sub_remote"));
+  const merged1 = jsYaml.load(env1.fileMap.get("primary_local"));
+  assert.deepEqual(
+    Array.from(merged1.proxies, (p) => p.name),
+    ["🇺🇸 机场A 01"],
+  );
+
+  // Case 2: local VPS explicitly opted in -> merged alongside remote, backup still ignored
+  const env2 = loadProfileMerge({
+    profilesData: {
+      current: "primary_local",
+      items: [
+        { uid: "primary_local", type: "local", name: "MainLocal" },
+        {
+          uid: "backup_custom",
+          type: "local",
+          name: "MySnap",
+          desc: "auto backup before merge",
+        },
+        { uid: "vps_local", type: "local", name: "自建VPS" },
+        { uid: "sub_remote", type: "remote", name: "机场A" },
+      ],
+    },
+    files: {
+      primary_local: makeTargetBaseYaml(),
+      backup_custom: remoteYaml,
+      vps_local: vpsYaml,
+      sub_remote: remoteYaml,
+      MergeScript: mergeScriptSource,
+    },
+  });
+
+  await env2.mod.generateMergedProfile({
+    vps_local: true,
+    backup_custom: true,
+  });
+  assert.deepEqual(
+    env2.notices.filter(([level]) => level === "error"),
+    [],
+  );
+  assert.ok(env2.readLog.includes("vps_local"));
+  assert.ok(!env2.readLog.includes("backup_custom"));
+  const merged2 = jsYaml.load(env2.fileMap.get("primary_local"));
+  assert.deepEqual(
+    Array.from(merged2.proxies, (p) => p.name),
+    [
+      "🇭🇰 自建VPS 01",
+      "🇪🇸 自建VPS 01",
+      "🇪🇸 自建VPS 02",
+      "🇦🇪 自建VPS 01",
+      "🇺🇸 机场A 01",
+    ],
+  );
+});
+
+test("VLESS Reality YAML converts cleanly through custom-merge-script and custom-clash-script", () => {
+  const { mod } = loadProfileMerge();
+  const vpsYaml = jsYaml.load(makeSampleVlessRealityYaml());
+  const targetYaml = jsYaml.load(makeTargetBaseYaml());
+  const mergeScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-merge-script.js"),
+    "utf8",
+  );
+  const clashScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+
+  const sourceProxies = vpsYaml.proxies.map((proxy) => ({
+    ...proxy,
+    [mod.MERGE_SOURCE_UID_SYMBOL]: "vps_local",
+  }));
+
+  const { proxies } = mod.executeMergeScript(
+    mergeScriptSource,
+    [
+      {
+        uid: "vps_local",
+        name: "自建VPS",
+        desc: "",
+        proxies: sourceProxies,
+      },
+    ],
+    mod.buildMergeScriptHelpers(),
+  );
+
+  assert.equal(proxies.length, 4);
+  assert.deepEqual(
+    Array.from(proxies, (p) => p.name),
+    ["🇭🇰 自建VPS 01", "🇪🇸 自建VPS 01", "🇪🇸 自建VPS 02", "🇦🇪 自建VPS 01"],
+  );
+  assert.ok(proxies.every((p) => mod.isUdpSupportedProxy(p)));
+
+  for (const proxy of proxies) {
+    assert.equal(proxy.type, "vless");
+    assert.equal(proxy.network, "tcp");
+    assert.equal(proxy.flow, "xtls-rprx-vision");
+    assert.equal(proxy["client-fingerprint"], "chrome");
+    assert.ok(proxy["reality-opts"]);
+    assert.equal(typeof proxy["reality-opts"]["public-key"], "string");
+    assert.equal(proxy["reality-opts"]["short-id"], "");
+  }
+
+  const mergedYamlText = mod.buildMergedYamlVariant(targetYaml, proxies, {});
+  const mergedConfig = jsYaml.load(mergedYamlText);
+
+  const clashMain = vm.runInNewContext(
+    `${clashScriptSource}\nmain;`,
+    { console },
+  );
+  const enhanced = clashMain(mergedConfig);
+
+  assert.ok(enhanced);
+  const autoGroup = enhanced["proxy-groups"].find((g) => g.name === "Auto");
+  const googleGroup = enhanced["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.ok(autoGroup);
+  assert.ok(googleGroup);
+  assert.deepEqual(Array.from(autoGroup.proxies), [
+    "🇭🇰 自建VPS 01",
+    "🇪🇸 自建VPS 01",
+    "🇪🇸 自建VPS 02",
+    "🇦🇪 自建VPS 01",
+  ]);
+  assert.deepEqual(Array.from(googleGroup.proxies), [
+    "🇪🇸 自建VPS 01",
+    "🇪🇸 自建VPS 02",
+    "🇦🇪 自建VPS 01",
+  ]);
+  assert.equal(enhanced.proxies[1]["reality-opts"]["short-id"], "");
+});

@@ -17,16 +17,20 @@ import {
   ClearRounded,
   ContentPasteRounded,
   DataObjectRounded,
+  FactCheckRounded,
   FolderOpenRounded,
   RefreshRounded,
   TextSnippetOutlined,
+  TravelExploreRounded,
   TuneRounded,
 } from "@mui/icons-material";
 import { LoadingButton } from "@mui/lab";
 import {
+  Badge,
   Box,
   Button,
   Checkbox,
+  CircularProgress,
   Divider,
   FormControl,
   FormControlLabel,
@@ -49,6 +53,7 @@ import useSWR, { mutate } from "swr";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
 
 import { BasePage, BaseStyledTextField, DialogRef } from "@/components/base";
+import { GoogleCheckDialog } from "@/components/profile/google-check-dialog";
 import { GroupSubscriptionDialog } from "@/components/profile/group-subscription-dialog";
 import { ProfileItem } from "@/components/profile/profile-item";
 import { ProfileMore } from "@/components/profile/profile-more";
@@ -74,6 +79,10 @@ import {
 } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 import {
+  getGoogleCheckReport,
+  runGoogleRegionCheck,
+} from "@/services/google-region-check";
+import {
   applyProfileGlobalUpdateHours,
   GLOBAL_UPDATE_INTERVAL_OPTIONS,
   readProfileGlobalUpdateHours,
@@ -87,7 +96,9 @@ import {
   isLocalAllMergeProfile,
   isManagedAllRuntimeSlot,
   isManagedPrimaryRuntimeSlot,
+  isMergeSourceCandidate,
   isPrimaryMergeTarget,
+  isProfileIncludedInMerge,
   loadMergeInclusionMap,
   loadUdpFilterEnabled,
   MERGE_INCLUSION_STORAGE_KEY,
@@ -318,10 +329,36 @@ const ProfilePage = () => {
     "mergeScriptLogs",
     getMergeScriptLogs,
   );
+  const { data: googleCheckReport = null } = useSWR(
+    "googleCheckReport",
+    getGoogleCheckReport,
+  );
 
   const viewerRef = useRef<ProfileViewerRef>(null);
   const configRef = useRef<DialogRef>(null);
   const [groupSubDialogOpen, setGroupSubDialogOpen] = useState(false);
+  const [googleCheckDialogOpen, setGoogleCheckDialogOpen] = useState(false);
+
+  const googleCheckRunning = Boolean(googleCheckReport?.running);
+  const googleBlockedCount =
+    googleCheckReport?.items.filter((item) => item.status === "blocked")
+      .length ?? 0;
+
+  const handleStartGoogleCheck = useCallback(() => {
+    if (googleCheckRunning) {
+      setGoogleCheckDialogOpen(true);
+      return;
+    }
+    void runGoogleRegionCheck()
+      .then((report) => {
+        if (!report.aborted) {
+          setGoogleCheckDialogOpen(true);
+        }
+      })
+      .catch((err) => {
+        showNotice.error(`Google 送中检测失败：${String(err?.message || err)}`);
+      });
+  }, [googleCheckRunning]);
 
   // distinguish type
   const profileItems = useMemo(
@@ -416,8 +453,8 @@ const ProfilePage = () => {
       let changed = false;
       const next = { ...prev };
       profileItems.slice(mergeTargetIndex + 1).forEach((item) => {
-        if (item.type !== "remote" || next[item.uid] !== undefined) return;
-        next[item.uid] = true;
+        if (!isMergeSourceCandidate(item) || next[item.uid] !== undefined) return;
+        next[item.uid] = item.type === "remote";
         changed = true;
       });
       if (!changed) return prev;
@@ -782,7 +819,12 @@ const ProfilePage = () => {
       mergeTargetIndex >= 0 &&
       profileItems
         .slice(mergeTargetIndex + 1)
-        .some((item) => item.uid === uid && item.type === "remote");
+        .some(
+          (item) =>
+            item.uid === uid &&
+            isMergeSourceCandidate(item) &&
+            isProfileIncludedInMerge(item, mergeInclusion),
+        );
     try {
       setActivatings([...(wasCurrent ? currentActivatings() : []), uid]);
       await deleteProfile(uid);
@@ -954,6 +996,34 @@ const ProfilePage = () => {
             onClick={() => setGroupSubDialogOpen(true)}
           >
             <TuneRounded />
+          </IconButton>
+
+          <IconButton
+            size="small"
+            color={googleCheckRunning ? "primary" : "inherit"}
+            title={t("profiles.page.actions.googleRegionCheck")}
+            onClick={handleStartGoogleCheck}
+          >
+            {googleCheckRunning ? (
+              <CircularProgress size={18} color="inherit" />
+            ) : (
+              <TravelExploreRounded />
+            )}
+          </IconButton>
+
+          <IconButton
+            size="small"
+            color="inherit"
+            title={t("profiles.page.actions.googleRegionResult")}
+            onClick={() => setGoogleCheckDialogOpen(true)}
+          >
+            <Badge
+              color="error"
+              badgeContent={googleBlockedCount}
+              invisible={googleBlockedCount === 0}
+            >
+              <FactCheckRounded />
+            </Badge>
           </IconButton>
 
           <Tooltip title={t("profiles.page.actions.filterNoUdpTooltip")}>
@@ -1129,6 +1199,14 @@ const ProfilePage = () => {
                         ? profiles.current === runtimePrimaryUid ||
                           profiles.current === runtimeAllUid
                         : profiles.current === item.uid;
+                  const canMergeInclude =
+                    mergeTargetIndex >= 0 &&
+                    rawIndex > mergeTargetIndex &&
+                    isMergeSourceCandidate(item);
+                  const mergeIncluded = isProfileIncludedInMerge(
+                    item,
+                    mergeInclusion,
+                  );
                   return (
                     <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={item.file}>
                       <ProfileItem
@@ -1137,22 +1215,22 @@ const ProfilePage = () => {
                         activating={activatings.includes(item.uid)}
                         itemData={item}
                         allowProfileSelect={false}
-                        mergeIncludeEnabled={
-                          item.type === "remote" &&
-                          mergeTargetIndex >= 0 &&
-                          rawIndex > mergeTargetIndex
-                        }
-                        mergeIncluded={mergeInclusion[item.uid] !== false}
+                        mergeIncludeEnabled={canMergeInclude}
+                        mergeIncluded={mergeIncluded}
                         onMergeIncludedChange={(included) =>
                           onMergeInclusionChange(item.uid, included)
                         }
                         onSelect={() => { }}
                         onEdit={() => viewerRef.current?.edit(item)}
                         onSave={async (prev, curr) => {
-                          if (prev !== curr && firstLocalUid === item.uid) {
-                            await onEnhance(false);
-                            //  await restartCore();
-                            //   Notice.success(t("settings.feedback.notifications.clash.restartSuccess"), 1000);
+                          if (prev !== curr) {
+                            if (firstLocalUid === item.uid) {
+                              await onEnhance(false);
+                              //  await restartCore();
+                              //   Notice.success(t("settings.feedback.notifications.clash.restartSuccess"), 1000);
+                            } else if (canMergeInclude && mergeIncluded) {
+                              await onGenerateMergedProfile();
+                            }
                           }
                         }}
                         onDelete={() => onDelete(item.uid)}
@@ -1208,6 +1286,11 @@ const ProfilePage = () => {
       <GroupSubscriptionDialog
         open={groupSubDialogOpen}
         onClose={() => setGroupSubDialogOpen(false)}
+      />
+      <GoogleCheckDialog
+        open={googleCheckDialogOpen}
+        onClose={() => setGoogleCheckDialogOpen(false)}
+        onStartCheck={handleStartGoogleCheck}
       />
     </BasePage>
   );

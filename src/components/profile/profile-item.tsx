@@ -78,7 +78,7 @@ interface Props {
   onSelectionChange?: () => void;
   /** 为 false 时不可点击切换为当前配置 */
   allowProfileSelect?: boolean;
-  /** 参与合并勾选（仅远程订阅） */
+  /** 参与合并勾选（远程订阅与非备份本地配置） */
   mergeIncludeEnabled?: boolean;
   mergeIncluded?: boolean;
   onMergeIncludedChange?: (included: boolean) => void;

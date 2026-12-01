@@ -209,6 +209,23 @@ export async function clearProxyGroupManualSelection(group: string) {
   return invoke<void>("clear_proxy_group_manual_selection", { group });
 }
 
+export interface ProxyGoogleCheckResult {
+  status: "ok" | "cn_blocked" | "geo_blocked" | "inconclusive" | "unreachable";
+  supported: boolean;
+  region?: string;
+  reason?: string;
+  error?: string;
+  httpStatus?: number;
+  latencyMs: number;
+}
+
+export async function checkProxyGoogleRegion(name: string, timeout?: number) {
+  return invoke<ProxyGoogleCheckResult>("check_proxy_google_region", {
+    name,
+    timeout,
+  });
+}
+
 /** Save (name set) or remove (name null) one group's pin on the current profile, atomically. */
 export async function setProfileGroupPin(group: string, name: string | null) {
   return invoke<void>("set_profile_group_pin", { group, name });

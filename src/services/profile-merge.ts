@@ -376,6 +376,39 @@ export const isPrimaryMergeTarget = (item: IProfileItem) =>
   !isManagedRuntimeSlot(item) &&
   !isLocalAllMergeProfile(item);
 
+export const isMergeSourceCandidate = (item: IProfileItem) =>
+  item.type === "remote" || isPrimaryMergeTarget(item);
+
+export const isProfileIncludedInMerge = (
+  item: IProfileItem,
+  inclusion: Record<string, boolean>,
+): boolean => {
+  const saved = inclusion[item.uid];
+  if (typeof saved === "boolean") return saved;
+  return item.type === "remote";
+};
+
+export const getMergeSourceCandidates = (
+  items: IProfileItem[] | undefined,
+): {
+  targetIndex: number;
+  targetProfile?: IProfileItem;
+  candidates: IProfileItem[];
+} => {
+  const mergeItems = filterMergeProfileItems(items);
+  const targetIndex = mergeItems.findIndex(isPrimaryMergeTarget);
+  if (targetIndex === -1) {
+    return { targetIndex: -1, candidates: [] };
+  }
+  return {
+    targetIndex,
+    targetProfile: mergeItems[targetIndex],
+    candidates: mergeItems
+      .slice(targetIndex + 1)
+      .filter(isMergeSourceCandidate),
+  };
+};
+
 export const isUdpSupportedProxy = (proxy: any): boolean => {
   if (!proxy || typeof proxy !== "object") return false;
   if (proxy.udp === false) return false;
@@ -578,19 +611,20 @@ async function runGenerateMergedProfile(
   const freshProfiles = await getProfiles();
   const items = filterMergeProfileItems(freshProfiles?.items);
   const inclusion = inclusionOverride ?? loadMergeInclusionMap();
-  const targetIndex = items.findIndex(isPrimaryMergeTarget);
-  if (targetIndex === -1) {
+  const { targetIndex, targetProfile, candidates } = getMergeSourceCandidates(
+    freshProfiles?.items,
+  );
+  if (targetIndex === -1 || !targetProfile) {
     showNotice.error("未找到本地合并目标配置");
     return;
   }
 
-  const targetProfile = items[targetIndex];
-  const sourceProfiles = items
-    .slice(targetIndex + 1)
-    .filter((item) => item.type === "remote" && inclusion[item.uid] !== false);
+  const sourceProfiles = candidates.filter((item) =>
+    isProfileIncludedInMerge(item, inclusion),
+  );
 
   if (!sourceProfiles.length) {
-    showNotice.error("没有勾选参与合并的远程订阅");
+    showNotice.error("没有勾选参与合并的配置");
     return;
   }
 
@@ -735,7 +769,7 @@ async function runGenerateMergedProfile(
     }
     await mutate("getProfiles");
     showNotice.success(
-      `合并完成：已处理 ${sourceProfiles.length} 个远程配置`,
+      `合并完成：已处理 ${sourceProfiles.length} 个配置`,
       3000,
     );
     await uploadMergedRuntimeYaml();
