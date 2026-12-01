@@ -389,13 +389,11 @@ impl IVerge {
         match dirs::verge_path() {
             Ok(path) => match help::read_yaml::<Self>(&path).await {
                 Ok(mut config) => {
-                    // The Windows desktop build is English-only. Normalize legacy
-                    // persisted values so they cannot switch runtime notifications
-                    // back to a Chinese locale.
-                    if config.language.as_deref() != Some("en") {
-                        config.language = Some("en".into());
+                    // 本分支固定使用简体中文，统一收敛旧配置项，防止运行时通知切回其他语言。
+                    if config.language.as_deref() != Some("zh") {
+                        config.language = Some("zh".into());
                         if let Err(err) = config.save_file().await {
-                            logging!(warn, Type::Config, "Failed to persist English locale: {err}");
+                            logging!(warn, Type::Config, "持久化简体中文语言配置失败: {err}");
                         }
                     }
                     // compatibility
@@ -423,7 +421,7 @@ impl IVerge {
             app_log_max_size: Some(128),
             app_log_max_count: Some(8),
             clash_core: Some("verge-mihomo-custom".into()),
-            language: Some("en".into()),
+            language: Some("zh".into()),
             theme_mode: Some("system".into()),
             #[cfg(not(target_os = "windows"))]
             env_type: Some("bash".into()),
@@ -516,7 +514,7 @@ impl IVerge {
         patch!(app_log_max_count);
 
         if patch.language.is_some() {
-            self.language = Some("en".into());
+            self.language = Some("zh".into());
         }
         patch!(theme_mode);
         patch!(tray_event);

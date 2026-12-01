@@ -82,7 +82,7 @@ function formatCount(n: number): string {
 }
 
 function formatLastSuccess(unixSeconds: number): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("zh-CN", {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -437,7 +437,7 @@ export const ConnectivityStatsDialog = ({
                         size="small"
                         color="error"
                         disabled={!row.hasStats || clearing || syncing}
-                        aria-label={`Clear ${row.name}`}
+                        aria-label={`清空 ${row.name}`}
                         onClick={() => {
                           void handleClearOne(row.name);
                         }}

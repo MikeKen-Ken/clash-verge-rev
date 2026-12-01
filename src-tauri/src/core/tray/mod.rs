@@ -799,7 +799,7 @@ async fn create_tray_menu(
     let offline_mode = &CheckMenuItem::with_id(
         app_handle,
         MenuIds::OFFLINE_MODE,
-        "Offline",
+        "离线",
         true,
         current_proxy_mode == ClashMode::Offline,
         None::<&str>,
@@ -811,8 +811,8 @@ async fn create_tray_menu(
         let current_mode_text = match current_proxy_mode {
             ClashMode::Global => clash_verge_i18n::t!("tray.global"),
             ClashMode::Direct => clash_verge_i18n::t!("tray.direct"),
-            ClashMode::Script => std::borrow::Cow::Borrowed("Script"),
-            ClashMode::Offline => std::borrow::Cow::Borrowed("Offline"),
+            ClashMode::Script => std::borrow::Cow::Borrowed("脚本"),
+            ClashMode::Offline => std::borrow::Cow::Borrowed("离线"),
             ClashMode::Rule => clash_verge_i18n::t!("tray.rule"),
         };
         let outbound_modes_label = format!("{} ({})", texts.outbound_modes, current_mode_text);

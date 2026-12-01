@@ -287,15 +287,15 @@ const ConnectionsPage = () => {
       },
     } as Partial<IConfigData>);
     setBlockedLanIps(next);
-    showNotice.success("Device disabled");
+    showNotice.success("已禁用该设备");
   });
   const onDisconnectDevice = useLockFn(async (sourceIp: string) => {
     const closedCount = await closeConnectionsBySourceIp(sourceIp);
     if (closedCount > 0) {
-      showNotice.success(`Disconnected ${closedCount} connection(s) from the device`);
+      showNotice.success(`已断开设备连接（${closedCount}）`);
       return;
     }
-    showNotice.success("The device has no connections to disconnect");
+    showNotice.success("该设备当前无可断开的连接");
   });
   const onEnableDevice = useLockFn(async (sourceIp: string) => {
     const next = normalizeBlockedLanSourceIps(
@@ -307,7 +307,7 @@ const ConnectionsPage = () => {
       },
     } as Partial<IConfigData>);
     setBlockedLanIps(next);
-    showNotice.success("Removed from the disabled list");
+    showNotice.success("已从禁用列表移除");
   });
   const flushLanSettingsPersist = useCallback(async () => {
     if (lanSettingsPersistRunningRef.current) return;
@@ -340,7 +340,7 @@ const ConnectionsPage = () => {
     };
     setLanMaxDevices(normalized);
     queueLanSettingsPersist();
-    showNotice.success("Device limit applied");
+    showNotice.success("设备数量限制已生效");
   }, [queueLanSettingsPersist]);
   const onLanSilentThresholdChange = useCallback((value: number) => {
     const normalized = Number.isFinite(value)
@@ -352,7 +352,7 @@ const ConnectionsPage = () => {
     };
     setLanSilentThresholdSeconds(normalized);
     queueLanSettingsPersist();
-    showNotice.success("Idle threshold applied");
+    showNotice.success("静默阈值已生效");
   }, [queueLanSettingsPersist]);
 
   const [closeMenuAnchor, setCloseMenuAnchor] = useState<null | HTMLElement>(null);

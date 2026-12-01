@@ -21,7 +21,7 @@ export function ProfileActivationStatus() {
     },
   );
   if (error)
-    return <Alert severity="warning">Activation status unavailable.</Alert>;
+    return <Alert severity="warning">无法获取订阅激活状态。</Alert>;
   if (!data || data.uid !== current?.uid) return null;
   const pending =
     data.outcome === "activationFailed" || data.outcome === "downloadSucceeded";
@@ -38,23 +38,30 @@ export function ProfileActivationStatus() {
               try {
                 await retryProfileActivation(data.uid);
               } catch (err) {
-                showNotice.error(String(err));
+                const raw = String(err);
+                if (raw.includes("activation failed")) {
+                  showNotice.error("订阅已下载，但激活失败，请在订阅页重试激活。");
+                } else if (raw.includes("download failed")) {
+                  showNotice.error("订阅下载失败。");
+                } else {
+                  showNotice.error(raw);
+                }
               } finally {
                 setBusy(false);
               }
             }}
           >
-            Retry activation
+            重试激活
           </Button>
         ) : undefined
       }
     >
-      {current.name || "Current profile"}:{" "}
+      {current.name || "当前订阅"}：
       {pending
-        ? "Current subscription downloaded; activation is pending. The new download is not confirmed active."
-        : "The last subscription activation for the current profile succeeded."}
+        ? "当前订阅已下载，但尚未确认激活生效。"
+        : "当前订阅最近一次激活成功。"}
       {data.lastAppliedAt != null &&
-        ` Last confirmed activation: ${new Date(data.lastAppliedAt).toLocaleString()}.`}
+        ` 最近确认激活时间：${new Date(data.lastAppliedAt).toLocaleString("zh-CN")}。`}
     </Alert>
   );
 }

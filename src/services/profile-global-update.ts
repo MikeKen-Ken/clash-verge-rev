@@ -166,7 +166,7 @@ export function updateAllRemoteAndMerge(source: string): Promise<void> {
 }
 
 async function runUpdateAllRemoteAndMerge(source: string) {
-  showNotice.info(`${source}: starting remote rule update`, 1500);
+  showNotice.info(`${source}：开始更新远程规则`, 1500);
   let failedUpdates = 0;
   const throttleMutate = throttle(
     () => {
@@ -206,11 +206,11 @@ async function runUpdateAllRemoteAndMerge(source: string) {
   await mutate("getProfiles");
   if (failedUpdates > 0) {
     showNotice.error(
-      `${failedUpdates} subscription updates or activations failed. Continuing with merge.`,
+      `有 ${failedUpdates} 个订阅更新或激活失败，继续执行合并`,
     );
   } else {
     showNotice.success(
-      `${source}: remote rule update complete; starting merge`,
+      `${source}：远程规则更新完成，开始合并`,
       2000,
     );
   }

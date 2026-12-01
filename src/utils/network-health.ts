@@ -1,12 +1,12 @@
 export const recoveryLabels: Record<string, string> = {
-  "dns-reset": "DNS reset attempted",
-  "route-reset": "Route recovery attempted",
-  "backup-unavailable": "No working backup found",
-  "backup-verified": "Backup probe succeeded",
-  switch: "Recovery selected a replacement",
-  "traffic-veto": "Observed traffic prevented failover",
-  coalesced: "Repeated recovery request combined",
-  ignored: "Recovery request ignored",
+  "dns-reset": "已尝试重置 DNS",
+  "route-reset": "已尝试恢复路由",
+  "backup-unavailable": "未找到可用备用节点",
+  "backup-verified": "备用节点探测成功",
+  switch: "恢复流程已选择替代节点",
+  "traffic-veto": "因观测到流量而取消切换",
+  coalesced: "重复恢复请求已合并",
+  ignored: "恢复请求已忽略",
 };
 export interface NetworkHealth {
   observedAt?: string;

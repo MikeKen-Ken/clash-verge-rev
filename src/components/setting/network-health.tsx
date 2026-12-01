@@ -27,43 +27,39 @@ export function NetworkHealthPanel() {
   );
   const report = error ? undefined : data;
   const displayTime = (value?: string) =>
-    value ? new Date(value).toLocaleString() : "No observation yet";
+    value ? new Date(value).toLocaleString("zh-CN") : "暂无记录";
   return (
     <>
-      <Button onClick={() => setOpen(true)}>Connection health</Button>
+      <Button onClick={() => setOpen(true)}>连接健康</Button>
       <Dialog
         open={open}
         onClose={() => setOpen(false)}
         fullWidth
         maxWidth="sm"
       >
-        <DialogTitle>Connection health</DialogTitle>
+        <DialogTitle>连接健康</DialogTitle>
         <DialogContent>
           <Alert severity="info">
-            Recovery events describe attempts, not restored connectivity.
-            Traffic evidence is a received reply, not a guarantee that every
-            destination works. Counters reset when the core restarts.
+            恢复事件仅代表尝试，不代表连接已经恢复。流量记录表示收到过应用回复，不保证所有目标均可访问。内核重启后计数归零。
           </Alert>
           {error ? (
             <Alert severity="warning">
-              Health data unavailable. Start the core and refresh.
+              无法读取连接状态，请启动核心后刷新重试。
             </Alert>
           ) : data === null ? (
             <Alert severity="warning">
-              This core does not support recovery diagnostics.
+              当前核心不支持恢复诊断。
             </Alert>
           ) : !data ? (
-            <Typography>Reading connection health…</Typography>
+            <Typography>正在读取连接状态…</Typography>
           ) : (
             <Box sx={{ mt: 2 }}>
-              <Typography>Observed: {displayTime(data.observedAt)}</Typography>
+              <Typography>采集时间：{displayTime(data.observedAt)}</Typography>
               <Typography>
-                Last observed application reply:{" "}
-                {displayTime(data.lastTrafficAt)}
+                最近收到应用回复：{displayTime(data.lastTrafficAt)}
               </Typography>
               <Typography>
-                Switches: {data.switches} · Failed searches:{" "}
-                {data.failedSearches} · Traffic vetoes: {data.trafficVetoes}
+                切换：{data.switches} · 备用搜索失败：{data.failedSearches} · 流量否决切换：{data.trafficVetoes}
               </Typography>
               {[...data.events].reverse().map((event, index) => (
                 <Typography key={index} sx={{ mt: 1 }}>
@@ -90,12 +86,12 @@ export function NetworkHealthPanel() {
               setTimeout(() => URL.revokeObjectURL(url), 1000);
             }}
           >
-            Export report
+            导出报告
           </Button>
           <Button disabled={isValidating} onClick={() => void mutate()}>
-            Refresh
+            刷新
           </Button>
-          <Button onClick={() => setOpen(false)}>Close</Button>
+          <Button onClick={() => setOpen(false)}>关闭</Button>
         </DialogActions>
       </Dialog>
     </>

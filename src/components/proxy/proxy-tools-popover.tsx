@@ -1,7 +1,4 @@
-import BuildRounded from "@mui/icons-material/BuildRounded";
-import DeleteForeverRounded from "@mui/icons-material/DeleteForeverRounded";
 import DnsRounded from "@mui/icons-material/DnsRounded";
-import ReplayRounded from "@mui/icons-material/ReplayRounded";
 import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import TuneRounded from "@mui/icons-material/TuneRounded";
 import {
@@ -17,7 +14,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
@@ -40,19 +37,12 @@ interface Props {
   onHealthCheckTimeoutChange: (raw: string) => void;
   healthCheckConcurrency: number;
   onDelayConcurrencyChange: (value: number) => void;
-  isServiceOk: boolean;
-  onInstallService: () => void;
-  onReinstallService: () => void;
-  onUninstallService: () => void;
   onFlushFakeIp: () => void;
-  isWindows: boolean;
-  onOpenFirewall: () => void;
-  onOpenSystemProxy: () => void;
   checkingUpdate: boolean;
   onCheckUpdate: () => void;
 }
 
-/** Secondary network, health-check, service, and OS utility tools grouped in a clean header popover. */
+/** Secondary network, health-check, DNS, and update tools grouped in a clean header popover. */
 export const ProxyToolsPopover = ({
   allowLan,
   onAllowLanChange,
@@ -69,30 +59,15 @@ export const ProxyToolsPopover = ({
   onHealthCheckTimeoutChange,
   healthCheckConcurrency,
   onDelayConcurrencyChange,
-  isServiceOk,
-  onInstallService,
-  onReinstallService,
-  onUninstallService,
   onFlushFakeIp,
-  isWindows,
-  onOpenFirewall,
-  onOpenSystemProxy,
   checkingUpdate,
   onCheckUpdate,
 }: Props) => {
   const { t } = useTranslation();
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
-  const [confirmUninstall, setConfirmUninstall] = useState(false);
   const open = Boolean(anchorEl);
 
-  useEffect(() => {
-    if (!confirmUninstall) return;
-    const timer = window.setTimeout(() => setConfirmUninstall(false), 3500);
-    return () => window.clearTimeout(timer);
-  }, [confirmUninstall]);
-
   const handleClose = () => {
-    setConfirmUninstall(false);
     setAnchorEl(null);
   };
 
@@ -285,116 +260,32 @@ export const ProxyToolsPopover = ({
 
         <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
           <Typography variant="caption" color="text.secondary" fontWeight={600}>
-            {t("proxies.page.tools.coreAndDns")}
+            {t("proxies.page.tools.maintenanceSection")}
           </Typography>
           <Button
             size="small"
             variant="outlined"
+            fullWidth
             startIcon={<DnsRounded fontSize="small" />}
             onClick={() => {
               onFlushFakeIp();
               handleClose();
             }}
-            sx={{ justifyContent: "flex-start", borderRadius: "8px" }}
+            sx={{ justifyContent: "center", borderRadius: "8px" }}
           >
             {t("proxies.page.tooltips.flushFakeIp")}
           </Button>
-          {!isServiceOk && (
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<BuildRounded fontSize="small" />}
-              onClick={() => {
-                onInstallService();
-                handleClose();
-              }}
-              sx={{ justifyContent: "flex-start", borderRadius: "8px" }}
-            >
-              {t("proxies.page.tools.installService")}
-            </Button>
-          )}
-          <Box sx={{ display: "flex", gap: 0.75 }}>
-            <Button
-              size="small"
-              variant="outlined"
-              fullWidth
-              startIcon={<ReplayRounded fontSize="small" />}
-              onClick={() => {
-                onReinstallService();
-                handleClose();
-              }}
-              sx={{ borderRadius: "8px" }}
-            >
-              {t("proxies.page.tools.reinstallService")}
-            </Button>
-            <Button
-              size="small"
-              variant={confirmUninstall ? "contained" : "outlined"}
-              color="error"
-              fullWidth
-              disabled={!isServiceOk}
-              startIcon={<DeleteForeverRounded fontSize="small" />}
-              onClick={() => {
-                if (!confirmUninstall) {
-                  setConfirmUninstall(true);
-                  return;
-                }
-                onUninstallService();
-                handleClose();
-              }}
-              sx={{ borderRadius: "8px" }}
-            >
-              {confirmUninstall
-                ? t("proxies.page.tools.confirmUninstall")
-                : t("proxies.page.tools.uninstallService")}
-            </Button>
-          </Box>
-        </Box>
-
-        <Divider />
-
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
-          <Typography variant="caption" color="text.secondary" fontWeight={600}>
-            {t("proxies.page.tools.systemSection")}
-          </Typography>
-          {isWindows && (
-            <Box sx={{ display: "flex", gap: 0.75 }}>
-              <Button
-                size="small"
-                variant="outlined"
-                fullWidth
-                onClick={() => {
-                  onOpenFirewall();
-                  handleClose();
-                }}
-                sx={{ borderRadius: "8px" }}
-              >
-                {t("proxies.page.tools.firewall")}
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                fullWidth
-                onClick={() => {
-                  onOpenSystemProxy();
-                  handleClose();
-                }}
-                sx={{ borderRadius: "8px" }}
-              >
-                {t("proxies.page.tools.systemProxy")}
-              </Button>
-            </Box>
-          )}
           <Button
             size="small"
             variant="outlined"
+            fullWidth
             disabled={checkingUpdate}
             startIcon={<SystemUpdateAltRounded fontSize="small" />}
             onClick={() => {
               onCheckUpdate();
               handleClose();
             }}
-            sx={{ justifyContent: "flex-start", borderRadius: "8px" }}
+            sx={{ justifyContent: "center", borderRadius: "8px" }}
           >
             {t("proxies.page.tools.checkForUpdates")}
           </Button>

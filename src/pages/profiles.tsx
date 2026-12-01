@@ -952,16 +952,16 @@ const ProfilePage = () => {
           </Tooltip>
 
           <Tooltip
-            title={`Automatically update remote profiles every ${globalUpdateHours === 168 ? "week" : `${globalUpdateHours} hours`}`}
+            title={`每 ${globalUpdateHours === 168 ? "1 周" : `${globalUpdateHours} 小时`}自动更新远程订阅`}
           >
             <FormControl size="small" sx={{ minWidth: 64 }}>
               <Select
                 value={globalUpdateHours}
                 inputProps={{
-                  "aria-label": "Automatic profile update schedule",
+                  "aria-label": "自动更新订阅间隔",
                 }}
                 renderValue={(hours) =>
-                  Number(hours) === 168 ? "1w" : `${hours}h`
+                  Number(hours) === 168 ? "1 周" : `${hours} 小时`
                 }
                 onChange={(event) => {
                   const hours = Number(event.target.value);
@@ -971,7 +971,7 @@ const ProfilePage = () => {
               >
                 {GLOBAL_UPDATE_INTERVAL_OPTIONS.map((hours) => (
                   <MenuItem key={hours} value={hours}>
-                    {hours === 168 ? "Every week" : `Every ${hours} hours`}
+                    {hours === 168 ? "每周" : `每 ${hours} 小时`}
                   </MenuItem>
                 ))}
               </Select>
@@ -982,7 +982,7 @@ const ProfilePage = () => {
             <IconButton
               size="small"
               color="warning"
-            title="Data appears invalid; click to force refresh"
+              title="数据异常，点击强制刷新"
               onClick={onEmergencyRefresh}
               sx={{
                 animation: "pulse 2s infinite",

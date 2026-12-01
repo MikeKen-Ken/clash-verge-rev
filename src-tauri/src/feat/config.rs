@@ -214,7 +214,7 @@ async fn process_terminated_flags(update_flags: UpdateFlags, patch: &IVerge) -> 
         sysopt::Sysopt::global().update_launch().await?;
     }
     if update_flags.contains(UpdateFlags::LANGUAGE) && patch.language.is_some() {
-        clash_verge_i18n::set_locale("en");
+        clash_verge_i18n::set_locale("zh");
     }
     if update_flags.contains(UpdateFlags::SYS_PROXY) {
         sysopt::Sysopt::global().update_sysproxy().await?;

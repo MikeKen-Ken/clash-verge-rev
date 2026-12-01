@@ -3,7 +3,8 @@
     "modes": {
       "rule": "规则",
       "global": "全局",
-      "direct": "直连"
+      "direct": "直连",
+      "offline": "离线"
     },
     "actions": {
       "toggleChain": "链式代理",
@@ -69,6 +70,7 @@
       "healthCheckSection": "测速超时与并发",
       "threads": "{{count}} 并发",
       "coreAndDns": "核心与 DNS",
+      "maintenanceSection": "维护与更新",
       "installService": "安装服务",
       "reinstallService": "重装服务",
       "uninstallService": "卸载服务",

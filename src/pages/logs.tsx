@@ -113,12 +113,12 @@ const LogPage = () => {
   const handleExportLogs = useLockFn(async () => {
     const raw = logData ?? [];
     if (raw.length === 0) {
-      showNotice.info("There are no logs to export");
+      showNotice.info("当前没有可导出的日志");
       return;
     }
     const defaultPath = `clash-verge-logs-${dayjs().format("YYYY-MM-DD_HH-mm-ss")}.txt`;
     const savePath = await save({
-      title: "Export logs",
+      title: "导出日志",
       defaultPath,
     });
     if (!savePath || Array.isArray(savePath)) {
@@ -126,11 +126,11 @@ const LogPage = () => {
     }
     try {
       await exportTextFile(savePath, formatLogExportLines(raw));
-      showNotice.success("Logs exported");
+      showNotice.success("日志已导出");
     } catch (error) {
       console.error(error);
       showNotice.error(
-        error instanceof Error ? `Export failed: ${error.message}` : "Export failed",
+        error instanceof Error ? `导出失败：${error.message}` : "导出失败",
       );
     }
   });
@@ -215,7 +215,7 @@ const LogPage = () => {
               void handleExportLogs();
             }}
           >
-            Export logs
+            导出日志
           </Button>
           <Button
             size="small"

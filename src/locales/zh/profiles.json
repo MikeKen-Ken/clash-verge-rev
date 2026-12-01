@@ -5,6 +5,8 @@
       "viewRuntimeConfig": "查看运行时订阅",
       "reactivate": "重新激活订阅",
       "import": "导入",
+      "openDataDir": "打开 Clash 数据目录",
+      "generateMerged": "备份并生成合并本地配置",
       "filterNoUdp": "过滤无UDP",
       "filterNoUdpTooltip": "勾选时使用仅含支持 UDP 节点的配置；取消勾选后切换为全部节点配置"
     },

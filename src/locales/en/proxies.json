@@ -3,7 +3,8 @@
     "modes": {
       "rule": "Rule",
       "global": "Global",
-      "direct": "Direct"
+      "direct": "Direct",
+      "offline": "Offline"
     },
     "actions": {
       "toggleChain": "Chain Proxy",
@@ -69,6 +70,7 @@
       "healthCheckSection": "Timeout & concurrency",
       "threads": "{{count}} threads",
       "coreAndDns": "Core & DNS",
+      "maintenanceSection": "Maintenance & updates",
       "installService": "Install service",
       "reinstallService": "Reinstall",
       "uninstallService": "Uninstall",

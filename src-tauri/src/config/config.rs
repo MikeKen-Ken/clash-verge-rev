@@ -76,7 +76,7 @@ impl Config {
     pub async fn init_config() -> Result<()> {
         Self::ensure_default_profile_items().await?;
 
-        clash_verge_i18n::sync_locale(Some("en"));
+        clash_verge_i18n::sync_locale(Some("zh"));
 
         let validation_result = Self::generate_and_validate().await?;
 

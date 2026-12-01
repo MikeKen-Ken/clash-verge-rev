@@ -13,7 +13,7 @@ import {
 const KEY = "proxies.page.connectivityStats";
 
 function formatMergeTime(unixMillis: number): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -89,7 +89,7 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
               error: status?.error ?? "",
             })
           : t(`${KEY}.mergeFailedNoTime`, {
-              error: status?.error ?? "Interrupted",
+              error: status?.error ?? "已中断",
             }),
       color: "error.main",
     });

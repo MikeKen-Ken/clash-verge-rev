@@ -95,80 +95,7 @@ const COUNTRY_FLAG_KEYWORDS: Array<{ flag: string; keywords: string[] }> = [
 const ALL_REGION_FLAGS = COUNTRY_FLAG_KEYWORDS.map((rule) => rule.flag);
 
 export const REGION_FLAG_LABELS: Record<string, string> = Object.fromEntries(
-  [
-    ["🇭🇰", "Hong Kong"],
-    ["🇲🇴", "Macao"],
-    ["🇹🇼", "Taiwan"],
-    ["🇨🇳", "China"],
-    ["🇯🇵", "Japan"],
-    ["🇰🇷", "South Korea"],
-    ["🇲🇳", "Mongolia"],
-    ["🇸🇬", "Singapore"],
-    ["🇮🇩", "Indonesia"],
-    ["🇲🇾", "Malaysia"],
-    ["🇹🇭", "Thailand"],
-    ["🇻🇳", "Vietnam"],
-    ["🇵🇭", "Philippines"],
-    ["🇰🇭", "Cambodia"],
-    ["🇱🇦", "Laos"],
-    ["🇲🇲", "Myanmar"],
-    ["🇮🇳", "India"],
-    ["🇵🇰", "Pakistan"],
-    ["🇧🇩", "Bangladesh"],
-    ["🇱🇰", "Sri Lanka"],
-    ["🇰🇿", "Kazakhstan"],
-    ["🇦🇪", "United Arab Emirates"],
-    ["🇸🇦", "Saudi Arabia"],
-    ["🇶🇦", "Qatar"],
-    ["🇮🇱", "Israel"],
-    ["🇮🇷", "Iran"],
-    ["🇹🇷", "Turkey"],
-    ["🇧🇾", "Belarus"],
-    ["🇷🇺", "Russia"],
-    ["🇺🇦", "Ukraine"],
-    ["🇷🇴", "Romania"],
-    ["🇩🇪", "Germany"],
-    ["🇫🇷", "France"],
-    ["🇬🇧", "United Kingdom"],
-    ["🇮🇪", "Ireland"],
-    ["🇳🇱", "Netherlands"],
-    ["🇧🇪", "Belgium"],
-    ["🇱🇺", "Luxembourg"],
-    ["🇨🇭", "Switzerland"],
-    ["🇦🇹", "Austria"],
-    ["🇮🇹", "Italy"],
-    ["🇪🇸", "Spain"],
-    ["🇵🇹", "Portugal"],
-    ["🇬🇷", "Greece"],
-    ["🇸🇪", "Sweden"],
-    ["🇳🇴", "Norway"],
-    ["🇫🇮", "Finland"],
-    ["🇩🇰", "Denmark"],
-    ["🇮🇸", "Iceland"],
-    ["🇵🇱", "Poland"],
-    ["🇨🇿", "Czechia"],
-    ["🇸🇰", "Slovakia"],
-    ["🇸🇮", "Slovenia"],
-    ["🇭🇺", "Hungary"],
-    ["🇧🇬", "Bulgaria"],
-    ["🇷🇸", "Serbia"],
-    ["🇭🇷", "Croatia"],
-    ["🇺🇸", "United States"],
-    ["🇨🇦", "Canada"],
-    ["🇲🇽", "Mexico"],
-    ["🇧🇷", "Brazil"],
-    ["🇦🇷", "Argentina"],
-    ["🇨🇱", "Chile"],
-    ["🇨🇴", "Colombia"],
-    ["🇵🇪", "Peru"],
-    ["🇿🇦", "South Africa"],
-    ["🇪🇬", "Egypt"],
-    ["🇳🇬", "Nigeria"],
-    ["🇰🇪", "Kenya"],
-    ["🇲🇦", "Morocco"],
-    ["🇦🇺", "Australia"],
-    ["🇳🇿", "New Zealand"],
-  ],
+  COUNTRY_FLAG_KEYWORDS.map((rule) => [rule.flag, rule.keywords[0]]),
 );
 
 export interface RegionOption {
@@ -176,7 +103,7 @@ export interface RegionOption {
   label: string;
 }
 
-/** Countries in non-selector groups, A-Z by the English name shown in the menu. */
+/** 非选择组中出现的国家/地区，按中文拼音排序展示。 */
 export function listAvailableRegionsFromProxyGroups(
   groups: Array<{ type?: string; all?: Array<{ name: string }> }>,
 ): RegionOption[] {
@@ -196,7 +123,7 @@ export function listAvailableRegionsFromProxyGroups(
       flag,
       label: REGION_FLAG_LABELS[flag] ?? flag,
     }))
-    .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }));
+    .sort((a, b) => a.label.localeCompare(b.label, "zh-CN", { sensitivity: "base" }));
 }
 
 /** 仅根据节点名里的中文关键字识别归属；未命中返回 null */

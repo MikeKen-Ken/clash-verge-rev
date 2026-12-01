@@ -47,7 +47,7 @@ import {
 import { handleNoticeMessage } from "./_layout/utils";
 import { navItems } from "./_routers";
 
-import "dayjs/locale/en";
+import "dayjs/locale/zh-cn";
 
 export const portableFlag = false;
 
@@ -99,6 +99,7 @@ const SortableNavMenuItem = ({ item, label }: SortableNavMenuItemProps) => {
 };
 
 dayjs.extend(relativeTime);
+dayjs.locale("zh-cn");
 
 const OS = getSystem();
 

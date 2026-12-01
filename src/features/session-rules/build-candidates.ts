@@ -14,7 +14,7 @@ export function buildRuleCandidates(
       ruleType: "PROCESS-NAME",
       payload: processName,
       label: processName,
-      category: "Process",
+      category: "进程",
     });
   }
 
@@ -24,7 +24,7 @@ export function buildRuleCandidates(
       ruleType: "PROCESS-PATH",
       payload: processPath,
       label: processPath,
-      category: "Process path",
+      category: "进程路径",
     });
   }
 
@@ -34,7 +34,7 @@ export function buildRuleCandidates(
       ruleType: "DOMAIN-SUFFIX",
       payload: host,
       label: host,
-      category: "Domain",
+      category: "域名",
     });
   }
 
@@ -44,7 +44,7 @@ export function buildRuleCandidates(
       ruleType: "SRC-IP-CIDR",
       payload: `${sourceIp}/32`,
       label: sourceIp,
-      category: "Source device",
+      category: "来源设备",
     });
   }
 

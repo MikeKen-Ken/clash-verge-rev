@@ -53,7 +53,7 @@ export const useCloseAllWithDelayCheck = () => {
     const endManualOverrideTracking = beginDelayCheckManualOverrideTracking();
 
     delayCheckingNoticeIdRef.current = showNotice.info(
-      `${t("proxies.page.tooltips.delayCheck")} in progress...`,
+      `${t("proxies.page.tooltips.delayCheck")}进行中...`,
       0,
     );
     const pingDelayCheckNotice = (detail: string) => {
@@ -61,7 +61,7 @@ export const useCloseAllWithDelayCheck = () => {
       if (nid == null) return;
       updateNotice(
         nid,
-        `${t("proxies.page.tooltips.delayCheck")} in progress\n${detail}`,
+        `${t("proxies.page.tooltips.delayCheck")}进行中\n${detail}`,
         0,
       );
     };
@@ -69,14 +69,14 @@ export const useCloseAllWithDelayCheck = () => {
     try {
       if (!proxiesData?.groups) {
         pingDelayCheckNotice(
-          "No proxy group data; closing non-DIRECT connections...",
+          "无代理组数据，直接关闭非 DIRECT 连接…",
         );
         debugLog(
           "[CloseAll] No proxy groups available, closing connections directly (excluding DIRECT)",
         );
         await closeConnectionsExcludingDirect();
         showNotice.success(
-          `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}; connection cleanup will continue in the background`,
+          `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}，连接清理将在后台继续`,
         );
         return;
       }
@@ -108,7 +108,7 @@ export const useCloseAllWithDelayCheck = () => {
           `[CloseAll] Checking delays for ${allProviders.size} providers`,
         );
         pingDelayCheckNotice(
-          `Running health checks for ${allProviders.size} providers (preparing leaf-node tests in parallel)...`,
+          `正在对 ${allProviders.size} 个订阅提供者执行健康检查（与组内叶子测速并行准备）…`,
         );
         await Promise.allSettled(
           [...allProviders].map((provider) =>
@@ -116,7 +116,7 @@ export const useCloseAllWithDelayCheck = () => {
           ),
         );
         pingDelayCheckNotice(
-          "Provider health checks complete; starting group tests...",
+          "订阅提供者健康检查已完成，开始按组测速…",
         );
       }
 
@@ -141,8 +141,8 @@ export const useCloseAllWithDelayCheck = () => {
       }
       pingDelayCheckNotice(
         plannedGroupCount > 0
-          ? `Preparing: testing ${plannedGroupCount} proxy groups in sequence`
-          : "No proxy groups with testable leaf nodes",
+          ? `准备：共 ${plannedGroupCount} 个代理组将顺序测速`
+          : "当前无可测速的叶子节点分组",
       );
 
       await hydrateConnectivityStatsFromDisk();
@@ -193,8 +193,8 @@ export const useCloseAllWithDelayCheck = () => {
           groupPhase += 1;
           const phaseLabel =
             plannedGroupCount > 0
-              ? `Group ${groupPhase}/${plannedGroupCount}`
-              : `Group "${group.name}"`;
+              ? `第 ${groupPhase}/${plannedGroupCount} 组`
+              : `组「${group.name}」`;
 
           const timeout = group?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS;
           const testableProxyNames = groupProxyNames.filter(
@@ -209,7 +209,7 @@ export const useCloseAllWithDelayCheck = () => {
           );
 
           pingDelayCheckNotice(
-            `${phaseLabel}: testing "${group.name}" (${groupProxyNames.length} leaf nodes, timeout ${timeout}ms)`,
+            `${phaseLabel}：正在测速「${group.name}」（节点级，${groupProxyNames.length} 个叶子，超时 ${timeout}ms）`,
           );
 
           const orderedNames = orderedMemberNamesByConnectivity(
@@ -254,7 +254,7 @@ export const useCloseAllWithDelayCheck = () => {
             } else if (testableProxyNames.length > 0) {
               if (missingBulkReuse.length < testableProxyNames.length) {
                 pingDelayCheckNotice(
-                  `${phaseLabel}: reusing results for some nodes; testing the rest (${missingBulkReuse.length}/${testableProxyNames.length})...`,
+                  `${phaseLabel}：部分叶子复用他组同会话结果，对其余节点测速（${missingBulkReuse.length}/${testableProxyNames.length}）…`,
                 );
                 delayManager.applyBulkReuseHitsForGroup(
                   group.name,
@@ -306,7 +306,7 @@ export const useCloseAllWithDelayCheck = () => {
       );
       if (switchable.length > 0) {
         pingDelayCheckNotice(
-          `Group tests complete; applying score order for ${switchable.length} url-test/fallback groups...`,
+          `组内测速已完成，正在对 ${switchable.length} 个 url-test/fallback 组应用连通性排序…`,
         );
       }
 
@@ -322,12 +322,12 @@ export const useCloseAllWithDelayCheck = () => {
         manualOverrides: { has: hasDelayCheckManualOverride },
       });
 
-      pingDelayCheckNotice("Closing active non-DIRECT connections...");
+      pingDelayCheckNotice("正在关闭非 DIRECT 的活跃连接…");
       // Close all connections except those using DIRECT
       await closeConnectionsExcludingDirect();
 
       pingDelayCheckNotice(
-        "Connection cleanup complete; sending completion event...",
+        "连接清理完成，正在发送完成事件…",
       );
       // 发送完成通知
       try {
@@ -337,7 +337,7 @@ export const useCloseAllWithDelayCheck = () => {
         console.error("[CloseAll] Failed to send notification:", error);
       }
       showNotice.success(
-        `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}; connection cleanup will continue in the background`,
+        `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}，连接清理将在后台继续`,
       );
     } catch (error) {
       console.error("[CloseAll] Error during close all connections:", error);
@@ -345,7 +345,7 @@ export const useCloseAllWithDelayCheck = () => {
       if (nid != null) {
         updateNotice(
           nid,
-          `${t("proxies.page.tooltips.delayCheck")} failed\n${error instanceof Error ? error.message : String(error)}`,
+          `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
           0,
         );
       }

@@ -358,7 +358,7 @@ pub(super) async fn start_with_existing_service(config_file: &PathBuf) -> Result
 
     let response = clash_verge_service_ipc::start_clash(&payload)
         .await
-        .context("Unable to connect to the Clash Verge Service")?;
+        .context("无法连接到 Clash Verge Service")?;
 
     if response.code > 0 {
         let err_msg = response.message;
@@ -403,7 +403,7 @@ pub(super) async fn get_clash_logs_by_service() -> Result<Vec<CompactString>> {
 pub(super) async fn poll_clash_logs_by_service() -> Result<Vec<CompactString>> {
     let response = clash_verge_service_ipc::get_clash_logs()
         .await
-        .context("Unable to connect to the Clash Verge Service")?;
+        .context("无法连接到 Clash Verge Service")?;
 
     if response.code > 0 {
         let err_msg = response.message;
@@ -425,7 +425,7 @@ pub(super) async fn stop_core_by_service() -> Result<()> {
 
     let response = clash_verge_service_ipc::stop_clash()
         .await
-        .context("Unable to connect to the Clash Verge Service")?;
+        .context("无法连接到 Clash Verge Service")?;
 
     if response.code > 0 {
         let err_msg = response.message;
@@ -451,16 +451,16 @@ pub async fn is_service_available() -> Result<()> {
     match probe_service_version().await {
         Ok(ServiceStatus::Ready) => Ok(()),
         Ok(ServiceStatus::NeedsReinstall) => {
-            bail!("Service version mismatch; reinstall required")
+            bail!("服务版本不匹配，需重新安装")
         }
-        Ok(status) => bail!("Service unavailable: {status:?}"),
-        Err(reason) => bail!("Service unavailable: {reason}"),
+        Ok(status) => bail!("服务不可用: {status:?}"),
+        Err(reason) => bail!("服务不可用: {reason}"),
     }
 }
 
 /// 安装/重装后等待服务 IPC 真正可用
 pub async fn wait_and_check_service_available(status: &mut ServiceManager) -> Result<()> {
-    status.0 = ServiceStatus::Unavailable("Waiting for service to be available".into());
+    status.0 = ServiceStatus::Unavailable("正在等待服务就绪".into());
     match wait_for_service_probe().await {
         ServiceStatus::Ready => {
             status.0 = ServiceStatus::Ready;
@@ -468,7 +468,7 @@ pub async fn wait_and_check_service_available(status: &mut ServiceManager) -> Re
         }
         other => {
             status.0 = other.clone();
-            bail!("Service is still not ready after installation: {:?}", other)
+            bail!("服务安装后仍未就绪: {:?}", other)
         }
     }
 }
@@ -492,7 +492,7 @@ async fn probe_service_version() -> std::result::Result<ServiceStatus, String> {
                 );
                 Ok(ServiceStatus::NeedsReinstall)
             }
-            None => Err("Service version is empty".into()),
+            None => Err("服务版本为空".into()),
         },
         Err(e) => Err(e.to_string()),
     }
@@ -519,12 +519,12 @@ async fn wait_for_service_probe() -> ServiceStatus {
             }
         }
     }
-    ServiceStatus::Unavailable(format!("Service is not ready yet: {last_err}"))
+    ServiceStatus::Unavailable(format!("服务暂未就绪: {last_err}"))
 }
 
 impl ServiceManager {
     pub fn default() -> Self {
-        Self(ServiceStatus::Unavailable("Need Checks".into()))
+        Self(ServiceStatus::Unavailable("待检查".into()))
     }
 
     pub const fn config() -> clash_verge_service_ipc::IpcConfig {
@@ -537,7 +537,7 @@ impl ServiceManager {
 
     pub async fn init(&mut self) -> Result<()> {
         if let Err(e) = clash_verge_service_ipc::connect().await {
-            self.0 = ServiceStatus::Unavailable(format!("Service connection failed: {e}"));
+            self.0 = ServiceStatus::Unavailable(format!("服务连接失败: {e}"));
             return Err(e);
         }
         Ok(())
@@ -574,7 +574,7 @@ impl ServiceManager {
     /// 综合服务状态检查：等待就绪；仅版本不匹配才要求重装
     pub async fn check_service_comprehensive(&self) -> ServiceStatus {
         if !clash_verge_service_ipc::is_ipc_path_exists() {
-            return ServiceStatus::Unavailable("Service is not installed".into());
+            return ServiceStatus::Unavailable("服务未安装".into());
         }
         wait_for_service_probe().await
     }
@@ -583,20 +583,20 @@ impl ServiceManager {
     pub async fn handle_service_status(&mut self, status: &ServiceStatus) -> Result<()> {
         match status {
             ServiceStatus::Ready => {
-                logging!(info, Type::Service, "Service is ready; starting directly");
+                logging!(info, Type::Service, "服务就绪，直接启动");
                 self.0 = ServiceStatus::Ready;
             }
             ServiceStatus::NeedsReinstall => {
                 logging!(
                     info,
                     Type::Service,
-                    "Service version mismatch; using Sidecar mode until the user repairs it"
+                    "服务版本不匹配，先使用 Sidecar 模式等待用户手动修复"
                 );
                 self.0 = ServiceStatus::NeedsReinstall;
-                return Err(anyhow::anyhow!("Service version mismatch; explicit repair required"));
+                return Err(anyhow::anyhow!("服务版本不匹配，需手动重装修复"));
             }
             ServiceStatus::ReinstallRequired => {
-                logging!(info, Type::Service, "User requested service reinstall");
+                logging!(info, Type::Service, "用户请求重装服务");
                 reinstall_service()?;
                 wait_and_check_service_available(self).await?;
             }
@@ -604,7 +604,7 @@ impl ServiceManager {
                 logging!(
                     info,
                     Type::Service,
-                    "Service requires a forced reinstall; starting forced reinstall flow"
+                    "服务需要强制重装，执行强制重装流程"
                 );
                 force_reinstall_service()?;
                 wait_and_check_service_available(self).await?;
@@ -613,7 +613,7 @@ impl ServiceManager {
                 logging!(
                     info,
                     Type::Service,
-                    "Service installation required; starting installation flow"
+                    "需要安装服务，执行安装流程"
                 );
                 install_service()?;
                 wait_and_check_service_available(self).await?;
@@ -622,20 +622,20 @@ impl ServiceManager {
                 logging!(
                     info,
                     Type::Service,
-                    "Service uninstallation required; starting uninstallation flow"
+                    "服务需要卸载，执行卸载流程"
                 );
                 uninstall_service()?;
-                self.0 = ServiceStatus::Unavailable("Service Uninstalled".into());
+                self.0 = ServiceStatus::Unavailable("服务已卸载".into());
             }
             ServiceStatus::Unavailable(reason) => {
                 logging!(
                     info,
                     Type::Service,
-                    "Service unavailable: {}; using Sidecar mode",
+                    "服务不可用: {}，将使用 Sidecar 模式",
                     reason
                 );
                 self.0 = ServiceStatus::Unavailable(reason.clone());
-                return Err(anyhow::anyhow!("Service unavailable: {}", reason));
+                return Err(anyhow::anyhow!("服务不可用: {}", reason));
             }
         }
 

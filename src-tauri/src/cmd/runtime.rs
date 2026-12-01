@@ -164,7 +164,7 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
                 Config::runtime().await.apply();
                 Config::generate_file(ConfigType::Run).await.stringify_err()?;
                 handle::Handle::refresh_clash_config_only();
-                handle::Handle::notice_message("runtime_config::updated", "Runtime configuration updated.");
+                handle::Handle::notice_message("runtime_config::updated", "运行时配置已更新");
                 Ok(())
             }
             Err(e) => {
@@ -178,7 +178,7 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
             let runtime = Config::runtime().await;
             let cfg_src = runtime.latest_arc();
             let Some(cfg) = cfg_src.config.as_ref() else {
-                return Err("Runtime configuration is not ready".into());
+                return Err("运行时配置未就绪".into());
             };
             enhance::apply_proxy_ads_block(cfg.clone())
         };

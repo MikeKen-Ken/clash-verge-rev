@@ -20,19 +20,10 @@ export function buildPolicyTargets(
 
 export function formatPolicyLabel(target: string): string {
   const builtInLabels: Record<string, string> = {
-    DIRECT: "Direct",
-    REJECT: "Reject",
-    "REJECT-DROP": "Reject (drop)",
-    PASS: "Pass",
+    DIRECT: "直连",
+    REJECT: "拒绝",
+    "REJECT-DROP": "静默丢弃",
+    PASS: "放行",
   };
-  if (builtInLabels[target]) return builtInLabels[target];
-
-  return target
-    .replaceAll("节点选择", "Proxy")
-    .replaceAll("自动选择", "Auto")
-    .replaceAll("故障转移", "Fallback")
-    .replaceAll("负载均衡", "Load Balance")
-    .replaceAll("手动选择", "Manual")
-    .replaceAll("直连", "Direct")
-    .replaceAll("拒绝", "Reject");
+  return builtInLabels[target] ?? target;
 }

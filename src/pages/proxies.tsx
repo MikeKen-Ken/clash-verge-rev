@@ -25,20 +25,13 @@ import {
 
 import { BasePage, ToolbarControlTooltip } from "@/components/base";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
-import { resetConnectionTrafficSession } from "@/hooks/use-connection-data";
 import { useClash } from "@/hooks/use-clash";
 import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
-import { useServiceInstaller } from "@/hooks/use-service-installer";
-import { useServiceReinstaller } from "@/hooks/use-service-reinstaller";
-import { useServiceUninstaller } from "@/hooks/use-service-uninstaller";
-import { useSystemState } from "@/hooks/use-system-state";
 import { useUpdate } from "@/hooks/use-update";
 import { useVerge } from "@/hooks/use-verge";
 import { useVisibility } from "@/hooks/use-visibility";
 import { useAppData } from "@/providers/app-data-context";
 import {
-  openSystemNetworkProxySettings,
-  openWindowsFirewallAllowedAppsSettings,
   patchClashMode,
   patchRuntimeConfig,
 } from "@/services/cmds";
@@ -61,7 +54,6 @@ import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
 import { ProxyToolsPopover } from "@/components/proxy/proxy-tools-popover";
 import { useHideUnavailableNodes } from "@/components/proxy/use-hide-unavailable-nodes";
-import getSystem from "@/utils/get-system";
 
 const MODES = ["rule", "global", "direct", "script", "offline"] as const;
 type Mode = (typeof MODES)[number];
@@ -79,14 +71,14 @@ const HEALTH_CHECK_PRESETS = [250, 300, 500, 1000, 3000, 5000] as const;
 
 const STORAGE_KEY_UI_MODE = "proxies_ui_mode";
 
-const IS_WINDOWS = getSystem() === "windows";
-
 const ProxyPage = () => {
   const { t } = useTranslation();
 
   /** Fork-specific offline mode label. */
   const getModeLabel = (mode: Mode) =>
-    mode === "offline" ? "Offline" : t(`proxies.page.modes.${mode}`);
+    mode === "offline"
+      ? t("proxies.page.modes.offline", { defaultValue: "离线" })
+      : t(`proxies.page.modes.${mode}`);
 
   const location = useLocation();
 
@@ -101,10 +93,6 @@ const ProxyPage = () => {
     handleToggleAllowLan,
     handleRefreshLanPort,
   } = useLanEndpoints();
-  const { isServiceOk, mutateSystemState } = useSystemState();
-  const { installServiceAndRestartCore } = useServiceInstaller();
-  const { reinstallServiceAndRestartCore } = useServiceReinstaller();
-  const { uninstallServiceAndRestartCore } = useServiceUninstaller();
 
   const modeList = useMemo(() => MODE_BUTTONS, []);
   const visible = useVisibility();
@@ -259,7 +247,7 @@ const ProxyPage = () => {
         return;
       }
       if (!info?.available) {
-        throw new Error("The update check returned an invalid result");
+        throw new Error("检查更新返回异常结果");
       }
       showNotice.info("shared.feedback.notifications.updateAvailable", 2000);
       await info.downloadAndInstall();
@@ -268,13 +256,6 @@ const ProxyPage = () => {
     } finally {
       setCheckingUpdate(false);
     }
-  });
-
-  const handleTunToggle = useLockFn(async (value: boolean) => {
-    if (value) markProxyModeChanged();
-    resetConnectionTrafficSession();
-    mutateVerge({ ...verge, enable_tun_mode: value }, false);
-    await patchVerge({ enable_tun_mode: value });
   });
 
   const handleStrictRouteChange = async (v: boolean) => {
@@ -300,36 +281,6 @@ const ProxyPage = () => {
       },
     });
   };
-
-  const onInstallService = useLockFn(async () => {
-    try {
-      await installServiceAndRestartCore();
-      await mutateSystemState();
-    } catch (err) {
-      showNotice.error(err);
-    }
-  });
-
-  const onReinstallService = useLockFn(async () => {
-    try {
-      await reinstallServiceAndRestartCore();
-      await mutateSystemState();
-    } catch (err) {
-      showNotice.error(err);
-    }
-  });
-
-  const onUninstallService = useLockFn(async () => {
-    try {
-      if (verge?.enable_tun_mode) {
-        await handleTunToggle(false);
-      }
-      await uninstallServiceAndRestartCore();
-      await mutateSystemState();
-    } catch (err) {
-      showNotice.error(err);
-    }
-  });
 
   /** 只接受指定预设值或 undefined，避免写入异常大数或字符串 */
   const clampHealthValueByPresets = (
@@ -519,14 +470,7 @@ const ProxyPage = () => {
                 setDelayCheckConcurrency(value);
                 setHealthCheckConcurrencyState(getDelayCheckConcurrency());
               }}
-              isServiceOk={isServiceOk}
-              onInstallService={() => void onInstallService()}
-              onReinstallService={() => void onReinstallService()}
-              onUninstallService={() => void onUninstallService()}
               onFlushFakeIp={() => void handleFlushFakeIp()}
-              isWindows={IS_WINDOWS}
-              onOpenFirewall={() => void openWindowsFirewallAllowedAppsSettings()}
-              onOpenSystemProxy={() => void openSystemNetworkProxySettings()}
               checkingUpdate={checkingUpdate}
               onCheckUpdate={() => void handleCheckUpdate()}
             />

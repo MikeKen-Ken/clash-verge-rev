@@ -544,16 +544,16 @@ export const ProxyGroups = (props: Props) => {
       if (isDelayCheckingRef.current) {
         setDelayCheckBusyWarning({
           open: true,
-          message: `${t("proxies.page.tooltips.delayCheck")} in progress; please try again later`,
+          message: `${t("proxies.page.tooltips.delayCheck")}进行中，请稍后重试`,
         });
         return;
       }
       isDelayCheckingRef.current = true;
       const endManualOverrideTracking = beginDelayCheckManualOverrideTracking();
       let delayTestFailed = false;
-      debugLog(`[ProxyGroups] Starting delay tests for all groups`);
+      debugLog(`[ProxyGroups] 开始测试所有分组延迟`);
       delayCheckingNoticeIdRef.current = showNotice.info(
-        `${t("proxies.page.tooltips.delayCheck")} in progress...`,
+        `${t("proxies.page.tooltips.delayCheck")}进行中...`,
         0,
       );
       const pingDelayCheckNotice = (detail: string) => {
@@ -561,7 +561,7 @@ export const ProxyGroups = (props: Props) => {
         if (nid == null) return;
         updateNotice(
           nid,
-          `${t("proxies.page.tooltips.delayCheck")} in progress\n${detail}`,
+          `${t("proxies.page.tooltips.delayCheck")}进行中\n${detail}`,
           0,
         );
       };
@@ -585,8 +585,8 @@ export const ProxyGroups = (props: Props) => {
         }
         pingDelayCheckNotice(
           plannedGroupCount > 0
-            ? `Preparing: testing ${plannedGroupCount} proxy groups in sequence`
-            : "Preparing: no proxy groups with testable leaf nodes",
+            ? `准备：共 ${plannedGroupCount} 个代理组将依次测速`
+            : "准备：当前无可测速的叶子节点分组",
         );
 
         await hydrateConnectivityStatsFromDisk();
@@ -644,8 +644,8 @@ export const ProxyGroups = (props: Props) => {
           groupPhase += 1;
           const phaseLabel =
             plannedGroupCount > 0
-              ? `Group ${groupPhase}/${plannedGroupCount}`
-              : `Group "${groupName}"`;
+              ? `第 ${groupPhase}/${plannedGroupCount} 组`
+              : `组「${groupName}」`;
 
           const testableNames = names.filter(
             (n): n is string => Boolean(n) && n !== "DIRECT" && n !== "REJECT",
@@ -659,7 +659,7 @@ export const ProxyGroups = (props: Props) => {
           );
 
           pingDelayCheckNotice(
-            `${phaseLabel}: testing "${groupName}" (${names.length} leaf nodes, timeout ${timeout}ms)`,
+            `${phaseLabel}：正在测速「${groupName}」（节点级，${names.length} 个叶子，超时 ${timeout}ms）`,
           );
 
           const orderedNames = orderedMemberNamesByConnectivity(
@@ -702,7 +702,7 @@ export const ProxyGroups = (props: Props) => {
           } else if (testableNames.length > 0) {
             if (missingBulkReuse.length < testableNames.length) {
               pingDelayCheckNotice(
-                `${phaseLabel}: reusing results for some nodes; testing the rest (${missingBulkReuse.length}/${testableNames.length})...`,
+                `${phaseLabel}：部分叶子复用他组同会话结果，对其余节点测速（${missingBulkReuse.length}/${testableNames.length}）…`,
               );
               delayManager.applyBulkReuseHitsForGroup(
                 groupName,
@@ -774,7 +774,7 @@ export const ProxyGroups = (props: Props) => {
             );
           if (isPinned) {
             pingDelayCheckNotice(
-              `${phaseLabel}: "${groupName}" has a pinned node; keeping it`,
+              `${phaseLabel}：「${groupName}」已固定节点，保持不变`,
             );
           } else if (
             firstSuccessProxy &&
@@ -782,11 +782,11 @@ export const ProxyGroups = (props: Props) => {
           ) {
             if (isAutoSelectGroupType(group.type)) {
               pingDelayCheckNotice(
-                `${phaseLabel}: testing complete; applying score order for "${groupName}" → ${firstSuccessProxy}`,
+                `${phaseLabel}：测速已完成，按连通性排序「${groupName}」→ ${firstSuccessProxy}`,
               );
             } else {
               pingDelayCheckNotice(
-                `${phaseLabel}: testing complete; asking the core to switch "${groupName}" → ${firstSuccessProxy}`,
+                `${phaseLabel}：测速已完成，正在请求核心切换「${groupName}」→ ${firstSuccessProxy}`,
               );
               await selectNodeForGroup(groupName, firstSuccessProxy, {
                 reason: "proxy-ui-delay-bulk-auto",
@@ -799,14 +799,14 @@ export const ProxyGroups = (props: Props) => {
             }
           } else if (hasDelayCheckManualOverride(groupName)) {
             pingDelayCheckNotice(
-              `${phaseLabel}: manual selection detected; skipping automatic switch for "${groupName}"`,
+              `${phaseLabel}：测速期间已手动选择，跳过自动切换「${groupName}」`,
             );
             debugLog(
               `[ProxyGroups] 分组 ${groupName} 测速期间用户已手动选择，跳过自动切换`,
             );
           } else {
             pingDelayCheckNotice(
-              `${phaseLabel}: no successful test result for "${groupName}"; skipping switch`,
+              `${phaseLabel}：「${groupName}」无测速成功节点，跳过切换`,
             );
             debugLog(
               `[ProxyGroups] 分组 ${groupName} 未找到测速成功节点，保留核心当前选择`,
@@ -814,7 +814,7 @@ export const ProxyGroups = (props: Props) => {
           }
         }
         pingDelayCheckNotice(
-          "Applying connectivity score order to live groups...",
+          "正在将连通性排序应用到运行中的代理组…",
         );
         await stopDelayTestEarlyPickers(earlyPickers);
         await reorderGroupsAfterDelayTest({
@@ -824,18 +824,18 @@ export const ProxyGroups = (props: Props) => {
         // 只把联通顺序写入 runtime YAML，不要整包 reload_config：
         // 测速后重载会重建出站（延迟全变成超时）并重置 DNS/TUN，流量会一直失败直到重启。
         await applyManualConnectivityProxyOrder();
-        debugLog(`[ProxyGroups] Delay tests for all groups completed`);
+        debugLog(`[ProxyGroups] 所有分组延迟测试完成`);
         pingDelayCheckNotice(
-          "Testing and switching complete; refreshing proxy data...",
+          "测速与切换已完成，正在刷新代理数据并收尾…",
         );
       } catch (error) {
         delayTestFailed = true;
-        console.error(`[ProxyGroups] Delay tests for all groups failed`, error);
+        console.error(`[ProxyGroups] 测试所有分组延迟出错`, error);
         const nid = delayCheckingNoticeIdRef.current;
         if (nid != null) {
           updateNotice(
             nid,
-            `${t("proxies.page.tooltips.delayCheck")} failed\n${error instanceof Error ? error.message : String(error)}`,
+            `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
             0,
           );
         }
@@ -872,7 +872,7 @@ export const ProxyGroups = (props: Props) => {
           onProxies();
           if (!delayTestFailed) {
             showNotice.success(
-              `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}; connection cleanup will continue in the background`,
+              `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}，连接清理将在后台继续`,
             );
           }
         } finally {
@@ -1099,7 +1099,7 @@ export const ProxyGroups = (props: Props) => {
           {availableGroups.length === 0 && (
             <MenuItem disabled>
               <Typography variant="body2" color="text.secondary">
-                No proxy groups available
+                暂无可用代理组
               </Typography>
             </MenuItem>
           )}

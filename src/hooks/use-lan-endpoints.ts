@@ -96,7 +96,7 @@ export const useLanEndpoints = () => {
     if (!enabled) {
       const closedCount = await closeLanConnections();
       if (closedCount > 0) {
-        showNotice.success(`Closed ${closedCount} LAN connection(s)`);
+        showNotice.success(`已断开局域网连接（${closedCount}）`);
       }
     }
   });
@@ -106,7 +106,7 @@ export const useLanEndpoints = () => {
       const port = await refreshLanPort();
       await Promise.all([mutateClash(), mutateVerge()]);
       showNotice.success(
-        `LAN port changed to ${port}. Devices need the new address to connect.`,
+        `局域网端口已更换为 ${port}，其他设备需使用新地址连接`,
       );
     } catch (err) {
       showNotice.error(err);

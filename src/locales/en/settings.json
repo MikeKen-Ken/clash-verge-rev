@@ -103,6 +103,7 @@
           "external": "External",
           "webUI": "Web UI",
           "clashCore": "Clash Core",
+          "serviceMode": "System Service",
           "openUwpTool": "Open UWP tool",
           "updateGeoData": "Update GeoData",
           "tunnels": {

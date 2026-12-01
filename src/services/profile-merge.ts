@@ -199,7 +199,7 @@ async function uploadMergedRuntimeYaml() {
   } catch (error) {
     console.error("[ProfileMerge] runtime YAML upload failed", error);
     const message = error instanceof Error ? error.message : String(error);
-    showNotice.error(`Failed to upload runtime YAML: ${message}`);
+    showNotice.error(`上传运行时 YAML 失败：${message}`);
   }
 }
 
@@ -242,13 +242,13 @@ const buildMergedYamlVariant = (
 async function runGenerateMergedProfile(
   inclusionOverride?: Record<string, boolean>,
 ) {
-  showNotice.info("Starting profile merge", 1500);
+  showNotice.info("开始执行配置合并", 1500);
   const freshProfiles = await getProfiles();
   const items = filterMergeProfileItems(freshProfiles?.items);
   const inclusion = inclusionOverride ?? loadMergeInclusionMap();
   const targetIndex = items.findIndex(isPrimaryMergeTarget);
   if (targetIndex === -1) {
-    showNotice.error("No local target profile found");
+    showNotice.error("未找到本地合并目标配置");
     return;
   }
 
@@ -258,7 +258,7 @@ async function runGenerateMergedProfile(
     .filter((item) => item.type === "remote" && inclusion[item.uid] !== false);
 
   if (!sourceProfiles.length) {
-    showNotice.error("No remote subscriptions selected for merging");
+    showNotice.error("没有勾选参与合并的远程订阅");
     return;
   }
 
@@ -266,7 +266,7 @@ async function runGenerateMergedProfile(
     const targetRaw = await readProfileFile(targetProfile.uid);
     const targetYaml = YAML.load(targetRaw) as Record<string, any>;
     if (!targetYaml || typeof targetYaml !== "object") {
-      throw new Error("Target profile content is invalid");
+      throw new Error("目标配置内容无效");
     }
 
     const generatedProxies: any[] = [];
@@ -310,7 +310,7 @@ async function runGenerateMergedProfile(
     }
 
     if (!generatedProxies.length) {
-      throw new Error("No valid proxies generated from source subscriptions");
+      throw new Error("源订阅未生成任何有效代理节点");
     }
 
     const allSortedProxies = sortProxiesByConnectivity(
@@ -374,13 +374,13 @@ async function runGenerateMergedProfile(
     }
     await mutate("getProfiles");
     showNotice.success(
-      `Merge complete: processed ${sourceProfiles.length} remote profiles`,
+      `合并完成：已处理 ${sourceProfiles.length} 个远程配置`,
       3000,
     );
     await uploadMergedRuntimeYaml();
   } catch (err: any) {
     showNotice.error(
-      `Failed to generate merged profile: ${String(err?.message || err)}`,
+      `合并配置生成失败：${String(err?.message || err)}`,
     );
   }
 }
@@ -440,7 +440,7 @@ export async function switchUdpFilterMode(enabled: boolean): Promise<boolean> {
     }
     saveUdpFilterEnabled(true);
     showNotice.error(
-      "All-nodes runtime YAML has not been synced yet; please re-merge and upload first",
+      "尚未同步到全量节点配置，请先重新合并并上传",
     );
     return false;
   }

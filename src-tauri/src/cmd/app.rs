@@ -79,7 +79,7 @@ pub fn open_windows_firewall_allowed_apps_settings() -> CmdResult<()> {
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
 pub fn open_windows_firewall_allowed_apps_settings() -> CmdResult<()> {
-    Err("Only supported on Windows".into())
+    Err("仅支持 Windows 系统".into())
 }
 
 /// 打开 Windows 设置「代理」（系统 HTTP/HTTPS 手动代理等）
@@ -92,7 +92,7 @@ pub fn open_system_network_proxy_settings() -> CmdResult<()> {
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
 pub fn open_system_network_proxy_settings() -> CmdResult<()> {
-    Err("Only supported on Windows".into())
+    Err("仅支持 Windows 系统".into())
 }
 
 // TODO 后续可以为前端提供接口，当前作为托盘菜单使用
