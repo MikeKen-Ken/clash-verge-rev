@@ -102,6 +102,7 @@ import {
   loadMergeInclusionMap,
   loadUdpFilterEnabled,
   MERGE_INCLUSION_STORAGE_KEY,
+  resolveActiveProfileVariantUid,
   switchUdpFilterMode,
 } from "@/services/profile-merge";
 import { useThemeMode } from "@/services/states";
@@ -1207,13 +1208,25 @@ const ProfilePage = () => {
                     item,
                     mergeInclusion,
                   );
+                  const activeFileUid = resolveActiveProfileVariantUid(item, {
+                    firstLocalUid,
+                    localAllUid,
+                    runtimePrimaryUid,
+                    runtimeAllUid,
+                    udpFilterEnabled,
+                    currentUid: profiles.current,
+                  });
                   return (
                     <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={item.file}>
                       <ProfileItem
                         id={item.uid}
                         selected={isActivePrimary}
-                        activating={activatings.includes(item.uid)}
+                        activating={
+                          activatings.includes(item.uid) ||
+                          activatings.includes(activeFileUid)
+                        }
                         itemData={item}
+                        activeFileUid={activeFileUid}
                         allowProfileSelect={false}
                         mergeIncludeEnabled={canMergeInclude}
                         mergeIncluded={mergeIncluded}
@@ -1224,7 +1237,11 @@ const ProfilePage = () => {
                         onEdit={() => viewerRef.current?.edit(item)}
                         onSave={async (prev, curr) => {
                           if (prev !== curr) {
-                            if (firstLocalUid === item.uid) {
+                            if (
+                              firstLocalUid === item.uid ||
+                              (runtimePrimaryUid === item.uid &&
+                                isActivePrimary)
+                            ) {
                               await onEnhance(false);
                               //  await restartCore();
                               //   Notice.success(t("settings.feedback.notifications.clash.restartSuccess"), 1000);

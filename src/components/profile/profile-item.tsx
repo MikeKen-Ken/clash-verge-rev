@@ -82,6 +82,8 @@ interface Props {
   mergeIncludeEnabled?: boolean;
   mergeIncluded?: boolean;
   onMergeIncludedChange?: (included: boolean) => void;
+  /** 实际生效的文件 uid（用于 Local / Local-All 等隐藏伴生配置按开关动态切换查看与编辑目标） */
+  activeFileUid?: string;
 }
 
 export const ProfileItem = (props: Props) => {
@@ -101,6 +103,7 @@ export const ProfileItem = (props: Props) => {
     mergeIncludeEnabled = false,
     mergeIncluded = true,
     onMergeIncludedChange,
+    activeFileUid,
   } = props;
   const {
     attributes,
@@ -124,6 +127,7 @@ export const ProfileItem = (props: Props) => {
   const [nextUpdateTime, setNextUpdateTime] = useState("");
 
   const { uid, name = "Profile", extra, updated = 0, option } = itemData;
+  const fileUid = activeFileUid ?? uid;
 
   // 获取下次更新时间的函数
   const fetchNextUpdateTime = useLockFn(async (forceRefresh = false) => {
@@ -352,7 +356,7 @@ export const ProfileItem = (props: Props) => {
   const onOpenFile = useLockFn(async () => {
     setAnchorEl(null);
     try {
-      await viewProfile(itemData.uid);
+      await viewProfile(fileUid);
     } catch (err) {
       showNotice.error(err);
     }
@@ -909,11 +913,11 @@ export const ProfileItem = (props: Props) => {
           {fileOpen && (
             <EditorViewer
               open={true}
-              initialData={() => readProfileFile(uid)}
-              dataKey={uid}
+              initialData={() => readProfileFile(fileUid)}
+              dataKey={fileUid}
               language="yaml"
               onSave={async (prev, curr) => {
-                await saveProfileFile(uid, curr ?? "");
+                await saveProfileFile(fileUid, curr ?? "");
                 onSave?.(prev, curr);
               }}
               onClose={() => setFileOpen(false)}
@@ -923,7 +927,7 @@ export const ProfileItem = (props: Props) => {
             <RulesEditorViewer
               groupsUid={option?.groups ?? ""}
               mergeUid={option?.merge ?? ""}
-              profileUid={uid}
+              profileUid={fileUid}
               property={option?.rules ?? ""}
               open={true}
               onSave={onSave}
@@ -932,7 +936,7 @@ export const ProfileItem = (props: Props) => {
           )}
           {proxiesOpen && (
             <ProxiesEditorViewer
-              profileUid={uid}
+              profileUid={fileUid}
               property={option?.proxies ?? ""}
               open={true}
               onSave={onSave}
@@ -943,7 +947,7 @@ export const ProfileItem = (props: Props) => {
             <GroupsEditorViewer
               mergeUid={option?.merge ?? ""}
               proxiesUid={option?.proxies ?? ""}
-              profileUid={uid}
+              profileUid={fileUid}
               property={option?.groups ?? ""}
               open={true}
               onSave={onSave}

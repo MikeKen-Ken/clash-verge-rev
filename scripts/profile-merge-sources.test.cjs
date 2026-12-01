@@ -6,10 +6,9 @@ const vm = require("node:vm");
 const createLoader = require("./helpers/load-typescript.cjs");
 
 const repoRoot = path.resolve(__dirname, "../..");
-const jsYaml = require(path.join(
-  repoRoot,
-  "clash-verge-rev/node_modules/js-yaml",
-));
+const jsYaml = require(
+  path.join(repoRoot, "clash-verge-rev/node_modules/js-yaml"),
+);
 
 function createMemoryStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -31,7 +30,10 @@ function createMemoryStorage(initial = {}) {
 
 function loadProfileMerge(options = {}) {
   const storage = createMemoryStorage(options.initialStorage);
-  const profilesData = options.profilesData ?? { items: [], current: undefined };
+  const profilesData = options.profilesData ?? {
+    items: [],
+    current: undefined,
+  };
   const fileMap = new Map(Object.entries(options.files ?? {}));
   const readLog = [];
   const savedFiles = [];
@@ -467,17 +469,14 @@ test("VLESS Reality YAML converts cleanly through custom-merge-script and custom
   const mergedYamlText = mod.buildMergedYamlVariant(targetYaml, proxies, {});
   const mergedConfig = jsYaml.load(mergedYamlText);
 
-  const clashMain = vm.runInNewContext(
-    `${clashScriptSource}\nmain;`,
-    { console },
-  );
+  const clashMain = vm.runInNewContext(`${clashScriptSource}\nmain;`, {
+    console,
+  });
   const enhanced = clashMain(mergedConfig);
 
   assert.ok(enhanced);
   const autoGroup = enhanced["proxy-groups"].find((g) => g.name === "Auto");
-  const googleGroup = enhanced["proxy-groups"].find(
-    (g) => g.name === "Google",
-  );
+  const googleGroup = enhanced["proxy-groups"].find((g) => g.name === "Google");
   assert.ok(autoGroup);
   assert.ok(googleGroup);
   assert.deepEqual(Array.from(autoGroup.proxies), [
@@ -492,4 +491,122 @@ test("VLESS Reality YAML converts cleanly through custom-merge-script and custom
     "🇦🇪 自建VPS 01",
   ]);
   assert.equal(enhanced.proxies[1]["reality-opts"]["short-id"], "");
+});
+
+test("resolveActiveProfileVariantUid follows UDP filter mode and active companion variant", () => {
+  const { mod } = loadProfileMerge();
+  const primaryLocal = { uid: "primary_local", type: "local", name: "Local" };
+  const runtimePrimary = {
+    uid: "LRuntimeYaml",
+    type: "local",
+    name: "Imported runtime YAML",
+  };
+  const extraLocal = { uid: "vps_local", type: "local", name: "自建VPS" };
+  const remoteItem = { uid: "sub_remote", type: "remote", name: "机场A" };
+
+  // Primary Local <-> Local-All
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(primaryLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      udpFilterEnabled: true,
+      currentUid: "primary_local",
+    }),
+    "primary_local",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(primaryLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      udpFilterEnabled: false,
+      currentUid: "local_all",
+    }),
+    "local_all",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(primaryLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      udpFilterEnabled: false,
+      currentUid: "other_uid",
+    }),
+    "local_all",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(primaryLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      udpFilterEnabled: true,
+      currentUid: "local_all",
+    }),
+    "local_all",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(primaryLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: undefined,
+      udpFilterEnabled: false,
+      currentUid: "primary_local",
+    }),
+    "primary_local",
+  );
+
+  // WebDAV runtime slot LRuntimeYaml <-> LRuntimeYamlAll
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(runtimePrimary, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      runtimePrimaryUid: "LRuntimeYaml",
+      runtimeAllUid: "LRuntimeYamlAll",
+      udpFilterEnabled: true,
+      currentUid: "LRuntimeYaml",
+    }),
+    "LRuntimeYaml",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(runtimePrimary, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      runtimePrimaryUid: "LRuntimeYaml",
+      runtimeAllUid: "LRuntimeYamlAll",
+      udpFilterEnabled: false,
+      currentUid: "LRuntimeYamlAll",
+    }),
+    "LRuntimeYamlAll",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(runtimePrimary, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      runtimePrimaryUid: "LRuntimeYaml",
+      runtimeAllUid: undefined,
+      udpFilterEnabled: false,
+      currentUid: "LRuntimeYaml",
+    }),
+    "LRuntimeYaml",
+  );
+
+  // Unrelated local / remote items always resolve to their own uid
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(extraLocal, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      runtimePrimaryUid: "LRuntimeYaml",
+      runtimeAllUid: "LRuntimeYamlAll",
+      udpFilterEnabled: false,
+      currentUid: "local_all",
+    }),
+    "vps_local",
+  );
+  assert.equal(
+    mod.resolveActiveProfileVariantUid(remoteItem, {
+      firstLocalUid: "primary_local",
+      localAllUid: "local_all",
+      runtimePrimaryUid: "LRuntimeYaml",
+      runtimeAllUid: "LRuntimeYamlAll",
+      udpFilterEnabled: false,
+      currentUid: "local_all",
+    }),
+    "sub_remote",
+  );
 });

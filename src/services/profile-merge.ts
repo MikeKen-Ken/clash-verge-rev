@@ -370,6 +370,49 @@ export const isManagedRuntimeSlot = (item: IProfileItem) =>
 export const isHiddenCompanionProfile = (item: IProfileItem) =>
   isLocalAllMergeProfile(item) || isManagedAllRuntimeSlot(item);
 
+export function resolveActiveProfileVariantUid(
+  item: IProfileItem,
+  context: {
+    firstLocalUid?: string;
+    localAllUid?: string;
+    runtimePrimaryUid?: string;
+    runtimeAllUid?: string;
+    udpFilterEnabled: boolean;
+    currentUid?: string;
+  },
+): string {
+  const {
+    firstLocalUid,
+    localAllUid,
+    runtimePrimaryUid,
+    runtimeAllUid,
+    udpFilterEnabled,
+    currentUid,
+  } = context;
+
+  if (item.uid === firstLocalUid && localAllUid) {
+    if (
+      currentUid === localAllUid ||
+      (!udpFilterEnabled && currentUid !== firstLocalUid)
+    ) {
+      return localAllUid;
+    }
+    return firstLocalUid;
+  }
+
+  if (item.uid === runtimePrimaryUid && runtimeAllUid) {
+    if (
+      currentUid === runtimeAllUid ||
+      (!udpFilterEnabled && currentUid !== runtimePrimaryUid)
+    ) {
+      return runtimeAllUid;
+    }
+    return runtimePrimaryUid;
+  }
+
+  return item.uid;
+}
+
 export const isPrimaryMergeTarget = (item: IProfileItem) =>
   item.type === "local" &&
   !isLocalMergeBackup(item) &&
