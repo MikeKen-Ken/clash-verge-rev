@@ -16,6 +16,7 @@ use coordinator::RecoveryGate;
 use fingerprint::NetworkFingerprint;
 
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const FALLBACK_POLL_DIVISOR: u32 = 12;
 const NETWORK_SETTLE_DELAY: Duration = Duration::from_millis(750);
 const NETWORK_INITIAL_DELAY: Duration = Duration::from_secs(10);
 const DUPLICATE_RECOVERY_WINDOW: Duration = Duration::from_secs(12);
@@ -52,13 +53,16 @@ pub fn recover_after_resume() {
 }
 
 async fn run(mut events: mpsc::Receiver<NetworkEvent>) {
-    let _route_notifications = notifications::register().map_err(|error| {
+    let route_notifications = notifications::register();
+    let has_route_notifications = route_notifications.is_ok();
+    if let Err(error) = &route_notifications {
         logging!(
             info,
             Type::Network,
             "Route notifications unavailable ({error}); retaining polling"
         );
-    });
+    }
+    let _route_notifications = route_notifications;
     tokio::time::sleep(NETWORK_INITIAL_DELAY).await;
     if !wait_for_typed_recovery_support().await {
         return;
@@ -70,12 +74,16 @@ async fn run(mut events: mpsc::Receiver<NetworkEvent>) {
     let mut poll = tokio::time::interval(NETWORK_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     poll.tick().await;
+    let mut poll_ticks: u32 = 0;
     loop {
         tokio::select! {
             _ = poll.tick() => {
                 match check_escalation(&mut last_sequence, &mut last_restart).await {
                     MonitorAction::Observe => {
-                        observe_network_change(&mut previous, &mut recovery_gate).await;
+                        poll_ticks = poll_ticks.wrapping_add(1);
+                        if !has_route_notifications || poll_ticks % FALLBACK_POLL_DIVISOR == 0 {
+                            observe_network_change(&mut previous, &mut recovery_gate).await;
+                        }
                     }
                     MonitorAction::RetryLater => {}
                     MonitorAction::Stop => return,

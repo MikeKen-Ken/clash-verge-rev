@@ -75,6 +75,13 @@ async fn find_merged_local_pair() -> Option<(String, String, Option<String>)> {
         .and_then(|item| item.uid.as_ref())
         .map(|s| s.to_string())?;
     let current_uid = profiles.get_current().map(|s| s.to_string());
+    let is_pair_active = matches!(
+        current_uid.as_deref(),
+        Some(cur) if cur == udp_uid || cur == all_uid
+    );
+    if !is_pair_active {
+        return None;
+    }
     Some((udp_uid, all_uid, current_uid))
 }
 
@@ -90,8 +97,13 @@ async fn render_profile_runtime_yaml(uid: &str, current_uid: Option<&str>) -> an
 /// Profile files are left as they are. A newer call replaces an older snapshot that has not started its WebDAV write.
 pub async fn publish_running_runtime_yaml() -> anyhow::Result<()> {
     let seq = PUBLISH_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let pair = find_merged_local_pair().await;
+    let _guard = PUBLISH_LOCK.lock().await;
+    if PUBLISH_SEQ.load(Ordering::SeqCst) != seq {
+        logging!(info, Type::Config, "[订阅更新] 已有更新的运行配置等待上传，跳过旧快照");
+        return Ok(());
+    }
 
+    let pair = find_merged_local_pair().await;
     let (primary_bytes, all_bytes) = if let Some((udp_uid, all_uid, current_uid)) = pair {
         let udp_content = render_profile_runtime_yaml(&udp_uid, current_uid.as_deref()).await?;
         validate_runtime_yaml(&udp_content)?;
@@ -104,11 +116,6 @@ pub async fn publish_running_runtime_yaml() -> anyhow::Result<()> {
         (content.into_bytes(), None)
     };
 
-    let _guard = PUBLISH_LOCK.lock().await;
-    if PUBLISH_SEQ.load(Ordering::SeqCst) != seq {
-        logging!(info, Type::Config, "[订阅更新] 已有更新的运行配置等待上传，跳过旧快照");
-        return Ok(());
-    }
     put_remote_runtime_yaml_object(REMOTE_OBJECT, primary_bytes).await?;
     if let Some(all_bytes) = all_bytes {
         put_remote_runtime_yaml_object(REMOTE_OBJECT_ALL, all_bytes).await?;
