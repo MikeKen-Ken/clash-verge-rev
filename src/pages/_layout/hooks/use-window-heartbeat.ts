@@ -59,6 +59,7 @@ export function useWindowHeartbeat() {
         window.cancelAnimationFrame(frame);
         frame = window.requestAnimationFrame((now) => {
           send(now);
+          schedule();
         });
       }
     };

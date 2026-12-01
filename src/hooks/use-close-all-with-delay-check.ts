@@ -44,6 +44,8 @@ const SKIP_DELAY_CHECK_GROUPS = new Set(["Direct", "Final"]);
  */
 export const useCloseAllWithDelayCheck = () => {
   const { proxies: proxiesData } = useAppData();
+  const proxiesDataRef = useRef(proxiesData);
+  proxiesDataRef.current = proxiesData;
   const { t } = useTranslation();
   const delayCheckingNoticeIdRef = useRef<number | null>(null);
 
@@ -67,7 +69,8 @@ export const useCloseAllWithDelayCheck = () => {
     };
 
     try {
-      if (!proxiesData?.groups) {
+      const currentProxiesData = proxiesDataRef.current;
+      if (!currentProxiesData?.groups) {
         pingDelayCheckNotice(
           "无代理组数据，直接关闭非 DIRECT 连接…",
         );
@@ -82,10 +85,10 @@ export const useCloseAllWithDelayCheck = () => {
       }
 
       debugLog(
-        `[CloseAll] Starting delay checks for ${proxiesData.groups.length} groups`,
+        `[CloseAll] Starting delay checks for ${currentProxiesData.groups.length} groups`,
       );
 
-      const groups = proxiesData.groups;
+      const groups = currentProxiesData.groups;
       const bulkReuseMap = new Map<string, DelayUpdate>();
 
       // 收集所有 provider
@@ -96,7 +99,7 @@ export const useCloseAllWithDelayCheck = () => {
           group.all.forEach((proxy: IProxyItem | string) => {
             const proxyName = typeof proxy === "string" ? proxy : proxy.name;
             if (!proxyName) return;
-            const proxyRecord = proxiesData.records?.[proxyName];
+            const proxyRecord = currentProxiesData.records?.[proxyName];
             if (proxyRecord?.provider) allProviders.add(proxyRecord.provider);
           });
         }
@@ -130,7 +133,7 @@ export const useCloseAllWithDelayCheck = () => {
           )
           .filter((proxyName: string | undefined): proxyName is string => {
             if (!proxyName) return false;
-            const proxy = proxiesData.records?.[proxyName];
+            const proxy = currentProxiesData.records?.[proxyName];
             return (
               !proxy?.provider &&
               proxyName !== "DIRECT" &&
@@ -180,7 +183,7 @@ export const useCloseAllWithDelayCheck = () => {
             )
             .filter((proxyName: string | undefined): proxyName is string => {
               if (!proxyName) return false;
-              const proxy = proxiesData.records?.[proxyName];
+              const proxy = currentProxiesData.records?.[proxyName];
               return (
                 !proxy?.provider &&
                 proxyName !== "DIRECT" &&
@@ -358,17 +361,23 @@ export const useCloseAllWithDelayCheck = () => {
       }
     }
     // 注意：不需要重置关闭连接状态，因为使用基于时间的冷却期（10秒）
-  }, [proxiesData, t]);
+  }, [t]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
 
     const setupListener = async () => {
       try {
-        unlisten = await listen("verge://close-all-connections", () => {
+        const fn = await listen("verge://close-all-connections", () => {
           debugLog("[CloseAll] Received close all connections event");
           void handleCloseAllWithDelayCheck();
         });
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlisten = fn;
         debugLog(
           "[CloseAll] Listener registered for close all connections event",
         );
@@ -380,6 +389,7 @@ export const useCloseAllWithDelayCheck = () => {
     void setupListener();
 
     return () => {
+      disposed = true;
       if (unlisten) {
         unlisten();
       }

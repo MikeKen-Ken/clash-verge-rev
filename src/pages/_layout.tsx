@@ -51,6 +51,34 @@ import "dayjs/locale/zh-cn";
 
 export const portableFlag = false;
 
+const SWR_CONFIG = {
+  errorRetryCount: 3,
+  // TODO remove the 5000ms
+  errorRetryInterval: 5000,
+  onError: (error: unknown, key: string) => {
+    // 启动阶段核心管道可能尚未就绪，这些 key 会重试成功，不刷控制台
+    const silentKeys = [
+      "getVersion",
+      "getClashConfig",
+      "getAutotemProxy",
+    ];
+    if (silentKeys.includes(key)) return;
+
+    console.error(`SWR Error for ${key}:`, error);
+  },
+  dedupingInterval: 2000,
+};
+
+const CloseAllDelayCheckBridge = () => {
+  useCloseAllWithDelayCheck();
+  return null;
+};
+
+const FallbackSwitchNotifyBridge = () => {
+  useFallbackSwitchNotify();
+  return null;
+};
+
 type NavItem = (typeof navItems)[number];
 
 type MenuContextPosition = { top: number; left: number };
@@ -206,8 +234,6 @@ const Layout = () => {
   useLoadingOverlay(themeReady);
   useAppInitialization();
   useWindowHeartbeat();
-  useCloseAllWithDelayCheck();
-  useFallbackSwitchNotify();
   useGlobalShortcuts({ menuOrder, navigate });
 
   const handleNotice = useCallback(
@@ -242,26 +268,10 @@ const Layout = () => {
   }
 
   return (
-    <SWRConfig
-      value={{
-        errorRetryCount: 3,
-        // TODO remove the 5000ms
-        errorRetryInterval: 5000,
-        onError: (error, key) => {
-          // 启动阶段核心管道可能尚未就绪，这些 key 会重试成功，不刷控制台
-          const silentKeys = [
-            "getVersion",
-            "getClashConfig",
-            "getAutotemProxy",
-          ];
-          if (silentKeys.includes(key)) return;
-
-          console.error(`SWR Error for ${key}:`, error);
-        },
-        dedupingInterval: 2000,
-      }}
-    >
+    <SWRConfig value={SWR_CONFIG}>
       <ThemeProvider theme={theme}>
+        <CloseAllDelayCheckBridge />
+        <FallbackSwitchNotifyBridge />
         {/* 左侧底部窗口控制按钮 */}
         <NoticeManager position={verge?.notice_position} />
         <div

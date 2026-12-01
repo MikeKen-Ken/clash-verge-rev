@@ -5,6 +5,8 @@ import useSWRSubscription from "swr/subscription";
 import { type Message, type MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
 export const RECONNECT_DELAY_MS = 100;
+const BACKOFF_INITIAL_MS = 250;
+const BACKOFF_MAX_MS = 5_000;
 
 type NextFn<T> = (error?: any, data?: T | MutatorCallback<T>) => void;
 
@@ -53,6 +55,7 @@ export const useMihomoWsSubscription = <T>(
     subscriptKey,
     (_key, { next }) => {
       let isMounted = true;
+      let retryDelayMs = BACKOFF_INITIAL_MS;
 
       const clearReconnectTimer = () => {
         if (timeoutRef.current) {
@@ -68,12 +71,18 @@ export const useMihomoWsSubscription = <T>(
         }
       };
 
+      const nextBackoffDelay = () => {
+        const delay = retryDelayMs;
+        retryDelayMs = Math.min(retryDelayMs * 2, BACKOFF_MAX_MS);
+        return delay;
+      };
+
       const scheduleReconnect = async () => {
         if (!isMounted) return;
         clearReconnectTimer();
         await closeSocket();
         if (!isMounted) return;
-        timeoutRef.current = setTimeout(connectWs, RECONNECT_DELAY_MS);
+        timeoutRef.current = setTimeout(connectWs, nextBackoffDelay());
       };
 
       const {
@@ -94,18 +103,20 @@ export const useMihomoWsSubscription = <T>(
 
       const handleMessage = (msg: Message) => {
         if (msg.type !== "Text") return;
+        retryDelayMs = BACKOFF_INITIAL_MS;
         handleTextMessage(msg.data);
       };
 
       async function connectWs() {
+        let openedWs: MihomoWebSocket | null = null;
         try {
           const ws_ = await connect();
+          openedWs = ws_;
           if (!isMounted) {
             await ws_.close();
             return;
           }
 
-          wsRef.current = ws_;
           clearReconnectTimer();
 
           if (onConnected) {
@@ -116,10 +127,15 @@ export const useMihomoWsSubscription = <T>(
             }
           }
 
+          wsRef.current = ws_;
           ws_.addListener(handleMessage);
         } catch (ignoreError) {
+          if (openedWs && wsRef.current !== openedWs) {
+            await openedWs.close().catch(() => {});
+          }
           if (!wsRef.current && isMounted) {
-            timeoutRef.current = setTimeout(connectWs, RECONNECT_DELAY_MS);
+            clearReconnectTimer();
+            timeoutRef.current = setTimeout(connectWs, nextBackoffDelay());
           }
         }
       }
