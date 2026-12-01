@@ -213,16 +213,38 @@ export interface ProxyGoogleCheckResult {
   status: "ok" | "cn_blocked" | "geo_blocked" | "inconclusive" | "unreachable";
   supported: boolean;
   region?: string;
+  probe?: string;
   reason?: string;
   error?: string;
   httpStatus?: number;
   latencyMs: number;
 }
 
-export async function checkProxyGoogleRegion(name: string, timeout?: number) {
+export interface ProxyGoogleCheckOptions {
+  timeout?: number;
+  url?: string;
+  fallbackUrl?: string;
+  crosscheckUrl?: string;
+  regionRegex?: string;
+  blockKeywords?: string;
+}
+
+export async function checkProxyGoogleRegion(
+  name: string,
+  timeoutOrOptions?: number | ProxyGoogleCheckOptions,
+) {
+  const opts =
+    typeof timeoutOrOptions === "number"
+      ? { timeout: timeoutOrOptions }
+      : (timeoutOrOptions ?? {});
   return invoke<ProxyGoogleCheckResult>("check_proxy_google_region", {
     name,
-    timeout,
+    timeout: opts.timeout,
+    url: opts.url,
+    fallbackUrl: opts.fallbackUrl,
+    crosscheckUrl: opts.crosscheckUrl,
+    regionRegex: opts.regionRegex,
+    blockKeywords: opts.blockKeywords,
   });
 }
 

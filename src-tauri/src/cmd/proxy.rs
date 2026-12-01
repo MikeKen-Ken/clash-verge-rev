@@ -70,8 +70,21 @@ pub async fn clear_proxy_group_manual_selection(group: String) -> CmdResult<()> 
 pub async fn check_proxy_google_region(
     name: String,
     timeout: Option<u64>,
+    url: Option<String>,
+    fallback_url: Option<String>,
+    crosscheck_url: Option<String>,
+    region_regex: Option<String>,
+    block_keywords: Option<String>,
 ) -> CmdResult<crate::utils::mihomo_ipc::ProxyGoogleCheckDto> {
-    crate::utils::mihomo_ipc::get_proxy_google_check(&name, timeout.unwrap_or(8000))
+    let options = crate::utils::mihomo_ipc::ProxyGoogleCheckOptions {
+        timeout_ms: timeout.unwrap_or(10000),
+        url,
+        fallback_url,
+        crosscheck_url,
+        region_regex,
+        block_keywords,
+    };
+    crate::utils::mihomo_ipc::get_proxy_google_check(&name, &options)
         .await
         .map_err(|e| e.to_string().into())
 }

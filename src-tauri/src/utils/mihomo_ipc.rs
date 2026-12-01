@@ -55,10 +55,22 @@ pub struct ProxyGoogleCheckDto {
     pub status: String,
     pub supported: bool,
     pub region: Option<String>,
+    #[serde(default)]
+    pub probe: Option<String>,
     pub reason: Option<String>,
     pub error: Option<String>,
     pub http_status: Option<u16>,
     pub latency_ms: u64,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ProxyGoogleCheckOptions {
+    pub timeout_ms: u64,
+    pub url: Option<String>,
+    pub fallback_url: Option<String>,
+    pub crosscheck_url: Option<String>,
+    pub region_regex: Option<String>,
+    pub block_keywords: Option<String>,
 }
 
 pub(crate) async fn build_ipc_client(timeout: Duration) -> Result<(reqwest::Client, HeaderMap)> {
@@ -401,17 +413,37 @@ pub fn is_rules_reload_unsupported(err: &anyhow::Error) -> bool {
     err.to_string().contains("does not support PUT /rules")
 }
 
+fn build_google_check_query_params(options: &ProxyGoogleCheckOptions) -> Vec<(&'static str, String)> {
+    let clamped_timeout = options.timeout_ms.clamp(1500, 20000);
+    let mut query_params = vec![("timeout", clamped_timeout.to_string())];
+    if let Some(ref url) = options.url {
+        query_params.push(("url", url.clone()));
+    }
+    if let Some(ref fallback_url) = options.fallback_url {
+        query_params.push(("fallback_url", fallback_url.clone()));
+    }
+    if let Some(ref crosscheck_url) = options.crosscheck_url {
+        query_params.push(("crosscheck_url", crosscheck_url.clone()));
+    }
+    if let Some(ref region_regex) = options.region_regex {
+        query_params.push(("region_regex", region_regex.clone()));
+    }
+    if let Some(ref block_keywords) = options.block_keywords {
+        query_params.push(("block_keywords", block_keywords.clone()));
+    }
+    query_params
+}
+
 /// GET `/proxies/{name}/google-check?timeout=...` — 对单节点执行一次按需 Google 送中检测。
-pub async fn get_proxy_google_check(name: &str, timeout_ms: u64) -> Result<ProxyGoogleCheckDto> {
-    let clamped_timeout = timeout_ms.clamp(1500, 20000);
+pub async fn get_proxy_google_check(name: &str, options: &ProxyGoogleCheckOptions) -> Result<ProxyGoogleCheckDto> {
+    let clamped_timeout = options.timeout_ms.clamp(1500, 20000);
     let (client, headers) = build_ipc_client(Duration::from_millis(clamped_timeout + 3000)).await?;
-    let url = format!(
-        "http://localhost/proxies/{}/google-check?timeout={clamped_timeout}",
-        encode_path_segment(name)
-    );
+    let url = format!("http://localhost/proxies/{}/google-check", encode_path_segment(name));
+    let query_params = build_google_check_query_params(options);
     let response = client
         .get(url)
         .headers(headers)
+        .query(&query_params)
         .send()
         .await
         .context("send GET /proxies/{name}/google-check")?;
@@ -437,7 +469,9 @@ pub async fn get_proxy_google_check(name: &str, timeout_ms: u64) -> Result<Proxy
 
 #[cfg(test)]
 mod tests {
-    use super::is_rules_reload_unsupported;
+    use super::{
+        ProxyGoogleCheckDto, ProxyGoogleCheckOptions, build_google_check_query_params, is_rules_reload_unsupported,
+    };
 
     #[test]
     fn detects_unsupported_put_rules() {
@@ -445,5 +479,34 @@ mod tests {
         assert!(is_rules_reload_unsupported(&err));
         let other = anyhow::anyhow!("PUT /rules failed: 400 bad yaml");
         assert!(!is_rules_reload_unsupported(&other));
+    }
+
+    #[test]
+    fn builds_google_check_query_preserving_explicit_empty_overrides() {
+        let opts = ProxyGoogleCheckOptions {
+            timeout_ms: 500,
+            url: Some("https://example.com".to_string()),
+            fallback_url: Some(String::new()),
+            crosscheck_url: Some(String::new()),
+            region_regex: Some(r#""region":"([A-Z]{2})""#.to_string()),
+            block_keywords: Some("google.cn".to_string()),
+        };
+        let params = build_google_check_query_params(&opts);
+        assert_eq!(params[0], ("timeout", "1500".to_string()));
+        assert!(params.contains(&("url", "https://example.com".to_string())));
+        assert!(params.contains(&("fallback_url", String::new())));
+        assert!(params.contains(&("crosscheck_url", String::new())));
+        assert!(params.contains(&("region_regex", r#""region":"([A-Z]{2})""#.to_string())));
+        assert!(params.contains(&("block_keywords", "google.cn".to_string())));
+    }
+
+    #[test]
+    fn deserializes_google_check_dto_without_probe_field() {
+        let raw = r#"{"status":"ok","supported":true,"region":"JP","latencyMs":120}"#;
+        let dto: ProxyGoogleCheckDto = serde_json::from_str(raw).expect("deserialize dto");
+        assert_eq!(dto.status, "ok");
+        assert!(dto.supported);
+        assert_eq!(dto.region.as_deref(), Some("JP"));
+        assert_eq!(dto.probe, None);
     }
 }
