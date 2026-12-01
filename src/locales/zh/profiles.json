@@ -4,7 +4,9 @@
       "updateAll": "更新所有订阅",
       "viewRuntimeConfig": "查看运行时订阅",
       "reactivate": "重新激活订阅",
-      "import": "导入"
+      "import": "导入",
+      "filterNoUdp": "过滤无UDP",
+      "filterNoUdpTooltip": "勾选时使用仅含支持 UDP 节点的配置；取消勾选后切换为全部节点配置"
     },
     "batch": {
       "actions": {

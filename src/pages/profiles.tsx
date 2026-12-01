@@ -25,8 +25,10 @@ import { LoadingButton } from "@mui/lab";
 import {
   Box,
   Button,
+  Checkbox,
   Divider,
   FormControl,
+  FormControlLabel,
   Grid,
   IconButton,
   MenuItem,
@@ -78,9 +80,15 @@ import {
 import {
   filterMergeProfileItems,
   generateMergedProfile,
-  isLocalMergeBackup,
+  isHiddenCompanionProfile,
+  isLocalAllMergeProfile,
+  isManagedAllRuntimeSlot,
+  isManagedPrimaryRuntimeSlot,
+  isPrimaryMergeTarget,
   loadMergeInclusionMap,
+  loadUdpFilterEnabled,
   MERGE_INCLUSION_STORAGE_KEY,
+  switchUdpFilterMode,
 } from "@/services/profile-merge";
 import { useThemeMode } from "@/services/states";
 import { debugLog } from "@/utils/debug";
@@ -133,6 +141,9 @@ const ProfilePage = () => {
   );
   const [mergeInclusion, setMergeInclusion] = useState<Record<string, boolean>>(
     loadMergeInclusionMap,
+  );
+  const [udpFilterEnabled, setUdpFilterEnabled] = useState<boolean>(
+    loadUdpFilterEnabled,
   );
 
   // 防止重复切换
@@ -311,15 +322,70 @@ const ProfilePage = () => {
   );
 
   const mergeTargetIndex = useMemo(
-    () =>
-      profileItems.findIndex(
-        (item) => item.type === "local" && !isLocalMergeBackup(item),
-      ),
+    () => profileItems.findIndex(isPrimaryMergeTarget),
     [profileItems],
   );
 
   const firstLocalUid =
     mergeTargetIndex >= 0 ? profileItems[mergeTargetIndex]?.uid : undefined;
+
+  const visibleProfileItems = useMemo(
+    () => profileItems.filter((item) => !isHiddenCompanionProfile(item)),
+    [profileItems],
+  );
+
+  const localAllUid = useMemo(
+    () => profileItems.find(isLocalAllMergeProfile)?.uid,
+    [profileItems],
+  );
+
+  const runtimePrimaryUid = useMemo(
+    () => profileItems.find(isManagedPrimaryRuntimeSlot)?.uid,
+    [profileItems],
+  );
+
+  const runtimeAllUid = useMemo(
+    () => profileItems.find(isManagedAllRuntimeSlot)?.uid,
+    [profileItems],
+  );
+
+  const desiredActiveUid = useMemo(() => {
+    if (
+      runtimePrimaryUid &&
+      (profiles.current === runtimePrimaryUid ||
+        profiles.current === runtimeAllUid)
+    ) {
+      return !udpFilterEnabled && runtimeAllUid
+        ? runtimeAllUid
+        : runtimePrimaryUid;
+    }
+    if (!udpFilterEnabled && localAllUid) {
+      return localAllUid;
+    }
+    return firstLocalUid;
+  }, [
+    firstLocalUid,
+    localAllUid,
+    profiles.current,
+    runtimeAllUid,
+    runtimePrimaryUid,
+    udpFilterEnabled,
+  ]);
+
+  const onToggleUdpFilter = useLockFn(async (checked: boolean) => {
+    setUdpFilterEnabled(checked);
+    try {
+      const switched = await switchUdpFilterMode(checked);
+      setUdpFilterEnabled(loadUdpFilterEnabled());
+      if (switched) {
+        await mutateProfiles();
+        await mutateLogs();
+      }
+    } catch (error) {
+      setUdpFilterEnabled(loadUdpFilterEnabled());
+      showNotice.error(String(error));
+    }
+  });
 
   const onMergeInclusionChange = useLockFn(async (uid: string, included: boolean) => {
     const next = { ...mergeInclusion, [uid]: included };
@@ -647,13 +713,13 @@ const ProfilePage = () => {
     })();
   }, [current, activateProfile, mutateProfiles]);
 
-  // 强制使用第一个 local 作为当前配置
+  // 强制使用当前 UDP 过滤开关对应的本地主配置或隐藏全量配置
   useEffect(() => {
-    if (!firstLocalUid) return;
-    if (profiles.current === firstLocalUid) return;
+    if (!desiredActiveUid) return;
+    if (profiles.current === desiredActiveUid) return;
     if (switchingProfileRef.current) return;
-    void activateProfile(firstLocalUid, false);
-  }, [firstLocalUid, profiles.current, activateProfile]);
+    void activateProfile(desiredActiveUid, false);
+  }, [desiredActiveUid, profiles.current, activateProfile]);
 
   const onEnhance = useLockFn(async (notifySuccess: boolean) => {
     if (switchingProfileRef.current) {
@@ -686,7 +752,16 @@ const ProfilePage = () => {
   });
 
   const onDelete = useLockFn(async (uid: string) => {
-    const wasCurrent = profiles.current === uid;
+    const companionUidToDelete =
+      uid === firstLocalUid
+        ? localAllUid
+        : uid === runtimePrimaryUid
+          ? runtimeAllUid
+          : undefined;
+    const wasCurrent =
+      profiles.current === uid ||
+      (Boolean(companionUidToDelete) &&
+        profiles.current === companionUidToDelete);
     const wasMergeSource =
       mergeTargetIndex >= 0 &&
       profileItems
@@ -695,6 +770,9 @@ const ProfilePage = () => {
     try {
       setActivatings([...(wasCurrent ? currentActivatings() : []), uid]);
       await deleteProfile(uid);
+      if (companionUidToDelete) {
+        await deleteProfile(companionUidToDelete).catch(() => {});
+      }
       if (mergeInclusion[uid] !== undefined) {
         setMergeInclusion((prev) => {
           const next = { ...prev };
@@ -705,7 +783,7 @@ const ProfilePage = () => {
       }
       mutateProfiles();
       mutateLogs();
-      if (wasCurrent && firstLocalUid) {
+      if (wasCurrent && uid !== firstLocalUid && firstLocalUid) {
         await activateProfile(firstLocalUid, false);
       }
       if (wasMergeSource) {
@@ -829,6 +907,7 @@ const ProfilePage = () => {
 
           <RuntimeYamlTransferActions
             onImported={async () => {
+              setUdpFilterEnabled(loadUdpFilterEnabled());
               await mutateProfiles();
               await mutateLogs();
             }}
@@ -851,6 +930,26 @@ const ProfilePage = () => {
           >
             <DataObjectRounded />
           </IconButton>
+
+          <Tooltip title={t("profiles.page.actions.filterNoUdpTooltip")}>
+            <FormControlLabel
+              sx={{ ml: 0, mr: 0.5 }}
+              control={
+                <Checkbox
+                  size="small"
+                  checked={udpFilterEnabled}
+                  onChange={(_, checked) => void onToggleUdpFilter(checked)}
+                />
+              }
+              label={t("profiles.page.actions.filterNoUdp")}
+              slotProps={{
+                typography: {
+                  variant: "body2",
+                  noWrap: true,
+                },
+              }}
+            />
+          </Tooltip>
 
           <Tooltip
             title={`Automatically update remote profiles every ${globalUpdateHours === 168 ? "week" : `${globalUpdateHours} hours`}`}
@@ -989,41 +1088,56 @@ const ProfilePage = () => {
           <Box sx={{ mb: 1.5 }}>
             <Grid container spacing={{ xs: 1, lg: 1 }}>
               <SortableContext
-                items={profileItems.map((x) => {
+                items={visibleProfileItems.map((x) => {
                   return x.uid;
                 })}
               >
-                {profileItems.map((item, index) => (
-                  <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={item.file}>
-                    <ProfileItem
-                      id={item.uid}
-                      selected={firstLocalUid === item.uid}
-                      activating={activatings.includes(item.uid)}
-                      itemData={item}
-                      allowProfileSelect={false}
-                      mergeIncludeEnabled={
-                        item.type === "remote" && index > mergeTargetIndex
-                      }
-                      mergeIncluded={mergeInclusion[item.uid] !== false}
-                      onMergeIncludedChange={(included) =>
-                        onMergeInclusionChange(item.uid, included)
-                      }
-                      onSelect={() => { }}
-                      onEdit={() => viewerRef.current?.edit(item)}
-                      onSave={async (prev, curr) => {
-                        if (prev !== curr && firstLocalUid === item.uid) {
-                          await onEnhance(false);
-                          //  await restartCore();
-                          //   Notice.success(t("settings.feedback.notifications.clash.restartSuccess"), 1000);
+                {visibleProfileItems.map((item) => {
+                  const rawIndex = profileItems.findIndex(
+                    (p) => p.uid === item.uid,
+                  );
+                  const isActivePrimary =
+                    item.uid === firstLocalUid
+                      ? profiles.current === firstLocalUid ||
+                        profiles.current === localAllUid
+                      : item.uid === runtimePrimaryUid
+                        ? profiles.current === runtimePrimaryUid ||
+                          profiles.current === runtimeAllUid
+                        : profiles.current === item.uid;
+                  return (
+                    <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={item.file}>
+                      <ProfileItem
+                        id={item.uid}
+                        selected={isActivePrimary}
+                        activating={activatings.includes(item.uid)}
+                        itemData={item}
+                        allowProfileSelect={false}
+                        mergeIncludeEnabled={
+                          item.type === "remote" &&
+                          mergeTargetIndex >= 0 &&
+                          rawIndex > mergeTargetIndex
                         }
-                      }}
-                      onDelete={() => onDelete(item.uid)}
-                      batchMode={false}
-                      isSelected={false}
-                      onSelectionChange={() => { }}
-                    />
-                  </Grid>
-                ))}
+                        mergeIncluded={mergeInclusion[item.uid] !== false}
+                        onMergeIncludedChange={(included) =>
+                          onMergeInclusionChange(item.uid, included)
+                        }
+                        onSelect={() => { }}
+                        onEdit={() => viewerRef.current?.edit(item)}
+                        onSave={async (prev, curr) => {
+                          if (prev !== curr && firstLocalUid === item.uid) {
+                            await onEnhance(false);
+                            //  await restartCore();
+                            //   Notice.success(t("settings.feedback.notifications.clash.restartSuccess"), 1000);
+                          }
+                        }}
+                        onDelete={() => onDelete(item.uid)}
+                        batchMode={false}
+                        isSelected={false}
+                        onSelectionChange={() => { }}
+                      />
+                    </Grid>
+                  );
+                })}
               </SortableContext>
             </Grid>
           </Box>

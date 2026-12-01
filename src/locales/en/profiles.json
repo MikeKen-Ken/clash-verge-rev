@@ -6,7 +6,9 @@
       "reactivate": "Reactivate Profiles",
       "import": "Import",
       "openDataDir": "Open Clash data directory",
-      "generateMerged": "Generate merged local profile with backup"
+      "generateMerged": "Generate merged local profile with backup",
+      "filterNoUdp": "Filter No-UDP",
+      "filterNoUdpTooltip": "When checked, uses the UDP-supported profile; uncheck to switch to the all-nodes profile"
     },
     "batch": {
       "actions": {
