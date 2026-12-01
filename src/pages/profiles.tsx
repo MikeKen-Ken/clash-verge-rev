@@ -373,6 +373,10 @@ const ProfilePage = () => {
   ]);
 
   const onToggleUdpFilter = useLockFn(async (checked: boolean) => {
+    const prevSwitching = switchingProfileRef.current;
+    if (!prevSwitching) {
+      switchingProfileRef.current = "__udp_filter_toggle__";
+    }
     setUdpFilterEnabled(checked);
     try {
       const switched = await switchUdpFilterMode(checked);
@@ -384,6 +388,10 @@ const ProfilePage = () => {
     } catch (error) {
       setUdpFilterEnabled(loadUdpFilterEnabled());
       showNotice.error(String(error));
+    } finally {
+      if (switchingProfileRef.current === "__udp_filter_toggle__") {
+        switchingProfileRef.current = prevSwitching;
+      }
     }
   });
 

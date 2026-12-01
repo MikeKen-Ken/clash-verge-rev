@@ -7,6 +7,8 @@ import type { IRenderItem } from "./use-render-list";
 
 const VirtuosoFooter = () => <div style={{ height: "8px" }} />;
 
+const VIRTUOSO_COMPONENTS = { Footer: VirtuosoFooter };
+
 const LIST_STYLE: CSSProperties = { height: "100%", width: "100%" };
 
 interface Props {
@@ -101,7 +103,7 @@ export const ProxyVirtuosoList = (props: Props) => {
       scrollerRef={(ref) => {
         setScroller((ref as Element) ?? null);
       }}
-      components={{ Footer: VirtuosoFooter }}
+      components={VIRTUOSO_COMPONENTS}
       initialScrollTop={initialScrollTop}
       computeItemKey={(_index, item) => item.key}
       itemContent={itemContent}

@@ -223,6 +223,8 @@ function ProxyItemMiniInner(props: Props) {
 function miniPropsEqual(prev: Props, next: Props) {
   const a = prev.proxy;
   const b = next.proxy;
+  const aLast = a.history?.[a.history.length - 1];
+  const bLast = b.history?.[b.history.length - 1];
   return (
     prev.selected === next.selected &&
     prev.showManualIcon === next.showManualIcon &&
@@ -240,7 +242,9 @@ function miniPropsEqual(prev: Props, next: Props) {
     a.xudp === b.xudp &&
     a.tfo === b.tfo &&
     a.mptcp === b.mptcp &&
-    a.smux === b.smux
+    a.smux === b.smux &&
+    aLast?.delay === bLast?.delay &&
+    aLast?.time === bLast?.time
   );
 }
 

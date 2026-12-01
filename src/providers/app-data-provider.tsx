@@ -331,14 +331,16 @@ export const AppDataProvider = ({
       }
     };
     void run();
+  }, [proxiesData, refreshProxy]);
 
+  useEffect(() => {
     return () => {
       if (pollingTimerRef.current != null) {
         clearTimeout(pollingTimerRef.current);
         pollingTimerRef.current = null;
       }
     };
-  }, [proxiesData, refreshProxy]);
+  }, []);
 
   // 每次代理数据更新后检查：若至少有一个组的 now 相对「首次加载」初始值变化，或已达最大轮询次数，则停止首次轮询
   useEffect(() => {

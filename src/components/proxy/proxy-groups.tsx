@@ -222,10 +222,13 @@ export const ProxyGroups = (props: Props) => {
     [],
   );
 
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+
   // Selector / URLTest / Fallback 组且 profile 的 current.selected 或 core fixed 与当前 now 一致时显示「手动选择」
   const getManualSelectionForGroup = useCallback(
     (groupName: string): string | undefined => {
-      const group = groups?.find(
+      const group = groupsRef.current?.find(
         (g: { name: string; type: string; now?: string; fixed?: string }) =>
           g.name === groupName,
       );
@@ -244,7 +247,7 @@ export const ProxyGroups = (props: Props) => {
       if (!pinnedName) return undefined;
       return coreNow === pinnedName ? pinnedName : undefined;
     },
-    [groups, current?.selected],
+    [current?.selected],
   );
 
   const availableGroups = useMemo(() => {
@@ -302,12 +305,15 @@ export const ProxyGroups = (props: Props) => {
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollPositionRef = useRef<Record<string, number>>({});
+  const restoredScrollModeRef = useRef<string | null>(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const scrollerRef = useRef<Element | null>(null);
 
-  // 从 localStorage 恢复滚动位置
+  // 仅在切换 mode 后首次有数据时从 localStorage 恢复滚动位置，避免搜索/折叠/刷新时强行跳回
   useEffect(() => {
     if (renderList.length === 0) return;
+    if (restoredScrollModeRef.current === mode) return;
+    restoredScrollModeRef.current = mode;
 
     let restoreTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -393,11 +399,54 @@ export const ProxyGroups = (props: Props) => {
     );
   }, [activeSelectedGroup, availableGroups]);
 
+  const lastEmittedSelectionRef = useRef<{
+    groupName: string;
+    proxyName: string;
+    isManualSelection: boolean;
+    timeout?: number;
+    selectedTimeout?: number;
+  } | null>(null);
+
   useEffect(() => {
     if (!onActiveSelectionChange) return;
 
+    const emitSelection = (
+      next: {
+        groupName: string;
+        proxyName: string;
+        isManualSelection: boolean;
+        group: { timeout?: number; selectedTimeout?: number } | null;
+      } | null,
+    ) => {
+      const prev = lastEmittedSelectionRef.current;
+      if (next === null) {
+        if (prev === null) return;
+        lastEmittedSelectionRef.current = null;
+        onActiveSelectionChange(null);
+        return;
+      }
+      if (
+        prev &&
+        prev.groupName === next.groupName &&
+        prev.proxyName === next.proxyName &&
+        prev.isManualSelection === next.isManualSelection &&
+        prev.timeout === next.group?.timeout &&
+        prev.selectedTimeout === next.group?.selectedTimeout
+      ) {
+        return;
+      }
+      lastEmittedSelectionRef.current = {
+        groupName: next.groupName,
+        proxyName: next.proxyName,
+        isManualSelection: next.isManualSelection,
+        timeout: next.group?.timeout,
+        selectedTimeout: next.group?.selectedTimeout,
+      };
+      onActiveSelectionChange(next);
+    };
+
     if (mode === "direct" || mode === "offline") {
-      onActiveSelectionChange(null);
+      emitSelection(null);
       return;
     }
 
@@ -410,7 +459,7 @@ export const ProxyGroups = (props: Props) => {
         : (activeSelectedGroup ?? defaultRuleGroup ?? null);
 
     if (!targetGroupName) {
-      onActiveSelectionChange(null);
+      emitSelection(null);
       return;
     }
 
@@ -419,17 +468,17 @@ export const ProxyGroups = (props: Props) => {
     );
     const rawNow = groupRecord?.now;
     if (!rawNow) {
-      onActiveSelectionChange(null);
+      emitSelection(null);
       return;
     }
 
     const proxyName = resolveLeafProxyName(rawNow, groupNowMap);
     if (!proxyName || proxyName === "DIRECT" || proxyName === "REJECT") {
-      onActiveSelectionChange(null);
+      emitSelection(null);
       return;
     }
 
-    onActiveSelectionChange({
+    emitSelection({
       groupName: targetGroupName,
       proxyName,
       isManualSelection: getManualSelectionForGroup(targetGroupName) != null,

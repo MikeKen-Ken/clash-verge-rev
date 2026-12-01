@@ -155,7 +155,17 @@ export const useLogData = (isActive = true) => {
     setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
       const buffer: ILogItem[] = [];
-      let batchTimestamp: string | null = null;
+      let lastTimestampSec = -1;
+      let lastTimestampStr = "";
+
+      const getCurrentTimestamp = () => {
+        const sec = Math.floor(Date.now() / 1000);
+        if (sec !== lastTimestampSec) {
+          lastTimestampSec = sec;
+          lastTimestampStr = dayjs(sec * 1000).format("MM-DD HH:mm:ss");
+        }
+        return lastTimestampStr;
+      };
 
       const clearFlushTimer = () => {
         if (flushTimer) {
@@ -170,7 +180,6 @@ export const useLogData = (isActive = true) => {
           return;
         }
         const pendingLogs = buffer.splice(0, buffer.length);
-        batchTimestamp = null;
         next(null, (current) => appendLogs(current, pendingLogs));
         flushTimer = null;
       };
@@ -183,7 +192,6 @@ export const useLogData = (isActive = true) => {
       const clearBuffer = () => {
         clearFlushTimer();
         buffer.length = 0;
-        batchTimestamp = null;
       };
 
       flushRef.current = flushNow;
@@ -206,8 +214,7 @@ export const useLogData = (isActive = true) => {
             ) {
               return;
             }
-            batchTimestamp ??= dayjs().format("MM-DD HH:mm:ss");
-            parsed.time = batchTimestamp;
+            parsed.time = getCurrentTimestamp();
             // Extract process name from payload if not already present
             if (!parsed.processName && parsed.payload) {
               parsed.processName = extractProcessName(parsed.payload);
