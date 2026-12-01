@@ -1,8 +1,9 @@
 import {
   CheckCircleRounded,
+  ChevronRightRounded,
   ErrorRounded,
+  ExpandMoreRounded,
   HelpOutlineRounded,
-  RemoveCircleOutlineRounded,
   SettingsRounded,
   TravelExploreRounded,
   WarningAmberRounded,
@@ -19,12 +20,15 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
+  FormControlLabel,
   LinearProgress,
   List,
   ListItemButton,
   ListItemIcon,
   ListItemText,
   Stack,
+  Switch,
   TextField,
   Typography,
 } from "@mui/material";
@@ -32,29 +36,39 @@ import { useMemo, useState } from "react";
 import useSWR from "swr";
 
 import {
-  buildRecommendedGoogleInclusion,
+  buildGoogleNodeAllowlistFromNodes,
+  loadGoogleNodeAllowlist,
+  saveGoogleNodeAllowlist,
+} from "@/services/google-node-allowlist";
+import {
+  buildNodeKey,
   cancelGoogleRegionCheck,
   DEFAULT_GOOGLE_CHECK_CONFIG,
   getGoogleCheckReport,
+  getRecommendedSelectedNodeKeys,
   type GoogleCheckConfig,
   loadGoogleCheckConfig,
-  type NodeGoogleCheckRecord,
+  loadGoogleCheckLastRunAt,
+  type NodeGoogleCheckItem,
   resetGoogleCheckConfig,
   saveGoogleCheckConfig,
-  type SubscriptionGoogleCheckItem,
 } from "@/services/google-region-check";
 import { showNotice } from "@/services/notice-service";
-import {
-  generateMergedProfile,
-  loadGroupSubscriptionInclusionMap,
-  saveGroupSubscriptionInclusionMap,
-} from "@/services/profile-merge";
+import { generateMergedProfile } from "@/services/profile-merge";
 
 interface Props {
   open: boolean;
   onClose: () => void;
-  onStartCheck: () => void;
+  onStartCheck: (opts?: { onlyRetestFailedOrUntested?: boolean }) => void;
   onApplied?: () => void;
+}
+
+type StatusFilter = "all" | "ok" | "blocked" | "other";
+
+interface SubscriptionNodeGroup {
+  subscriptionUid: string;
+  subscriptionName: string;
+  nodes: NodeGoogleCheckItem[];
 }
 
 const formatTimestamp = (ts: number | null) => {
@@ -72,73 +86,68 @@ const formatTimestamp = (ts: number | null) => {
   }
 };
 
-const getBlockedNodes = (
-  item: SubscriptionGoogleCheckItem,
-): NodeGoogleCheckRecord[] => {
-  if (Array.isArray(item.blockedNodes) && item.blockedNodes.length > 0) {
-    return item.blockedNodes;
-  }
-  return item.blockedNode ? [item.blockedNode] : [];
+const isBlockedStatus = (status: NodeGoogleCheckItem["status"]): boolean =>
+  status === "cn_blocked" || status === "geo_blocked";
+
+const isOtherStatus = (status: NodeGoogleCheckItem["status"]): boolean =>
+  status === "inconclusive" || status === "unreachable";
+
+const matchesFilter = (
+  node: NodeGoogleCheckItem,
+  filter: StatusFilter,
+): boolean => {
+  if (filter === "all") return true;
+  if (filter === "ok") return node.status === "ok";
+  if (filter === "blocked") return isBlockedStatus(node.status);
+  return isOtherStatus(node.status);
 };
 
-const getOkCount = (item: SubscriptionGoogleCheckItem): number =>
-  item.testedNodes.filter((node) => node.result.status === "ok").length;
-
-const getBlockedRegionsText = (
-  blockedNodes: NodeGoogleCheckRecord[],
-): string => {
-  const regions: string[] = [];
-  for (const node of blockedNodes) {
-    const region =
-      node.result.region ||
-      (node.result.status === "cn_blocked" ? "CN" : "受限");
-    if (!regions.includes(region)) {
-      regions.push(region);
-    }
-  }
-  return regions.length > 0 ? ` · ${regions.join(", ")}` : "";
-};
-
-const renderStatusChip = (item: SubscriptionGoogleCheckItem) => {
-  const blockedNodes = getBlockedNodes(item);
-  const blockedCount = blockedNodes.length;
-  const okCount = getOkCount(item);
-  const conclusiveCount = okCount + blockedCount;
-  const regionSuffix = getBlockedRegionsText(blockedNodes);
-
-  switch (item.status) {
-    case "blocked":
-      return (
-        <Chip
-          size="small"
-          color="error"
-          icon={<ErrorRounded />}
-          label={`送中 (${blockedCount}/${conclusiveCount || blockedCount}${regionSuffix})`}
-        />
-      );
-    case "partial":
-      return (
-        <Chip
-          size="small"
-          color="warning"
-          variant="outlined"
-          icon={<WarningAmberRounded />}
-          label={`部分异常 (${blockedCount}/${conclusiveCount}${regionSuffix})`}
-        />
-      );
+const renderNodeStatusChip = (node: NodeGoogleCheckItem) => {
+  const region = node.result?.region;
+  const latency = node.result?.latencyMs;
+  switch (node.status) {
     case "ok": {
-      const regions =
-        item.okRegions.length > 0 ? ` (${item.okRegions.join(", ")})` : "";
+      const details = [region || "OK", latency ? `${latency}ms` : ""]
+        .filter(Boolean)
+        .join(", ");
       return (
         <Chip
           size="small"
           color="success"
           variant="outlined"
           icon={<CheckCircleRounded />}
-          label={`正常${regions}`}
+          label={`正常 (${details})`}
         />
       );
     }
+    case "cn_blocked":
+      return (
+        <Chip
+          size="small"
+          color="error"
+          icon={<ErrorRounded />}
+          label={`送中 (${region || "CN"})`}
+        />
+      );
+    case "geo_blocked":
+      return (
+        <Chip
+          size="small"
+          color="warning"
+          icon={<WarningAmberRounded />}
+          label={`地区受限 (${region || "受限"})`}
+        />
+      );
+    case "inconclusive":
+      return (
+        <Chip
+          size="small"
+          color="default"
+          variant="outlined"
+          icon={<HelpOutlineRounded />}
+          label="无法判定"
+        />
+      );
     case "unreachable":
       return (
         <Chip
@@ -146,57 +155,14 @@ const renderStatusChip = (item: SubscriptionGoogleCheckItem) => {
           color="default"
           variant="outlined"
           icon={<HelpOutlineRounded />}
-          label="不可达"
+          label="超时/不可达"
         />
       );
     case "running":
       return <Chip size="small" color="info" label="检测中…" />;
-    case "pending":
-      return <Chip size="small" variant="outlined" label="等待中" />;
     default:
-      return (
-        <Chip
-          size="small"
-          variant="outlined"
-          icon={<RemoveCircleOutlineRounded />}
-          label="无可测节点"
-        />
-      );
+      return <Chip size="small" variant="outlined" label="等待中" />;
   }
-};
-
-const formatItemDetail = (item: SubscriptionGoogleCheckItem): string => {
-  if (item.testedNodes.length === 0) {
-    return item.candidateCount === 0
-      ? "无符合 Google 地区的候选节点（已自动跳过 🇭🇰/🇷🇺 等地区）"
-      : `候选节点 ${item.candidateCount} 个`;
-  }
-
-  const blockedCount = getBlockedNodes(item).length;
-  const okCount = getOkCount(item);
-
-  const summary = item.testedNodes
-    .map(({ proxyName, result }) => {
-      if (result.status === "ok") {
-        return `${proxyName} (${result.region || "OK"}, ${result.latencyMs}ms)`;
-      }
-      if (result.status === "cn_blocked") {
-        return `${proxyName} (送中:${result.region || "CN"})`;
-      }
-      if (result.status === "geo_blocked") {
-        return `${proxyName} (地区受限:${result.region || "受限"})`;
-      }
-      if (result.status === "inconclusive") {
-        return `${proxyName} (无法判定)`;
-      }
-      return `${proxyName} (超时)`;
-    })
-    .join(" · ");
-
-  if (blockedCount > 0) {
-    return `已测 ${item.testedNodes.length} 个（${blockedCount} 不可用 / ${okCount} 正常）：${summary}`;
-  }
-  return `已测 ${item.testedNodes.length} 个：${summary}`;
 };
 
 const isValidHttpUrl = (value: string): boolean => {
@@ -219,6 +185,7 @@ const validateGoogleCheckConfig = (
   const crosscheckUrl = draft.crosscheckUrl.trim();
   const regionRegex = draft.regionRegex.trim();
   const blockKeywords = draft.blockKeywords.trim();
+  const intervalHours = Number(draft.autoCheckIntervalHours);
 
   if (!isValidHttpUrl(url)) {
     return {
@@ -248,6 +215,16 @@ const validateGoogleCheckConfig = (
       };
     }
   }
+  if (
+    !Number.isFinite(intervalHours) ||
+    intervalHours < 1 ||
+    intervalHours > 168
+  ) {
+    return {
+      ok: false,
+      error: "定时检测间隔须为 1–168 小时之间的整数",
+    };
+  }
 
   return {
     ok: true,
@@ -257,6 +234,9 @@ const validateGoogleCheckConfig = (
       crosscheckUrl,
       regionRegex,
       blockKeywords,
+      autoCheckEnabled: Boolean(draft.autoCheckEnabled),
+      autoCheckIntervalHours: Math.round(intervalHours),
+      autoApplyOnSchedule: Boolean(draft.autoApplyOnSchedule),
     },
   };
 };
@@ -273,54 +253,102 @@ const GoogleCheckDialogBody = ({
   const [userOverrides, setUserOverrides] = useState<Record<string, boolean>>(
     {},
   );
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>(
+    {},
+  );
   const [applying, setApplying] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [configDraft, setConfigDraft] = useState<GoogleCheckConfig>(() =>
     loadGoogleCheckConfig(),
   );
   const [configError, setConfigError] = useState<string | null>(null);
+  const [allowlistActive, setAllowlistActive] = useState(() =>
+    Boolean(loadGoogleNodeAllowlist()?.enabled),
+  );
 
-  const savedInclusion = useMemo(() => loadGroupSubscriptionInclusionMap(), []);
-
-  const recommendedGoogleMap = useMemo(() => {
-    if (!report) return savedInclusion.Google ?? {};
-    return buildRecommendedGoogleInclusion(report, savedInclusion);
-  }, [report, savedInclusion]);
-
-  const isIncluded = (uid: string) =>
-    userOverrides[uid] !== undefined
-      ? userOverrides[uid]
-      : recommendedGoogleMap[uid] !== false;
-
-  const stats = useMemo(() => {
-    const items = report?.items ?? [];
-    const total = items.length;
-    const completed = items.filter(
-      (i) => i.status !== "pending" && i.status !== "running",
-    ).length;
-    const blocked = items.filter((i) => i.status === "blocked").length;
-    const partial = items.filter((i) => i.status === "partial").length;
-    const ok = items.filter((i) => i.status === "ok").length;
-    const unreachable = items.filter((i) => i.status === "unreachable").length;
-    return { total, completed, blocked, partial, ok, unreachable };
+  const recommendedKeys = useMemo(() => {
+    if (!report) return new Set<string>();
+    return getRecommendedSelectedNodeKeys(report);
   }, [report]);
 
-  const handleToggle = (uid: string) => {
-    const current = isIncluded(uid);
-    setUserOverrides((prev) => ({ ...prev, [uid]: !current }));
-  };
-
-  const handleApplyRecommendation = () => {
-    setUserOverrides({});
-  };
-
-  const handleIncludeAllOk = () => {
-    if (!report) return;
-    const next: Record<string, boolean> = {};
-    for (const item of report.items) {
-      next[item.uid] = item.status !== "blocked";
+  const isNodeSelected = (node: NodeGoogleCheckItem) => {
+    const key = buildNodeKey(node);
+    if (userOverrides[key] !== undefined) {
+      return userOverrides[key];
     }
-    setUserOverrides(next);
+    return recommendedKeys.has(key);
+  };
+
+  const stats = useMemo(() => {
+    const nodes = report?.nodes ?? [];
+    const total = nodes.length;
+    const completed = nodes.filter(
+      (n) => n.status !== "pending" && n.status !== "running",
+    ).length;
+    const ok = nodes.filter((n) => n.status === "ok").length;
+    const blocked = nodes.filter((n) => isBlockedStatus(n.status)).length;
+    const other = nodes.filter((n) => isOtherStatus(n.status)).length;
+    return { total, completed, ok, blocked, other };
+  }, [report]);
+
+  const groupedSubscriptions = useMemo<SubscriptionNodeGroup[]>(() => {
+    const nodes = report?.nodes ?? [];
+    const groups: SubscriptionNodeGroup[] = [];
+    const byUid = new Map<string, SubscriptionNodeGroup>();
+    for (const node of nodes) {
+      let group = byUid.get(node.subscriptionUid);
+      if (!group) {
+        group = {
+          subscriptionUid: node.subscriptionUid,
+          subscriptionName: node.subscriptionName,
+          nodes: [],
+        };
+        byUid.set(node.subscriptionUid, group);
+        groups.push(group);
+      }
+      group.nodes.push(node);
+    }
+    return groups;
+  }, [report]);
+
+  const selectedNodes = useMemo(() => {
+    const nodes = report?.nodes ?? [];
+    return nodes.filter((node) => {
+      const key = buildNodeKey(node);
+      if (userOverrides[key] !== undefined) {
+        return userOverrides[key];
+      }
+      return recommendedKeys.has(key);
+    });
+  }, [report, userOverrides, recommendedKeys]);
+
+  const handleToggleNode = (node: NodeGoogleCheckItem) => {
+    const key = buildNodeKey(node);
+    const current = isNodeSelected(node);
+    setUserOverrides((prev) => ({ ...prev, [key]: !current }));
+  };
+
+  const handleToggleGroup = (group: SubscriptionNodeGroup) => {
+    const allSelected =
+      group.nodes.length > 0 &&
+      group.nodes.every((node) => isNodeSelected(node));
+    const nextValue = !allSelected;
+    setUserOverrides((prev) => {
+      const next = { ...prev };
+      for (const node of group.nodes) {
+        next[buildNodeKey(node)] = nextValue;
+      }
+      return next;
+    });
+  };
+
+  const handleToggleCollapse = (uid: string) => {
+    setCollapsedSubs((prev) => ({ ...prev, [uid]: !prev[uid] }));
+  };
+
+  const handleKeepOkOnly = () => {
+    setUserOverrides({});
   };
 
   const commitConfigDraft = (notifySuccess: boolean): boolean => {
@@ -334,7 +362,7 @@ const GoogleCheckDialogBody = ({
     const saved = saveGoogleCheckConfig(validation.cleaned);
     setConfigDraft(saved);
     if (notifySuccess) {
-      showNotice.success("检测网页配置已保存");
+      showNotice.success("检测与定时配置已保存");
     }
     return true;
   };
@@ -343,57 +371,56 @@ const GoogleCheckDialogBody = ({
     const defaults = resetGoogleCheckConfig();
     setConfigDraft(defaults);
     setConfigError(null);
-    showNotice.info("已恢复默认检测网页配置");
+    showNotice.info("已恢复默认检测与定时配置");
   };
 
-  const handleTriggerCheck = () => {
+  const handleTriggerCheck = (onlyRetestFailedOrUntested: boolean) => {
     if (!commitConfigDraft(false)) {
       return;
     }
-    setUserOverrides({});
-    onStartCheck();
+    if (!onlyRetestFailedOrUntested) {
+      setUserOverrides({});
+    }
+    onStartCheck(
+      onlyRetestFailedOrUntested
+        ? { onlyRetestFailedOrUntested: true }
+        : undefined,
+    );
   };
 
   const handleApplyAndMerge = async () => {
     if (!report) return;
-    const currentAll = loadGroupSubscriptionInclusionMap();
-    const nextGoogle: Record<string, boolean> = {
-      ...(currentAll.Google ?? {}),
-    };
-
-    for (const item of report.items) {
-      if (isIncluded(item.uid)) {
-        delete nextGoogle[item.uid];
-      } else {
-        nextGoogle[item.uid] = false;
-      }
-    }
-
-    if (
-      report.items.length > 0 &&
-      report.items.every((item) => nextGoogle[item.uid] === false)
-    ) {
-      showNotice.error("Google 组至少需要保留 1 个参与合并的订阅");
+    if (selectedNodes.length === 0) {
+      showNotice.error("Google 组至少需要保留 1 个通过检测的节点");
       return;
-    }
-
-    const nextAll = { ...currentAll };
-    if (Object.keys(nextGoogle).length > 0) {
-      nextAll.Google = nextGoogle;
-    } else {
-      delete nextAll.Google;
     }
 
     setApplying(true);
     try {
-      await saveGroupSubscriptionInclusionMap(nextAll);
+      saveGoogleNodeAllowlist(buildGoogleNodeAllowlistFromNodes(selectedNodes));
+      setAllowlistActive(true);
       await generateMergedProfile();
       onApplied?.();
       onClose();
     } catch (err: any) {
       showNotice.error(
-        `应用 Google 分组过滤失败：${String(err?.message || err)}`,
+        `应用节点白名单到 Google 组失败：${String(err?.message || err)}`,
       );
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleClearAllowlist = async () => {
+    setApplying(true);
+    try {
+      saveGoogleNodeAllowlist(null);
+      setAllowlistActive(false);
+      await generateMergedProfile();
+      showNotice.success("已清除节点白名单，Google 组恢复按订阅全量收录");
+      onApplied?.();
+    } catch (err: any) {
+      showNotice.error(`清除节点白名单失败：${String(err?.message || err)}`);
     } finally {
       setApplying(false);
     }
@@ -401,6 +428,15 @@ const GoogleCheckDialogBody = ({
 
   const progress =
     stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
+  const lastAutoRunAt = loadGoogleCheckLastRunAt();
+  const nextAutoRunAt =
+    configDraft.autoCheckEnabled && lastAutoRunAt > 0
+      ? lastAutoRunAt +
+        Math.max(1, Math.round(configDraft.autoCheckIntervalHours || 24)) *
+          60 *
+          60 *
+          1000
+      : 0;
 
   return (
     <>
@@ -414,11 +450,12 @@ const GoogleCheckDialogBody = ({
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <TravelExploreRounded color="primary" fontSize="small" />
-          <span>Google 送中检测结果</span>
+          <span>Google 节点级送中检测</span>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           {report?.finishedAt && !report.running && (
             <Typography variant="caption" color="text.secondary">
+              {report.triggeredBy === "scheduled" ? "定时检测 · " : ""}
               {formatTimestamp(report.finishedAt)}
             </Typography>
           )}
@@ -429,7 +466,7 @@ const GoogleCheckDialogBody = ({
             onClick={() => setConfigOpen((prev) => !prev)}
             disabled={Boolean(report?.running)}
           >
-            检测网页配置
+            检测与定时配置
           </Button>
         </Box>
       </DialogTitle>
@@ -447,7 +484,7 @@ const GoogleCheckDialogBody = ({
             }}
           >
             <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-              检测网页与自定义规则（保存即生效，无需重新打包）
+              定时后台检测与匿名网页配置（保存即生效，无需重新打包）
             </Typography>
             <Typography
               variant="caption"
@@ -455,9 +492,8 @@ const GoogleCheckDialogBody = ({
               display="block"
               sx={{ mb: 1.5 }}
             >
-              全部请求以纯匿名无痕方式发起（不携带任何个人账号
-              Cookie/Token）。若未来目标页面改版，可直接在此修改 URL
-              或匹配规则。
+              全部检测均以纯匿名无痕方式发起（不携带任何个人账号
+              Cookie/Token），避免触发账号风控。
             </Typography>
 
             {configError && (
@@ -467,6 +503,73 @@ const GoogleCheckDialogBody = ({
             )}
 
             <Stack spacing={1.25}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1.5}
+                alignItems={{ xs: "flex-start", sm: "center" }}
+              >
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      checked={configDraft.autoCheckEnabled}
+                      onChange={(_, checked) =>
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          autoCheckEnabled: checked,
+                        }))
+                      }
+                    />
+                  }
+                  label="开启后台定时匿名检测"
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label="检测间隔（小时）"
+                  value={configDraft.autoCheckIntervalHours}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      autoCheckIntervalHours: Number(e.target.value),
+                    }))
+                  }
+                  disabled={!configDraft.autoCheckEnabled}
+                  slotProps={{ htmlInput: { min: 1, max: 168 } }}
+                  sx={{ width: 160 }}
+                />
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      checked={configDraft.autoApplyOnSchedule}
+                      onChange={(_, checked) =>
+                        setConfigDraft((prev) => ({
+                          ...prev,
+                          autoApplyOnSchedule: checked,
+                        }))
+                      }
+                    />
+                  }
+                  disabled={!configDraft.autoCheckEnabled}
+                  label="完成后自动更新 Google 组"
+                />
+              </Stack>
+
+              <Typography variant="caption" color="text.secondary">
+                {lastAutoRunAt > 0
+                  ? `上次完成：${formatTimestamp(lastAutoRunAt)}${
+                      nextAutoRunAt > 0
+                        ? ` · 下次预计：${formatTimestamp(nextAutoRunAt)}`
+                        : ""
+                    }`
+                  : configDraft.autoCheckEnabled
+                    ? "尚未执行过定时检测，将在应用运行期间按间隔自动触发"
+                    : "后台定时检测已关闭"}
+              </Typography>
+
+              <Divider />
+
               <TextField
                 size="small"
                 fullWidth
@@ -552,14 +655,14 @@ const GoogleCheckDialogBody = ({
         {!report ? (
           <Box sx={{ py: 4, textAlign: "center" }}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              暂无检测记录，点击下方按钮开始对当前参与合并的订阅进行按需检测。
+              将对当前「Google」组已启用订阅中的所有非受限地区节点逐个进行纯匿名检测，仅实测通过的节点才会加入「Google」组。
             </Typography>
             <Button
               variant="contained"
               startIcon={<TravelExploreRounded />}
-              onClick={handleTriggerCheck}
+              onClick={() => handleTriggerCheck(false)}
             >
-              立即检测 Google 送中
+              立即全量检测节点
             </Button>
           </Box>
         ) : (
@@ -578,10 +681,12 @@ const GoogleCheckDialogBody = ({
                     alignItems: "center",
                     justifyContent: "space-between",
                     mb: 0.75,
+                    gap: 1,
                   }}
                 >
                   <Typography variant="body2" color="text.secondary">
-                    正在匿名抽样检测订阅（{stats.completed}/{stats.total}）…
+                    正在纯匿名检测节点（{stats.completed}/{stats.total} · 正常{" "}
+                    {stats.ok} / 送中 {stats.blocked} / 不可达 {stats.other}）…
                   </Typography>
                   <Button
                     size="small"
@@ -612,46 +717,53 @@ const GoogleCheckDialogBody = ({
                 >
                   <Chip
                     size="small"
-                    color="error"
-                    variant={stats.blocked > 0 ? "filled" : "outlined"}
-                    label={`送中 ${stats.blocked}`}
+                    clickable
+                    label={`全部 ${stats.total}`}
+                    color={statusFilter === "all" ? "primary" : "default"}
+                    variant={statusFilter === "all" ? "filled" : "outlined"}
+                    onClick={() => setStatusFilter("all")}
                   />
-                  {stats.partial > 0 && (
-                    <Chip
-                      size="small"
-                      color="warning"
-                      variant="outlined"
-                      label={`部分异常 ${stats.partial}`}
-                    />
-                  )}
                   <Chip
                     size="small"
-                    color="success"
-                    variant="outlined"
+                    clickable
                     label={`正常 ${stats.ok}`}
+                    color="success"
+                    variant={statusFilter === "ok" ? "filled" : "outlined"}
+                    onClick={() => setStatusFilter("ok")}
                   />
-                  {stats.unreachable > 0 && (
+                  <Chip
+                    size="small"
+                    clickable
+                    label={`送中/受限 ${stats.blocked}`}
+                    color="error"
+                    variant={statusFilter === "blocked" ? "filled" : "outlined"}
+                    onClick={() => setStatusFilter("blocked")}
+                  />
+                  {stats.other > 0 && (
                     <Chip
                       size="small"
-                      variant="outlined"
-                      label={`不可达 ${stats.unreachable}`}
+                      clickable
+                      label={`不可达/未定 ${stats.other}`}
+                      color={statusFilter === "other" ? "primary" : "default"}
+                      variant={statusFilter === "other" ? "filled" : "outlined"}
+                      onClick={() => setStatusFilter("other")}
                     />
                   )}
                 </Stack>
 
-                <Stack direction="row" spacing={0.5}>
-                  <Button size="small" onClick={handleApplyRecommendation}>
-                    按推荐排除送中
+                <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                  <Button size="small" onClick={handleKeepOkOnly}>
+                    仅保留通过节点
                   </Button>
-                  <Button size="small" onClick={handleIncludeAllOk}>
-                    恢复正常订阅
+                  <Button size="small" onClick={() => handleTriggerCheck(true)}>
+                    仅重测异常/未测
                   </Button>
                   <Button
                     size="small"
                     variant="outlined"
-                    onClick={handleTriggerCheck}
+                    onClick={() => handleTriggerCheck(false)}
                   >
-                    重新检测
+                    全部重测
                   </Button>
                 </Stack>
               </Box>
@@ -663,93 +775,216 @@ const GoogleCheckDialogBody = ({
               display="block"
               sx={{ mb: 1 }}
             >
-              采用纯匿名 Gemini 地区探针（Google Play 回退 + YouTube
-              半送中交叉校验）。下方勾选 = 保留在「Google」组，取消勾选 =
-              从「Google」组排除；仅部分节点异常的订阅默认保留以便手动决定。
+              严格白名单模式：检测范围来自「Google
+              组已勾选订阅」，应用后仅保留下方勾选且通过的节点，订阅更新出现未测新节点不会自动放行。
             </Typography>
 
-            <List
-              dense
-              sx={{
-                maxHeight: 360,
-                overflowY: "auto",
-                border: 1,
-                borderColor: "divider",
-                borderRadius: 1,
-              }}
-            >
-              {report.items.map((item) => {
-                const checked = isIncluded(item.uid);
-                return (
-                  <ListItemButton
-                    key={item.uid}
-                    dense
-                    disabled={report.running}
-                    onClick={() => handleToggle(item.uid)}
-                    sx={{ alignItems: "flex-start", py: 1 }}
-                  >
-                    <ListItemIcon sx={{ minWidth: 36, mt: 0.25 }}>
-                      <Checkbox
-                        edge="start"
-                        size="small"
-                        checked={checked}
-                        disabled={report.running}
-                        tabIndex={-1}
-                        disableRipple
-                      />
-                    </ListItemIcon>
-                    <ListItemText
-                      primary={
+            {groupedSubscriptions.length === 0 ? (
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ py: 3, textAlign: "center" }}
+              >
+                当前没有符合 Google 地区的候选节点。
+              </Typography>
+            ) : (
+              <Box
+                sx={{
+                  maxHeight: 380,
+                  overflowY: "auto",
+                  border: 1,
+                  borderColor: "divider",
+                  borderRadius: 1,
+                }}
+              >
+                {groupedSubscriptions.map((group, groupIndex) => {
+                  const groupSelectedCount = group.nodes.filter((n) =>
+                    isNodeSelected(n),
+                  ).length;
+                  const groupOkCount = group.nodes.filter(
+                    (n) => n.status === "ok",
+                  ).length;
+                  const groupBlockedCount = group.nodes.filter((n) =>
+                    isBlockedStatus(n.status),
+                  ).length;
+                  const visibleNodes = group.nodes.filter((n) =>
+                    matchesFilter(n, statusFilter),
+                  );
+                  if (statusFilter !== "all" && visibleNodes.length === 0) {
+                    return null;
+                  }
+                  const collapsed = Boolean(
+                    collapsedSubs[group.subscriptionUid],
+                  );
+                  const allGroupSelected =
+                    group.nodes.length > 0 &&
+                    groupSelectedCount === group.nodes.length;
+                  const someGroupSelected =
+                    groupSelectedCount > 0 &&
+                    groupSelectedCount < group.nodes.length;
+
+                  return (
+                    <Box key={group.subscriptionUid}>
+                      {groupIndex > 0 && <Divider />}
+                      <Box
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          px: 1,
+                          py: 0.5,
+                          bgcolor: "action.hover",
+                        }}
+                      >
                         <Box
                           sx={{
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 1,
+                            minWidth: 0,
                           }}
                         >
+                          <Button
+                            size="small"
+                            sx={{ minWidth: 28, p: 0.25 }}
+                            onClick={() =>
+                              handleToggleCollapse(group.subscriptionUid)
+                            }
+                          >
+                            {collapsed ? (
+                              <ChevronRightRounded fontSize="small" />
+                            ) : (
+                              <ExpandMoreRounded fontSize="small" />
+                            )}
+                          </Button>
+                          <Checkbox
+                            size="small"
+                            checked={allGroupSelected}
+                            indeterminate={someGroupSelected}
+                            disabled={report.running}
+                            onChange={() => handleToggleGroup(group)}
+                          />
                           <Typography
                             variant="body2"
                             fontWeight={600}
                             noWrap
-                            sx={{ minWidth: 0 }}
+                            sx={{ cursor: "pointer" }}
+                            onClick={() =>
+                              handleToggleCollapse(group.subscriptionUid)
+                            }
                           >
-                            {item.name}
+                            {group.subscriptionName}
                           </Typography>
-                          {renderStatusChip(item)}
                         </Box>
-                      }
-                      secondary={formatItemDetail(item)}
-                      secondaryTypographyProps={{
-                        variant: "caption",
-                        sx: {
-                          display: "block",
-                          mt: 0.25,
-                          wordBreak: "break-word",
-                        },
-                      }}
-                    />
-                  </ListItemButton>
-                );
-              })}
-            </List>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ flexShrink: 0, ml: 1 }}
+                        >
+                          已选 {groupSelectedCount} / 正常 {groupOkCount} / 送中{" "}
+                          {groupBlockedCount} / 总 {group.nodes.length}
+                        </Typography>
+                      </Box>
+
+                      <Collapse in={!collapsed}>
+                        <List dense disablePadding>
+                          {visibleNodes.map((node) => {
+                            const checked = isNodeSelected(node);
+                            const reasonText =
+                              node.status !== "ok" &&
+                              node.status !== "pending" &&
+                              node.status !== "running"
+                                ? node.result?.reason || node.result?.error
+                                : undefined;
+
+                            return (
+                              <ListItemButton
+                                key={buildNodeKey(node)}
+                                dense
+                                disabled={report.running}
+                                onClick={() => handleToggleNode(node)}
+                                sx={{ pl: 4, py: 0.5 }}
+                              >
+                                <ListItemIcon sx={{ minWidth: 32 }}>
+                                  <Checkbox
+                                    edge="start"
+                                    size="small"
+                                    checked={checked}
+                                    disabled={report.running}
+                                    tabIndex={-1}
+                                    disableRipple
+                                  />
+                                </ListItemIcon>
+                                <ListItemText
+                                  primary={
+                                    <Box
+                                      sx={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: 1,
+                                      }}
+                                    >
+                                      <Typography
+                                        variant="body2"
+                                        noWrap
+                                        sx={{ minWidth: 0 }}
+                                      >
+                                        {node.proxyName}
+                                      </Typography>
+                                      {renderNodeStatusChip(node)}
+                                    </Box>
+                                  }
+                                  secondary={reasonText}
+                                  secondaryTypographyProps={{
+                                    variant: "caption",
+                                    noWrap: true,
+                                  }}
+                                />
+                              </ListItemButton>
+                            );
+                          })}
+                        </List>
+                      </Collapse>
+                    </Box>
+                  );
+                })}
+              </Box>
+            )}
           </>
         )}
       </DialogContent>
 
-      <DialogActions>
-        <Button onClick={onClose} disabled={applying}>
-          关闭
-        </Button>
-        {report && !report.running && report.items.length > 0 && (
-          <LoadingButton
-            variant="contained"
-            loading={applying}
-            onClick={() => void handleApplyAndMerge()}
-          >
-            应用到 Google 组并合并
-          </LoadingButton>
-        )}
+      <DialogActions sx={{ justifyContent: "space-between", px: 2 }}>
+        <Typography variant="caption" color="text.secondary">
+          {report
+            ? `已选 ${selectedNodes.length} / ${report.nodes.length} 个节点（严格白名单）`
+            : allowlistActive
+              ? "当前已启用节点白名单"
+              : "尚未启用节点白名单"}
+        </Typography>
+        <Stack direction="row" spacing={1}>
+          {allowlistActive && (
+            <Button
+              color="warning"
+              disabled={applying || Boolean(report?.running)}
+              onClick={() => void handleClearAllowlist()}
+            >
+              清除白名单
+            </Button>
+          )}
+          <Button onClick={onClose} disabled={applying}>
+            关闭
+          </Button>
+          {report && !report.running && report.nodes.length > 0 && (
+            <LoadingButton
+              variant="contained"
+              loading={applying}
+              onClick={() => void handleApplyAndMerge()}
+            >
+              应用选中节点到 Google 组并合并
+            </LoadingButton>
+          )}
+        </Stack>
       </DialogActions>
     </>
   );

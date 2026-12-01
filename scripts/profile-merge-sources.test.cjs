@@ -610,3 +610,87 @@ test("resolveActiveProfileVariantUid follows UDP filter mode and active companio
     "sub_remote",
   );
 });
+
+test("buildMergedYamlVariant applies strict GoogleNodeAllowlist and survives custom-clash-script with safe empty fallback", () => {
+  const { mod, storage } = loadProfileMerge();
+  const allowlistLoader = createLoader(
+    {},
+    { localStorage: storage, window: { localStorage: storage } },
+  );
+  const allowlistMod = allowlistLoader("src/services/google-node-allowlist.ts");
+
+  const targetYaml = jsYaml.load(makeTargetBaseYaml());
+  const clashScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+
+  const proxies = [
+    {
+      name: "🇯🇵 机场A 01",
+      type: "ss",
+      server: "192.0.2.10",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+    },
+    {
+      name: "🇺🇸 机场A 02",
+      type: "ss",
+      server: "192.0.2.11",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+    },
+    {
+      name: "🇸🇬 机场A 03",
+      type: "ss",
+      server: "192.0.2.12",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+    },
+  ];
+
+  // Only allow 🇯🇵 机场A 01 (tested OK); 🇺🇸 is blocked and 🇸🇬 is untested new node
+  const allowlist = allowlistMod.buildGoogleNodeAllowlistFromNodes([
+    {
+      proxyName: "🇯🇵 机场A 01",
+      fingerprint: allowlistMod.buildGoogleNodeFingerprint(proxies[0]),
+    },
+  ]);
+
+  const yamlText = mod.buildMergedYamlVariant(
+    targetYaml,
+    proxies,
+    {},
+    allowlist,
+  );
+  const parsed = jsYaml.load(yamlText);
+  const clashMain = vm.runInNewContext(`${clashScriptSource}\nmain;`, {
+    console,
+  });
+  const enhanced = clashMain(parsed);
+
+  const autoGroup = enhanced["proxy-groups"].find((g) => g.name === "Auto");
+  const googleGroup = enhanced["proxy-groups"].find((g) => g.name === "Google");
+  assert.deepEqual(Array.from(autoGroup.proxies), [
+    "🇯🇵 机场A 01",
+    "🇺🇸 机场A 02",
+    "🇸🇬 机场A 03",
+  ]);
+  assert.deepEqual(Array.from(googleGroup.proxies), ["🇯🇵 机场A 01"]);
+
+  // Safety fallback: if allowlist matches 0 nodes, fall back to subscription-filtered nodes instead of empty group
+  const emptyMatchAllowlist = allowlistMod.buildGoogleNodeAllowlistFromNodes([
+    { proxyName: "nonexistent", fingerprint: "ss|203.0.113.250:443" },
+  ]);
+  const fallbackYaml = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, emptyMatchAllowlist),
+  );
+  const fallbackGoogle = fallbackYaml["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.deepEqual(Array.from(fallbackGoogle.proxies), [
+    "🇯🇵 机场A 01",
+    "🇺🇸 机场A 02",
+    "🇸🇬 机场A 03",
+  ]);
+});

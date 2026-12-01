@@ -24,6 +24,7 @@ import { SWRConfig } from "swr";
 import { BaseErrorBoundary } from "@/components/base";
 import { LogDataProvider } from "@/providers/log-data-provider";
 import { AutoUpdateBridge } from "@/components/layout/auto-update-bridge";
+import { GoogleCheckSchedulerBridge } from "@/components/layout/google-check-scheduler-bridge";
 import { LayoutItem } from "@/components/layout/layout-item";
 import { NoticeManager } from "@/components/layout/notice-manager";
 import { SidebarBrand } from "@/components/layout/sidebar-brand";
@@ -274,6 +275,7 @@ const Layout = () => {
         <CloseAllDelayCheckBridge />
         <FallbackSwitchNotifyBridge />
         <AutoUpdateBridge />
+        <GoogleCheckSchedulerBridge />
         {/* 左侧底部窗口控制按钮 */}
         <NoticeManager position={verge?.notice_position} />
         <div

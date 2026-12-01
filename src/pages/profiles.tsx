@@ -342,24 +342,33 @@ const ProfilePage = () => {
 
   const googleCheckRunning = Boolean(googleCheckReport?.running);
   const googleBlockedCount =
-    googleCheckReport?.items.filter((item) => item.status === "blocked")
-      .length ?? 0;
+    googleCheckReport?.nodes.filter(
+      (node) => node.status === "cn_blocked" || node.status === "geo_blocked",
+    ).length ?? 0;
 
-  const handleStartGoogleCheck = useCallback(() => {
-    if (googleCheckRunning) {
-      setGoogleCheckDialogOpen(true);
-      return;
-    }
-    void runGoogleRegionCheck()
-      .then((report) => {
-        if (!report.aborted) {
-          setGoogleCheckDialogOpen(true);
-        }
+  const handleStartGoogleCheck = useCallback(
+    (opts?: { onlyRetestFailedOrUntested?: boolean }) => {
+      if (googleCheckRunning) {
+        setGoogleCheckDialogOpen(true);
+        return;
+      }
+      void runGoogleRegionCheck({
+        triggeredBy: "manual",
+        onlyRetestFailedOrUntested: opts?.onlyRetestFailedOrUntested,
       })
-      .catch((err) => {
-        showNotice.error(`Google 送中检测失败：${String(err?.message || err)}`);
-      });
-  }, [googleCheckRunning]);
+        .then((report) => {
+          if (!report.aborted) {
+            setGoogleCheckDialogOpen(true);
+          }
+        })
+        .catch((err) => {
+          showNotice.error(
+            `Google 送中检测失败：${String(err?.message || err)}`,
+          );
+        });
+    },
+    [googleCheckRunning],
+  );
 
   // distinguish type
   const profileItems = useMemo(
@@ -1003,7 +1012,7 @@ const ProfilePage = () => {
             size="small"
             color={googleCheckRunning ? "primary" : "inherit"}
             title={t("profiles.page.actions.googleRegionCheck")}
-            onClick={handleStartGoogleCheck}
+            onClick={() => handleStartGoogleCheck()}
           >
             {googleCheckRunning ? (
               <CircularProgress size={18} color="inherit" />

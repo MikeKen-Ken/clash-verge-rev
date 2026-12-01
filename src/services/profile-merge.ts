@@ -13,6 +13,11 @@ import {
   readProfileFile,
   saveProfileFile,
 } from "@/services/cmds";
+import {
+  type GoogleNodeAllowlist,
+  isProxyAllowedByGoogleAllowlist,
+  loadGoogleNodeAllowlist,
+} from "@/services/google-node-allowlist";
 import { showNotice } from "@/services/notice-service";
 import {
   isoCodeToFlag,
@@ -74,22 +79,40 @@ export function filterProxyNamesForGroup(
   groupName: string,
   proxies: Record<string, any>[],
   groupInclusion: GroupSubscriptionInclusionMap,
+  googleAllowlist: GoogleNodeAllowlist | null = null,
 ): string[] {
   const allNames = proxies.map((p) => String(p.name));
   const rules = groupInclusion[groupName];
-  if (!rules || !Object.values(rules).some((v) => v === false)) {
-    return allNames;
-  }
-  const filtered = proxies
-    .filter((proxy) => {
-      const uid = (proxy as Record<PropertyKey, unknown>)[
-        MERGE_SOURCE_UID_SYMBOL
-      ];
-      return typeof uid !== "string" || rules[uid] !== false;
-    })
-    .map((proxy) => String(proxy.name));
+  const hasSubExclusions = Boolean(
+    rules && Object.values(rules).some((v) => v === false),
+  );
 
-  if (filtered.length > 0) return filtered;
+  const subFilteredProxies = hasSubExclusions
+    ? proxies.filter((proxy) => {
+        const uid = (proxy as Record<PropertyKey, unknown>)[
+          MERGE_SOURCE_UID_SYMBOL
+        ];
+        return typeof uid !== "string" || rules[uid] !== false;
+      })
+    : proxies;
+
+  const subFilteredNames = subFilteredProxies.map((proxy) =>
+    String(proxy.name),
+  );
+
+  if (groupName === "Google" && googleAllowlist?.enabled) {
+    const nodeFiltered = subFilteredProxies.filter((proxy) =>
+      isProxyAllowedByGoogleAllowlist(proxy, googleAllowlist),
+    );
+    if (nodeFiltered.length > 0) {
+      return nodeFiltered.map((proxy) => String(proxy.name));
+    }
+    debugLog(
+      "[ProfileMerge] Google node allowlist matched 0 nodes; falling back to subscription-filtered nodes",
+    );
+  }
+
+  if (subFilteredNames.length > 0) return subFilteredNames;
   return allNames.length > 0 ? allNames : ["DIRECT"];
 }
 
@@ -575,6 +598,7 @@ export const buildMergedYamlVariant = (
   baseYaml: Record<string, any>,
   proxies: Record<string, any>[],
   groupInclusion: GroupSubscriptionInclusionMap = {},
+  googleAllowlist: GoogleNodeAllowlist | null = null,
 ): string => {
   const cloned = YAML.load(
     YAML.dump(baseYaml, { lineWidth: -1, noRefs: true }),
@@ -593,10 +617,14 @@ export const buildMergedYamlVariant = (
       "Auto",
       proxies,
       groupInclusion,
+      null,
     );
   }
 
   const dynamicGroupNames = new Set<string>();
+  if (googleAllowlist?.enabled) {
+    dynamicGroupNames.add("Google");
+  }
   for (const [groupName, rules] of Object.entries(groupInclusion)) {
     if (
       groupName !== "Auto" &&
@@ -624,6 +652,7 @@ export const buildMergedYamlVariant = (
       groupName,
       proxies,
       groupInclusion,
+      googleAllowlist,
     );
     const existing = profileGroups.find((g) => g?.name === groupName);
     if (existing && typeof existing === "object") {
@@ -756,15 +785,18 @@ async function runGenerateMergedProfile(
     }
 
     const groupInclusion = loadGroupSubscriptionInclusionMap();
+    const googleAllowlist = loadGoogleNodeAllowlist();
     const udpText = buildMergedYamlVariant(
       targetYaml,
       udpSortedProxies,
       groupInclusion,
+      googleAllowlist,
     );
     const allText = buildMergedYamlVariant(
       targetYaml,
       allSortedProxies,
       groupInclusion,
+      googleAllowlist,
     );
 
     await rotateLocalBackups(targetRaw);
