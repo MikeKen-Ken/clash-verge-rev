@@ -3,8 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 /** 与 connection-table.tsx 中 useLocalStorage 键名一致 */
 export const CONNECTION_TABLE_ORDER_KEY = "connection-table-order";
 export const CONNECTION_TABLE_VISIBILITY_KEY = "connection-table-visibility";
+export const GROUP_SUBSCRIPTION_INCLUSION_KEY =
+  "profiles.groupSubscriptionInclusion";
 
 export type ConnectionTableVisibility = Record<string, boolean>;
+export type GroupSubscriptionInclusionMap = Record<
+  string,
+  Record<string, boolean>
+>;
 
 export interface ConnectionTableUiState {
   order: string[] | null;
@@ -81,7 +87,84 @@ export async function applyConnectionTableUiFromBackupFile() {
   }
 }
 
-/** 创建任意备份前调用，确保 zip 包含最新连接表 UI 状态 */
+export function normalizeGroupSubscriptionInclusion(
+  raw: unknown,
+): GroupSubscriptionInclusionMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const normalized: GroupSubscriptionInclusionMap = {};
+  for (const [groupName, subs] of Object.entries(raw)) {
+    const trimmedGroup = groupName.trim();
+    if (
+      !trimmedGroup ||
+      !subs ||
+      typeof subs !== "object" ||
+      Array.isArray(subs)
+    ) {
+      continue;
+    }
+    const excluded: Record<string, boolean> = {};
+    for (const [uid, included] of Object.entries(subs)) {
+      if (uid.trim() && included === false) {
+        excluded[uid] = false;
+      }
+    }
+    if (Object.keys(excluded).length > 0) {
+      normalized[trimmedGroup] = excluded;
+    }
+  }
+  return normalized;
+}
+
+export function readGroupSubscriptionInclusionFromStorage(): GroupSubscriptionInclusionMap {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(GROUP_SUBSCRIPTION_INCLUSION_KEY);
+    if (!raw) return {};
+    return normalizeGroupSubscriptionInclusion(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function writeGroupSubscriptionInclusionToStorage(
+  inclusion: GroupSubscriptionInclusionMap,
+): void {
+  if (typeof localStorage === "undefined") return;
+  const normalized = normalizeGroupSubscriptionInclusion(inclusion);
+  localStorage.setItem(
+    GROUP_SUBSCRIPTION_INCLUSION_KEY,
+    JSON.stringify(normalized),
+  );
+}
+
+/** 将各策略组订阅排除状态同步到磁盘，供备份 zip 打包 */
+export async function syncGroupSubscriptionInclusionToBackupFile(
+  inclusion?: GroupSubscriptionInclusionMap,
+) {
+  const normalized = normalizeGroupSubscriptionInclusion(
+    inclusion ?? readGroupSubscriptionInclusionFromStorage(),
+  );
+  await invoke<void>("save_group_subscription_inclusion", {
+    inclusion: normalized,
+  });
+}
+
+/** 从磁盘读取还原后的策略组订阅勾选状态并写回 localStorage */
+export async function applyGroupSubscriptionInclusionFromBackupFile() {
+  const state = await invoke<GroupSubscriptionInclusionMap | null>(
+    "get_group_subscription_inclusion",
+  );
+  if (state != null) {
+    writeGroupSubscriptionInclusionToStorage(state);
+  }
+}
+
+/** 创建任意备份前调用，确保 zip 包含最新 UI 状态 */
 export async function prepareBackupUiPreferences() {
-  await syncConnectionTableUiToBackupFile();
+  await Promise.all([
+    syncConnectionTableUiToBackupFile(),
+    syncGroupSubscriptionInclusionToBackupFile(),
+  ]);
 }

@@ -56,6 +56,7 @@ import { selectNodeForGroup } from "@/services/proxy-select-node";
 import { closeConnectionsExcludingDirect } from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
 
+import { GroupSubscriptionDialog } from "../profile/group-subscription-dialog";
 import { ScrollTopButton } from "../layout/scroll-top-button";
 
 import { ProxyChain } from "./proxy-chain";
@@ -171,6 +172,23 @@ export const ProxyGroups = (props: Props) => {
   const { proxies: proxiesData } = useAppData();
   const { current } = useProfiles();
   const groups = proxiesData?.groups;
+  const [subDialogGroup, setSubDialogGroup] = useState<string | null>(null);
+  const dynamicGroupNames = useMemo(() => {
+    const names: string[] = [];
+    for (const g of groups ?? []) {
+      const t = String(g?.type ?? "").toLowerCase();
+      if (
+        typeof g?.name === "string" &&
+        g.name &&
+        t &&
+        t !== "select" &&
+        t !== "selector"
+      ) {
+        names.push(g.name);
+      }
+    }
+    return names;
+  }, [groups]);
 
   // 使用核心返回的 group.now 标记每个组当前使用的节点
   const selectedByGroup = useMemo((): Map<string, string> => {
@@ -584,6 +602,9 @@ export const ProxyGroups = (props: Props) => {
       getSelectedForGroup={getSelectedForGroup}
       getDisplayNowForGroup={getDisplayNowForGroup}
       getManualSelectionForGroup={getManualSelectionForGroup}
+      onConfigureGroupSubscriptions={
+        isChainMode ? undefined : setSubDialogGroup
+      }
     />
   );
 
@@ -1196,6 +1217,12 @@ export const ProxyGroups = (props: Props) => {
           {delayCheckBusyWarning.message}
         </Alert>
       </Snackbar>
+      <GroupSubscriptionDialog
+        open={subDialogGroup !== null}
+        initialGroup={subDialogGroup ?? undefined}
+        availableGroups={dynamicGroupNames}
+        onClose={() => setSubDialogGroup(null)}
+      />
     </div>
   );
 };

@@ -1,17 +1,19 @@
 import {
   ExpandLessRounded,
   ExpandMoreRounded,
+  TuneRounded,
 } from "@mui/icons-material";
-import { useEffect } from "react";
 import {
   alpha,
   Box,
   Chip,
+  IconButton,
   ListItemButton,
   ListItemText,
   Tooltip,
   styled,
 } from "@mui/material";
+import { useEffect } from "react";
 
 import { useIconCache } from "@/hooks/use-icon-cache";
 import { useVerge } from "@/hooks/use-verge";
@@ -28,14 +30,21 @@ interface Props {
     group: { name: string; now?: string | null },
     useNameAsLabel?: boolean,
   ) => string;
+  onConfigureGroupSubscriptions?: (groupName: string) => void;
 }
 
 export const ProxyGroupHeader = ({
   item,
   onHeadState,
   getDisplayNowForGroup,
+  onConfigureGroupSubscriptions,
 }: Props) => {
   const { group, headState } = item;
+  const groupTypeLower = String(group.type ?? "").toLowerCase();
+  const canConfigureGroupSubscriptions =
+    Boolean(onConfigureGroupSubscriptions) &&
+    groupTypeLower !== "select" &&
+    groupTypeLower !== "selector";
   const { verge } = useVerge();
   const enable_group_icon = verge?.enable_group_icon ?? true;
   const mode = useThemeMode();
@@ -151,11 +160,29 @@ export const ProxyGroupHeader = ({
         slotProps={{
           secondary: {
             component: "div",
-            sx: { display: "flex", alignItems: "center", color: "text.secondary" },
+            sx: {
+              display: "flex",
+              alignItems: "center",
+              color: "text.secondary",
+            },
           },
         }}
       />
       <Box sx={{ display: "flex", alignItems: "center" }}>
+        {canConfigureGroupSubscriptions && (
+          <Tooltip title="配置该组包含的订阅" arrow>
+            <IconButton
+              size="small"
+              sx={{ mr: 0.5 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onConfigureGroupSubscriptions?.(group.name);
+              }}
+            >
+              <TuneRounded fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        )}
         <Chip
           size="small"
           label={`${group.all.length}`}

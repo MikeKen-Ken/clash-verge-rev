@@ -16,3 +16,17 @@ pub async fn save_connection_table_ui(order: Vec<String>, visibility: HashMap<St
 pub async fn get_connection_table_ui() -> CmdResult<ConnectionTableUiState> {
     feat::get_connection_table_ui().await.stringify_err()
 }
+
+/// 将各策略组独立的订阅排除状态写入磁盘，供备份打包
+#[tauri::command]
+pub async fn save_group_subscription_inclusion(inclusion: HashMap<String, HashMap<String, bool>>) -> CmdResult<()> {
+    feat::save_group_subscription_inclusion(inclusion)
+        .await
+        .stringify_err()
+}
+
+/// 读取已持久化的策略组订阅勾选状态（还原备份后由前端写回 localStorage）
+#[tauri::command]
+pub async fn get_group_subscription_inclusion() -> CmdResult<Option<HashMap<String, HashMap<String, bool>>>> {
+    feat::get_group_subscription_inclusion().await.stringify_err()
+}

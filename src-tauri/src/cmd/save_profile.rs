@@ -18,19 +18,21 @@ pub async fn save_profile_file(index: String, file_data: Option<String>) -> CmdR
     let backup_trigger = match index.as_str() {
         "Merge" => Some(AutoBackupTrigger::GlobalMerge),
         "Script" => Some(AutoBackupTrigger::GlobalScript),
+        "MergeScript" => Some(AutoBackupTrigger::GlobalMergeScript),
         _ => Some(AutoBackupTrigger::ProfileChange),
     };
 
     // 在异步操作前获取必要元数据并释放锁
-    let (rel_path, is_merge_file, is_script_file) = {
+    let (rel_path, is_merge_file, is_merge_script, is_script_file) = {
         let profiles = Config::profiles().await;
         let profiles_guard = profiles.latest_arc();
         let item = profiles_guard.get_item(&index).stringify_err()?;
         let itype = item.itype.as_deref();
         let is_merge = itype == Some("merge") || index == "Merge";
+        let is_merge_script = itype == Some("merge_script") || index == "MergeScript";
         let is_script = itype == Some("script") || index == "Script";
         let path = item.file.clone().ok_or("file field is null")?;
-        (path, is_merge, is_script)
+        (path, is_merge, is_merge_script, is_script)
     };
 
     // 读取原始内容（在释放profiles_guard后进行）
@@ -52,14 +54,17 @@ pub async fn save_profile_file(index: String, file_data: Option<String>) -> CmdR
     logging!(
         info,
         Type::Config,
-        "[cmd配置save] 开始验证配置文件: {}, merge={}, script={}",
+        "[cmd配置save] 开始验证配置文件: {}, merge={}, merge_script={}, script={}",
         file_path_str,
         is_merge_file,
+        is_merge_script,
         is_script_file
     );
 
     let changes_applied = if is_merge_file {
         handle_merge_file(&file_path_str, &file_path, &original_content).await?
+    } else if is_merge_script {
+        handle_merge_script_file(&file_path_str, &file_path, &original_content).await?
     } else if is_script_file {
         handle_script_file(&file_path_str, &file_path, &original_content).await?
     } else {
@@ -132,6 +137,33 @@ async fn handle_merge_file(
             restore_original(file_path, original_content).await?;
             let result = (false, error_msg.clone());
             crate::cmd::validate::handle_yaml_validation_notice(&result, "合并配置文件");
+            Err(error_msg.into())
+        }
+        Err(e) => {
+            logging!(error, Type::Config, "[cmd配置save] 验证过程发生错误: {}", e);
+            restore_original(file_path, original_content).await?;
+            Err(e.to_string().into())
+        }
+    }
+}
+
+async fn handle_merge_script_file(
+    file_path_str: &str,
+    file_path: &std::path::Path,
+    original_content: &str,
+) -> CmdResult<bool> {
+    logging!(info, Type::Config, "[cmd配置save] 检测到merge_script文件，仅进行脚本语法验证");
+
+    match CoreConfigValidator::validate_config_file(file_path_str, None).await {
+        Ok((true, _)) => {
+            logging!(info, Type::Config, "[cmd配置save] merge_script文件语法验证通过");
+            Ok(true)
+        }
+        Ok((false, error_msg)) => {
+            logging!(warn, Type::Config, "[cmd配置save] merge_script文件验证失败: {}", error_msg);
+            restore_original(file_path, original_content).await?;
+            let result = (false, error_msg.to_owned());
+            crate::cmd::validate::handle_script_validation_notice(&result, "合并脚本文件");
             Err(error_msg.into())
         }
         Err(e) => {

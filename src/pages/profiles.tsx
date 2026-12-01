@@ -20,6 +20,7 @@ import {
   FolderOpenRounded,
   RefreshRounded,
   TextSnippetOutlined,
+  TuneRounded,
 } from "@mui/icons-material";
 import { LoadingButton } from "@mui/lab";
 import {
@@ -48,6 +49,7 @@ import useSWR, { mutate } from "swr";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
 
 import { BasePage, BaseStyledTextField, DialogRef } from "@/components/base";
+import { GroupSubscriptionDialog } from "@/components/profile/group-subscription-dialog";
 import { ProfileItem } from "@/components/profile/profile-item";
 import { ProfileMore } from "@/components/profile/profile-more";
 import {
@@ -80,6 +82,7 @@ import {
 import {
   filterMergeProfileItems,
   generateMergedProfile,
+  getMergeScriptLogs,
   isHiddenCompanionProfile,
   isLocalAllMergeProfile,
   isManagedAllRuntimeSlot,
@@ -311,9 +314,14 @@ const ProfilePage = () => {
     "getRuntimeLogs",
     getRuntimeLogs,
   );
+  const { data: mergeScriptLogs = [] } = useSWR(
+    "mergeScriptLogs",
+    getMergeScriptLogs,
+  );
 
   const viewerRef = useRef<ProfileViewerRef>(null);
   const configRef = useRef<DialogRef>(null);
+  const [groupSubDialogOpen, setGroupSubDialogOpen] = useState(false);
 
   // distinguish type
   const profileItems = useMemo(
@@ -939,6 +947,15 @@ const ProfilePage = () => {
             <DataObjectRounded />
           </IconButton>
 
+          <IconButton
+            size="small"
+            color="inherit"
+            title={t("profiles.page.actions.groupSubscriptions")}
+            onClick={() => setGroupSubDialogOpen(true)}
+          >
+            <TuneRounded />
+          </IconButton>
+
           <Tooltip title={t("profiles.page.actions.filterNoUdpTooltip")}>
             <FormControlLabel
               sx={{ ml: 0, mr: 0.5 }}
@@ -1156,10 +1173,10 @@ const ProfilePage = () => {
           ></Divider>
           <Box sx={{ mt: 1.5, mb: "10px" }}>
             <Grid container spacing={{ xs: 1, lg: 1 }}>
-              <Grid size={{ xs: 12, sm: 6, md: 6, lg: 6 }}>
+              <Grid size={{ xs: 12, sm: 4, md: 4, lg: 4 }}>
                 <ProfileMore id="Merge" />
               </Grid>
-              <Grid size={{ xs: 12, sm: 6, md: 6, lg: 6 }}>
+              <Grid size={{ xs: 12, sm: 4, md: 4, lg: 4 }}>
                 <ProfileMore
                   id="Script"
                   logInfo={chainLogs["Script"]}
@@ -1167,6 +1184,9 @@ const ProfilePage = () => {
                     await mutateLogs();
                   }}
                 />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 4, md: 4, lg: 4 }}>
+                <ProfileMore id="MergeScript" logInfo={mergeScriptLogs} />
               </Grid>
             </Grid>
           </Box>
@@ -1185,6 +1205,10 @@ const ProfilePage = () => {
         }}
       />
       <ConfigViewer ref={configRef} />
+      <GroupSubscriptionDialog
+        open={groupSubDialogOpen}
+        onClose={() => setGroupSubDialogOpen(false)}
+      />
     </BasePage>
   );
 };

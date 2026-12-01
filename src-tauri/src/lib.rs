@@ -248,6 +248,8 @@ mod app_init {
             cmd::restore_webdav_backup,
             cmd::save_connection_table_ui,
             cmd::get_connection_table_ui,
+            cmd::save_group_subscription_inclusion,
+            cmd::get_group_subscription_inclusion,
             cmd::get_session_rules,
             cmd::add_session_rule,
             cmd::remove_session_rule,

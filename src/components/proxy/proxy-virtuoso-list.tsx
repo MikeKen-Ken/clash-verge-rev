@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type CSSProperties, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 
 import { ProxyRender } from "./proxy-render";
@@ -32,6 +38,7 @@ interface Props {
     useNameAsLabel?: boolean,
   ) => string;
   getManualSelectionForGroup?: (groupName: string) => string | undefined;
+  onConfigureGroupSubscriptions?: (groupName: string) => void;
 }
 
 /**
@@ -52,6 +59,7 @@ export const ProxyVirtuosoList = (props: Props) => {
     getSelectedForGroup,
     getDisplayNowForGroup,
     getManualSelectionForGroup,
+    onConfigureGroupSubscriptions,
   } = props;
 
   const [scroller, setScroller] = useState<Element | null>(null);
@@ -78,6 +86,7 @@ export const ProxyVirtuosoList = (props: Props) => {
         getSelectedForGroup={getSelectedForGroup}
         getDisplayNowForGroup={getDisplayNowForGroup}
         getManualSelectionForGroup={getManualSelectionForGroup}
+        onConfigureGroupSubscriptions={onConfigureGroupSubscriptions}
       />
     ),
     [
@@ -89,6 +98,7 @@ export const ProxyVirtuosoList = (props: Props) => {
       getSelectedForGroup,
       getDisplayNowForGroup,
       getManualSelectionForGroup,
+      onConfigureGroupSubscriptions,
     ],
   );
 

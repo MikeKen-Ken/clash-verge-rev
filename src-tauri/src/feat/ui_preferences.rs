@@ -14,6 +14,9 @@ pub struct UiPreferences {
     /// 仅记录隐藏列（field -> false），与前端 VisibilityState 一致
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_table_visibility: Option<HashMap<String, bool>>,
+    /// 按策略组记录订阅勾选状态（groupName -> { profileUid -> false }）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_subscription_inclusion: Option<HashMap<String, HashMap<String, bool>>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -32,6 +35,10 @@ fn prefs_has_data(prefs: &UiPreferences) -> bool {
             .connection_table_visibility
             .as_ref()
             .is_some_and(|v| !v.is_empty())
+        || prefs
+            .group_subscription_inclusion
+            .as_ref()
+            .is_some_and(|m| !m.is_empty())
 }
 
 async fn read_ui_preferences(path: &Path) -> Result<UiPreferences> {
@@ -72,6 +79,38 @@ pub async fn get_connection_table_ui() -> Result<ConnectionTableUiState> {
         order: prefs.connection_table_order.filter(|order| !order.is_empty()),
         visibility: prefs.connection_table_visibility,
     })
+}
+
+pub async fn save_group_subscription_inclusion(inclusion: HashMap<String, HashMap<String, bool>>) -> Result<()> {
+    let cleaned: HashMap<String, HashMap<String, bool>> = inclusion
+        .into_iter()
+        .filter_map(|(group, subs)| {
+            let trimmed_group = group.trim().to_string();
+            if trimmed_group.is_empty() {
+                return None;
+            }
+            let excluded: HashMap<String, bool> = subs
+                .into_iter()
+                .filter(|(uid, included)| !uid.trim().is_empty() && !*included)
+                .collect();
+            if excluded.is_empty() {
+                None
+            } else {
+                Some((trimmed_group, excluded))
+            }
+        })
+        .collect();
+
+    let path = ui_preferences_path()?;
+    let mut prefs = read_ui_preferences(&path).await?;
+    prefs.group_subscription_inclusion = if cleaned.is_empty() { None } else { Some(cleaned) };
+    write_ui_preferences(&path, &prefs).await
+}
+
+pub async fn get_group_subscription_inclusion() -> Result<Option<HashMap<String, HashMap<String, bool>>>> {
+    let path = ui_preferences_path()?;
+    let prefs = read_ui_preferences(&path).await?;
+    Ok(prefs.group_subscription_inclusion)
 }
 
 pub async fn ui_preferences_backup_path() -> Result<Option<PathBuf>> {

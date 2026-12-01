@@ -33,6 +33,7 @@ pub enum AutoBackupTrigger {
     Scheduled,
     GlobalMerge,
     GlobalScript,
+    GlobalMergeScript,
     ProfileChange,
 }
 
@@ -42,6 +43,7 @@ impl AutoBackupTrigger {
             Self::Scheduled => "scheduled",
             Self::GlobalMerge => "merge",
             Self::GlobalScript => "script",
+            Self::GlobalMergeScript => "merge-script",
             Self::ProfileChange => "profile",
         }
     }

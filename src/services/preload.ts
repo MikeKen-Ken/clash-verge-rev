@@ -1,11 +1,10 @@
 import { getVergeConfig } from "./cmds";
-import { applyConnectionTableUiFromBackupFile } from "./ui-preferences-backup";
+import { cacheLanguage, FALLBACK_LANGUAGE, initializeLanguage } from "./i18n";
 import { flushConnectivityPersistenceSync } from "./proxy-connectivity-sync";
 import {
-  cacheLanguage,
-  FALLBACK_LANGUAGE,
-  initializeLanguage,
-} from "./i18n";
+  applyConnectionTableUiFromBackupFile,
+  applyGroupSubscriptionInclusionFromBackupFile,
+} from "./ui-preferences-backup";
 
 let vergeConfigCache: IVergeConfig | null | undefined;
 
@@ -70,6 +69,7 @@ export const preloadLanguage = async (
 export const preloadUiPreferences = async () => {
   try {
     await applyConnectionTableUiFromBackupFile();
+    await applyGroupSubscriptionInclusionFromBackupFile();
   } catch (error) {
     console.warn("[preload.ts] Failed to load UI preferences:", error);
   }

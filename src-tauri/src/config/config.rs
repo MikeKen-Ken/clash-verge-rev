@@ -88,7 +88,7 @@ impl Config {
         Ok(())
     }
 
-    // Ensure "Merge" and "Script" profile items exist, adding them if missing.
+    // Ensure "Merge", "Script", and "MergeScript" profile items exist, adding them if missing.
     async fn ensure_default_profile_items() -> Result<()> {
         let profiles = Self::profiles().await;
         if profiles.latest_arc().get_item("Merge").is_err() {
@@ -98,6 +98,10 @@ impl Config {
         if profiles.latest_arc().get_item("Script").is_err() {
             let script_item = &mut PrfItem::from_script(Some("Script".into()))?;
             profiles_append_item_safe(script_item).await?;
+        }
+        if profiles.latest_arc().get_item("MergeScript").is_err() {
+            let merge_script_item = &mut PrfItem::from_merge_script(Some("MergeScript".into()))?;
+            profiles_append_item_safe(merge_script_item).await?;
         }
         Ok(())
     }

@@ -473,6 +473,25 @@ impl PrfItem {
         })
     }
 
+    /// ## MergeScript type (profile merge)
+    /// create the global merge script item executed during subscription merging
+    pub fn from_merge_script(uid: Option<String>) -> Result<Self> {
+        let id = if let Some(uid) = uid {
+            uid
+        } else {
+            help::get_uid("ms").into()
+        };
+        let file = format!("{id}.js").into();
+        Ok(Self {
+            uid: Some(id),
+            itype: Some("merge_script".into()),
+            file: Some(file),
+            updated: Some(chrono::Local::now().timestamp() as usize),
+            file_data: Some(tmpl::ITEM_MERGE_SCRIPT.into()),
+            ..Default::default()
+        })
+    }
+
     /// ## Rules type (enhance)
     pub fn from_rules() -> Result<Self> {
         let uid = help::get_uid("r").into();

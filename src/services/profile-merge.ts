@@ -15,13 +15,19 @@ import {
 } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 import {
+  isoCodeToFlag,
   resolveFlag,
+  resolveRegionFlag,
   sortProxiesByConnectivity,
 } from "@/services/proxy-region-sort";
 import {
-  isHttpsWebdavUrl,
-  isWebdavConfigured,
-} from "@/services/webdav-status";
+  type GroupSubscriptionInclusionMap,
+  normalizeGroupSubscriptionInclusion,
+  readGroupSubscriptionInclusionFromStorage,
+  syncGroupSubscriptionInclusionToBackupFile,
+  writeGroupSubscriptionInclusionToStorage,
+} from "@/services/ui-preferences-backup";
+import { isHttpsWebdavUrl, isWebdavConfigured } from "@/services/webdav-status";
 import { debugLog } from "@/utils/debug";
 
 const TRAFFIC_NODE_REGEX = /剩余流量|套餐到期|traffic|expire/i;
@@ -38,6 +44,269 @@ const MANAGED_RUNTIME_ALL_DESC = "Managed WebDAV runtime YAML slot (all nodes)";
 
 export const MERGE_INCLUSION_STORAGE_KEY = "profiles.mergeInclusion";
 export const UDP_FILTER_STORAGE_KEY = "profiles.udpFilterEnabled";
+export const MERGE_SCRIPT_UID = "MergeScript";
+export const MERGE_SOURCE_UID_SYMBOL = Symbol("mergeSourceUid");
+export type { GroupSubscriptionInclusionMap };
+const MERGE_SCRIPT_LOGS_STORAGE_KEY = "profiles.mergeScriptLogs";
+const MAX_MERGE_SCRIPT_LOGS = 500;
+const PLACEHOLDER_CREDENTIAL_REGEX = /^(?:null|none)$/i;
+
+export function loadGroupSubscriptionInclusionMap(): GroupSubscriptionInclusionMap {
+  return readGroupSubscriptionInclusionFromStorage();
+}
+
+export async function saveGroupSubscriptionInclusionMap(
+  map: GroupSubscriptionInclusionMap,
+): Promise<void> {
+  const normalized = normalizeGroupSubscriptionInclusion(map);
+  writeGroupSubscriptionInclusionToStorage(normalized);
+  try {
+    await syncGroupSubscriptionInclusionToBackupFile(normalized);
+  } catch (err) {
+    debugLog(
+      "[ProfileMerge] sync group subscription inclusion failed",
+      String(err),
+    );
+  }
+}
+
+export function filterProxyNamesForGroup(
+  groupName: string,
+  proxies: Record<string, any>[],
+  groupInclusion: GroupSubscriptionInclusionMap,
+): string[] {
+  const allNames = proxies.map((p) => String(p.name));
+  const rules = groupInclusion[groupName];
+  if (!rules || !Object.values(rules).some((v) => v === false)) {
+    return allNames;
+  }
+  const filtered = proxies
+    .filter((proxy) => {
+      const uid = (proxy as Record<PropertyKey, unknown>)[
+        MERGE_SOURCE_UID_SYMBOL
+      ];
+      return typeof uid !== "string" || rules[uid] !== false;
+    })
+    .map((proxy) => String(proxy.name));
+
+  if (filtered.length > 0) return filtered;
+  return allNames.length > 0 ? allNames : ["DIRECT"];
+}
+
+export interface MergeSourceInput {
+  uid: string;
+  name: string;
+  desc: string;
+  proxies: Record<string, any>[];
+}
+
+export interface MergeScriptHelpers {
+  resolveFlag: typeof resolveFlag;
+  resolveRegionFlag: typeof resolveRegionFlag;
+  isoCodeToFlag: typeof isoCodeToFlag;
+  isValidProxyNode: (proxy: any) => boolean;
+  isUdpSupportedProxy: (proxy: any) => boolean;
+  buildName: typeof buildGeneratedName;
+  ensureUniqueName: typeof ensureUniqueName;
+  sanitizeProxy: typeof sanitizeMergedProxy;
+}
+
+export type MergeScriptLogEntry = [string, string];
+
+let mergeScriptLogsCache: MergeScriptLogEntry[] | null = null;
+
+export const sanitizeMergedProxy = (
+  proxy: Record<string, any>,
+  generatedName: string,
+): Record<string, any> => {
+  const sanitized: Record<string, any> = {
+    ...proxy,
+    name: generatedName,
+  };
+  const type = String(sanitized.type || "").toLowerCase();
+  if (type === "http" || type === "socks5") {
+    if (
+      typeof sanitized.username === "string" &&
+      PLACEHOLDER_CREDENTIAL_REGEX.test(sanitized.username.trim())
+    ) {
+      delete sanitized.username;
+    }
+    if (
+      typeof sanitized.password === "string" &&
+      PLACEHOLDER_CREDENTIAL_REGEX.test(sanitized.password.trim())
+    ) {
+      delete sanitized.password;
+    }
+  }
+  return sanitized;
+};
+
+export function getMergeScriptLogs(): MergeScriptLogEntry[] {
+  if (mergeScriptLogsCache) return mergeScriptLogsCache;
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(MERGE_SCRIPT_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const normalized = parsed.filter(
+      (entry): entry is MergeScriptLogEntry =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "string",
+    );
+    mergeScriptLogsCache = normalized;
+    return normalized;
+  } catch {
+    return [];
+  }
+}
+
+export function saveMergeScriptLogs(entries: MergeScriptLogEntry[]): void {
+  const bounded = entries.slice(-MAX_MERGE_SCRIPT_LOGS);
+  mergeScriptLogsCache = bounded;
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(
+        MERGE_SCRIPT_LOGS_STORAGE_KEY,
+        JSON.stringify(bounded),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+  void mutate("mergeScriptLogs");
+}
+
+const formatConsoleArgs = (args: unknown[]): string =>
+  args
+    .map((arg) => {
+      if (typeof arg === "string") return arg;
+      try {
+        return JSON.stringify(arg, null, 2);
+      } catch {
+        return String(arg);
+      }
+    })
+    .join(" ");
+
+export const buildMergeScriptHelpers = (): MergeScriptHelpers => ({
+  resolveFlag,
+  resolveRegionFlag,
+  isoCodeToFlag,
+  isValidProxyNode,
+  isUdpSupportedProxy,
+  buildName: buildGeneratedName,
+  ensureUniqueName,
+  sanitizeProxy: sanitizeMergedProxy,
+});
+
+export function runDefaultMerge(
+  sources: MergeSourceInput[],
+  helpers: MergeScriptHelpers,
+  log?: (level: string, message: string) => void,
+): Record<string, any>[] {
+  const result: Record<string, any>[] = [];
+  const usedNames = new Set<string>();
+
+  for (const source of sources) {
+    const counters = new Map<string, number>();
+    let kept = 0;
+    let dropped = 0;
+
+    for (const rawProxy of source.proxies) {
+      if (!helpers.isValidProxyNode(rawProxy)) {
+        continue;
+      }
+      const flag = helpers.resolveFlag(rawProxy.name);
+      if (!flag) {
+        dropped += 1;
+        continue;
+      }
+      const index = (counters.get(flag) || 0) + 1;
+      counters.set(flag, index);
+      const name = helpers.ensureUniqueName(
+        helpers.buildName(flag, source.name, index),
+        usedNames,
+      );
+      result.push(helpers.sanitizeProxy(rawProxy, name));
+      kept += 1;
+    }
+
+    if (dropped > 0) {
+      log?.(
+        "warn",
+        `[${source.name}] 保留 ${kept} 个节点，跳过 ${dropped} 个未识别地区节点`,
+      );
+    } else {
+      log?.("info", `[${source.name}] 保留 ${kept} 个节点`);
+    }
+  }
+
+  return result;
+}
+
+export function executeMergeScript(
+  scriptSource: string,
+  sources: MergeSourceInput[],
+  helpers: MergeScriptHelpers,
+  logsOut?: MergeScriptLogEntry[],
+): { proxies: Record<string, any>[]; logs: MergeScriptLogEntry[] } {
+  const logs: MergeScriptLogEntry[] = logsOut ?? [];
+  const pushLog = (level: string, ...args: unknown[]) => {
+    if (logs.length >= MAX_MERGE_SCRIPT_LOGS) return;
+    logs.push([level, formatConsoleArgs(args)]);
+  };
+
+  const scopedConsole = Object.freeze({
+    log: (...args: unknown[]) => pushLog("log", ...args),
+    info: (...args: unknown[]) => pushLog("info", ...args),
+    warn: (...args: unknown[]) => pushLog("warn", ...args),
+    error: (...args: unknown[]) => pushLog("error", ...args),
+    debug: (...args: unknown[]) => pushLog("debug", ...args),
+  });
+
+  const runner = new Function(
+    "sources",
+    "helpers",
+    "console",
+    `"use strict";\n${scriptSource}\nif (typeof main !== "function") {\n  throw new Error("合并脚本缺少 main 函数");\n}\nreturn main(sources, helpers);`,
+  ) as (
+    sources: MergeSourceInput[],
+    helpers: MergeScriptHelpers,
+    console: typeof scopedConsole,
+  ) => unknown;
+
+  const rawResult = runner(sources, helpers, scopedConsole);
+  const candidateList = Array.isArray(rawResult)
+    ? rawResult
+    : rawResult &&
+        typeof rawResult === "object" &&
+        Array.isArray((rawResult as Record<string, unknown>).proxies)
+      ? ((rawResult as Record<string, unknown>).proxies as unknown[])
+      : null;
+
+  if (!candidateList) {
+    throw new Error("合并脚本 main() 必须返回代理节点数组");
+  }
+
+  const proxies: Record<string, any>[] = [];
+  for (let i = 0; i < candidateList.length; i++) {
+    const item = candidateList[i] as Record<string, any>;
+    if (
+      !item ||
+      typeof item !== "object" ||
+      typeof item.name !== "string" ||
+      !item.name.trim()
+    ) {
+      throw new Error(`合并脚本返回的第 ${i + 1} 个节点无效或缺少 name`);
+    }
+    proxies.push(item);
+  }
+
+  return { proxies, logs };
+}
 
 const buildGeneratedName = (
   flag: string,
@@ -215,23 +484,86 @@ export function generateMergedProfile(
   return mergeInFlight;
 }
 
-const buildMergedYamlVariant = (
+const RESERVED_POLICY_GROUP_NAMES = new Set([
+  "🚀 节点选择",
+  "Auto",
+  "DIRECT",
+  "🎯 全球直连",
+  "Direct",
+  "FALLBACK",
+  "🐟 漏网之鱼",
+  "Final",
+]);
+
+export const buildMergedYamlVariant = (
   baseYaml: Record<string, any>,
-  proxies: any[],
+  proxies: Record<string, any>[],
+  groupInclusion: GroupSubscriptionInclusionMap = {},
 ): string => {
   const cloned = YAML.load(
     YAML.dump(baseYaml, { lineWidth: -1, noRefs: true }),
   ) as Record<string, any>;
-  const names = proxies.map((proxy) => String(proxy.name));
-  const profileGroups = Array.isArray(cloned["proxy-groups"])
-    ? cloned["proxy-groups"]
-    : [];
-  const firstNodeGroup = profileGroups.find(
-    (group: any) => group?.name === "🚀 节点选择",
-  );
-  if (firstNodeGroup && typeof firstNodeGroup === "object") {
-    firstNodeGroup.proxies = names;
+  if (!Array.isArray(cloned["proxy-groups"])) {
+    cloned["proxy-groups"] = [];
   }
+  const profileGroups: Record<string, any>[] = cloned["proxy-groups"];
+  const firstNodeIndex = profileGroups.findIndex(
+    (group) => group?.name === "🚀 节点选择" || group?.name === "Auto",
+  );
+  const firstNodeGroup =
+    firstNodeIndex >= 0 ? profileGroups[firstNodeIndex] : undefined;
+  if (firstNodeGroup && typeof firstNodeGroup === "object") {
+    firstNodeGroup.proxies = filterProxyNamesForGroup(
+      "Auto",
+      proxies,
+      groupInclusion,
+    );
+  }
+
+  const dynamicGroupNames = new Set<string>();
+  for (const [groupName, rules] of Object.entries(groupInclusion)) {
+    if (
+      groupName !== "Auto" &&
+      groupName !== "🚀 节点选择" &&
+      Object.values(rules).some((v) => v === false)
+    ) {
+      dynamicGroupNames.add(groupName);
+    }
+  }
+  for (const group of profileGroups) {
+    if (
+      group &&
+      typeof group.name === "string" &&
+      !RESERVED_POLICY_GROUP_NAMES.has(group.name) &&
+      group.type &&
+      group.type !== "select"
+    ) {
+      dynamicGroupNames.add(group.name);
+    }
+  }
+
+  let insertPos = firstNodeIndex >= 0 ? firstNodeIndex + 1 : 0;
+  for (const groupName of dynamicGroupNames) {
+    const groupProxyNames = filterProxyNamesForGroup(
+      groupName,
+      proxies,
+      groupInclusion,
+    );
+    const existing = profileGroups.find((g) => g?.name === groupName);
+    if (existing && typeof existing === "object") {
+      existing.proxies = groupProxyNames;
+    } else {
+      profileGroups.splice(insertPos, 0, {
+        name: groupName,
+        type: "fallback",
+        url: "https://www.gstatic.com/generate_204",
+        interval: 7200,
+        proxies: groupProxyNames,
+      });
+      insertPos += 1;
+    }
+  }
+
   cloned.proxies = proxies;
   return YAML.dump(cloned, {
     lineWidth: -1,
@@ -269,45 +601,65 @@ async function runGenerateMergedProfile(
       throw new Error("目标配置内容无效");
     }
 
-    const generatedProxies: any[] = [];
-    const usedNames = new Set<string>();
-
+    const sources: MergeSourceInput[] = [];
     for (const source of sourceProfiles) {
       const sourceRaw = await readProfileFile(source.uid);
       const sourceYaml = YAML.load(sourceRaw) as Record<string, any>;
-      const sourceProxies = Array.isArray(sourceYaml?.proxies)
-        ? sourceYaml.proxies.filter(isValidProxyNode)
+      const rawProxies = Array.isArray(sourceYaml?.proxies)
+        ? sourceYaml.proxies
         : [];
-
+      const sourceProxies = rawProxies.map((proxy: any) =>
+        proxy && typeof proxy === "object"
+          ? { ...proxy, [MERGE_SOURCE_UID_SYMBOL]: source.uid }
+          : proxy,
+      );
       const sourceDisplayName = source.name || source.desc || source.uid;
-      const localFlagCounters = new Map<string, number>();
-      let droppedCount = 0;
-
-      for (const proxy of sourceProxies) {
-        const proxyName = String(proxy?.name || "");
-        const flag = resolveFlag(proxyName);
-        // 中文关键字未命中：归属无法确定，直接丢弃，不进入合并结果
-        if (!flag) {
-          droppedCount += 1;
-          continue;
-        }
-        const nextIndex = (localFlagCounters.get(flag) || 0) + 1;
-        localFlagCounters.set(flag, nextIndex);
-        const baseName = buildGeneratedName(flag, sourceDisplayName, nextIndex);
-        const generatedName = ensureUniqueName(baseName, usedNames);
-
-        generatedProxies.push({
-          ...proxy,
-          name: generatedName,
-        });
-      }
-
-      if (droppedCount > 0) {
-        debugLog(
-          `[ProfileMerge] ${sourceDisplayName}: skipped ${droppedCount} nodes without a matching country keyword`,
-        );
-      }
+      sources.push({
+        uid: source.uid,
+        name: sourceDisplayName,
+        desc: source.desc || "",
+        proxies: sourceProxies,
+      });
     }
+
+    const helpers = buildMergeScriptHelpers();
+    const scriptLogs: MergeScriptLogEntry[] = [];
+    let mergeScriptSource = "";
+    try {
+      mergeScriptSource = await readProfileFile(MERGE_SCRIPT_UID);
+    } catch {
+      mergeScriptSource = "";
+    }
+
+    let generatedProxies: Record<string, any>[];
+    if (mergeScriptSource.trim()) {
+      try {
+        const executed = executeMergeScript(
+          mergeScriptSource,
+          sources,
+          helpers,
+          scriptLogs,
+        );
+        generatedProxies = executed.proxies;
+        saveMergeScriptLogs(scriptLogs);
+      } catch (scriptErr: any) {
+        const message = String(scriptErr?.message || scriptErr);
+        scriptLogs.push(["exception", message]);
+        saveMergeScriptLogs(scriptLogs);
+        throw scriptErr;
+      }
+    } else {
+      generatedProxies = runDefaultMerge(sources, helpers, (level, message) => {
+        if (scriptLogs.length < MAX_MERGE_SCRIPT_LOGS) {
+          scriptLogs.push([level, message]);
+        }
+      });
+      saveMergeScriptLogs(scriptLogs);
+    }
+
+    debugLog(
+      `[ProfileMerge] generated ${generatedProxies.length} nodes from ${sources.length} source profiles`,
+    );
 
     if (!generatedProxies.length) {
       throw new Error("源订阅未生成任何有效代理节点");
@@ -326,8 +678,17 @@ async function runGenerateMergedProfile(
       );
     }
 
-    const udpText = buildMergedYamlVariant(targetYaml, udpSortedProxies);
-    const allText = buildMergedYamlVariant(targetYaml, allSortedProxies);
+    const groupInclusion = loadGroupSubscriptionInclusionMap();
+    const udpText = buildMergedYamlVariant(
+      targetYaml,
+      udpSortedProxies,
+      groupInclusion,
+    );
+    const allText = buildMergedYamlVariant(
+      targetYaml,
+      allSortedProxies,
+      groupInclusion,
+    );
 
     await rotateLocalBackups(targetRaw);
 
@@ -379,9 +740,7 @@ async function runGenerateMergedProfile(
     );
     await uploadMergedRuntimeYaml();
   } catch (err: any) {
-    showNotice.error(
-      `合并配置生成失败：${String(err?.message || err)}`,
-    );
+    showNotice.error(`合并配置生成失败：${String(err?.message || err)}`);
   }
 }
 
@@ -439,9 +798,7 @@ export async function switchUdpFilterMode(enabled: boolean): Promise<boolean> {
       return true;
     }
     saveUdpFilterEnabled(true);
-    showNotice.error(
-      "尚未同步到全量节点配置，请先重新合并并上传",
-    );
+    showNotice.error("尚未同步到全量节点配置，请先重新合并并上传");
     return false;
   }
 

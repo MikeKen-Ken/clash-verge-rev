@@ -43,8 +43,8 @@ import {
 import { showNotice } from "@/services/notice-service";
 import { useUpdateState } from "@/services/states";
 import {
+  getRegionFlagLabel,
   listAvailableRegionsFromProxyGroups,
-  REGION_FLAG_LABELS,
 } from "@/services/proxy-region-sort";
 import { ConnectivityStatsDialog } from "@/components/proxy/connectivity-stats-dialog";
 import { HideUnavailableNodesControl } from "@/components/proxy/hide-unavailable-nodes-control";
@@ -351,8 +351,10 @@ const ProxyPage = () => {
                   sx={{ height: 32 }}
                   renderValue={(value) => {
                     if (!value) return t("proxies.page.labels.countryFilter");
-                    const label = REGION_FLAG_LABELS[value];
-                    return label ? `${value} ${label}` : value;
+                    const label = getRegionFlagLabel(value);
+                    return label && label !== value
+                      ? `${value} ${label}`
+                      : value;
                   }}
                 >
                   <MenuItem value="">

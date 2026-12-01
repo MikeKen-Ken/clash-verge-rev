@@ -21,8 +21,33 @@ const COUNTRY_FLAG_KEYWORDS: Array<{ flag: string; keywords: string[] }> = [
   { flag: "🇭🇰", keywords: ["香港"] },
   { flag: "🇲🇴", keywords: ["澳门"] },
   { flag: "🇹🇼", keywords: ["台湾", "台北", "高雄", "台中", "台南"] },
-  { flag: "🇨🇳", keywords: ["中国", "大陆", "回国", "上海", "北京", "广州", "深圳", "成都", "杭州"] },
-  { flag: "🇯🇵", keywords: ["日本", "东京", "大阪", "名古屋", "京都", "福冈", "札幌", "横滨"] },
+  {
+    flag: "🇨🇳",
+    keywords: [
+      "中国",
+      "大陆",
+      "回国",
+      "上海",
+      "北京",
+      "广州",
+      "深圳",
+      "成都",
+      "杭州",
+    ],
+  },
+  {
+    flag: "🇯🇵",
+    keywords: [
+      "日本",
+      "东京",
+      "大阪",
+      "名古屋",
+      "京都",
+      "福冈",
+      "札幌",
+      "横滨",
+    ],
+  },
   { flag: "🇰🇷", keywords: ["韩国", "南韩", "首尔", "釜山"] },
   { flag: "🇲🇳", keywords: ["蒙古"] },
   { flag: "🇸🇬", keywords: ["新加坡", "狮城"] },
@@ -68,6 +93,9 @@ const COUNTRY_FLAG_KEYWORDS: Array<{ flag: string; keywords: string[] }> = [
   { flag: "🇩🇰", keywords: ["丹麦", "哥本哈根"] },
   { flag: "🇮🇸", keywords: ["冰岛"] },
   { flag: "🇵🇱", keywords: ["波兰", "华沙"] },
+  { flag: "🇱🇻", keywords: ["拉脱维亚", "里加"] },
+  { flag: "🇪🇪", keywords: ["爱沙尼亚", "塔林"] },
+  { flag: "🇱🇹", keywords: ["立陶宛", "维尔纽斯"] },
   { flag: "🇨🇿", keywords: ["捷克"] },
   { flag: "🇸🇰", keywords: ["斯洛伐克"] },
   { flag: "🇸🇮", keywords: ["斯洛文尼亚"] },
@@ -75,7 +103,28 @@ const COUNTRY_FLAG_KEYWORDS: Array<{ flag: string; keywords: string[] }> = [
   { flag: "🇧🇬", keywords: ["保加利亚"] },
   { flag: "🇷🇸", keywords: ["塞尔维亚"] },
   { flag: "🇭🇷", keywords: ["克罗地亚"] },
-  { flag: "🇺🇸", keywords: ["美国", "纽约", "洛杉矶", "圣何塞", "阿什本", "华盛顿", "波士顿", "迈阿密", "西雅图", "芝加哥", "达拉斯", "休斯顿", "丹佛", "凤凰城", "圣地亚哥", "夏威夷", "硅谷"] },
+  {
+    flag: "🇺🇸",
+    keywords: [
+      "美国",
+      "纽约",
+      "洛杉矶",
+      "圣何塞",
+      "阿什本",
+      "华盛顿",
+      "波士顿",
+      "迈阿密",
+      "西雅图",
+      "芝加哥",
+      "达拉斯",
+      "休斯顿",
+      "丹佛",
+      "凤凰城",
+      "圣地亚哥",
+      "夏威夷",
+      "硅谷",
+    ],
+  },
   { flag: "🇨🇦", keywords: ["加拿大", "多伦多", "温哥华", "蒙特利尔"] },
   { flag: "🇲🇽", keywords: ["墨西哥"] },
   { flag: "🇧🇷", keywords: ["巴西", "圣保罗", "里约"] },
@@ -88,15 +137,352 @@ const COUNTRY_FLAG_KEYWORDS: Array<{ flag: string; keywords: string[] }> = [
   { flag: "🇳🇬", keywords: ["尼日利亚"] },
   { flag: "🇰🇪", keywords: ["肯尼亚"] },
   { flag: "🇲🇦", keywords: ["摩洛哥"] },
-  { flag: "🇦🇺", keywords: ["澳大利亚", "澳洲", "悉尼", "墨尔本", "布里斯班", "珀斯"] },
+  {
+    flag: "🇦🇺",
+    keywords: ["澳大利亚", "澳洲", "悉尼", "墨尔本", "布里斯班", "珀斯"],
+  },
   { flag: "🇳🇿", keywords: ["新西兰", "奥克兰"] },
 ];
-
-const ALL_REGION_FLAGS = COUNTRY_FLAG_KEYWORDS.map((rule) => rule.flag);
 
 export const REGION_FLAG_LABELS: Record<string, string> = Object.fromEntries(
   COUNTRY_FLAG_KEYWORDS.map((rule) => [rule.flag, rule.keywords[0]]),
 );
+
+const ISO_REGION_CODES: ReadonlySet<string> = new Set([
+  "AD",
+  "AE",
+  "AF",
+  "AG",
+  "AI",
+  "AL",
+  "AM",
+  "AO",
+  "AQ",
+  "AR",
+  "AS",
+  "AT",
+  "AU",
+  "AW",
+  "AX",
+  "AZ",
+  "BA",
+  "BB",
+  "BD",
+  "BE",
+  "BF",
+  "BG",
+  "BH",
+  "BI",
+  "BJ",
+  "BL",
+  "BM",
+  "BN",
+  "BO",
+  "BQ",
+  "BR",
+  "BS",
+  "BT",
+  "BV",
+  "BW",
+  "BY",
+  "BZ",
+  "CA",
+  "CC",
+  "CD",
+  "CF",
+  "CG",
+  "CH",
+  "CI",
+  "CK",
+  "CL",
+  "CM",
+  "CN",
+  "CO",
+  "CR",
+  "CU",
+  "CV",
+  "CW",
+  "CX",
+  "CY",
+  "CZ",
+  "DE",
+  "DJ",
+  "DK",
+  "DM",
+  "DO",
+  "DZ",
+  "EC",
+  "EE",
+  "EG",
+  "EH",
+  "ER",
+  "ES",
+  "ET",
+  "FI",
+  "FJ",
+  "FK",
+  "FM",
+  "FO",
+  "FR",
+  "GA",
+  "GB",
+  "GD",
+  "GE",
+  "GF",
+  "GG",
+  "GH",
+  "GI",
+  "GL",
+  "GM",
+  "GN",
+  "GP",
+  "GQ",
+  "GR",
+  "GS",
+  "GT",
+  "GU",
+  "GW",
+  "GY",
+  "HK",
+  "HM",
+  "HN",
+  "HR",
+  "HT",
+  "HU",
+  "ID",
+  "IE",
+  "IL",
+  "IM",
+  "IN",
+  "IO",
+  "IQ",
+  "IR",
+  "IS",
+  "IT",
+  "JE",
+  "JM",
+  "JO",
+  "JP",
+  "KE",
+  "KG",
+  "KH",
+  "KI",
+  "KM",
+  "KN",
+  "KP",
+  "KR",
+  "KW",
+  "KY",
+  "KZ",
+  "LA",
+  "LB",
+  "LC",
+  "LI",
+  "LK",
+  "LR",
+  "LS",
+  "LT",
+  "LU",
+  "LV",
+  "LY",
+  "MA",
+  "MC",
+  "MD",
+  "ME",
+  "MF",
+  "MG",
+  "MH",
+  "MK",
+  "ML",
+  "MM",
+  "MN",
+  "MO",
+  "MP",
+  "MQ",
+  "MR",
+  "MS",
+  "MT",
+  "MU",
+  "MV",
+  "MW",
+  "MX",
+  "MY",
+  "MZ",
+  "NA",
+  "NC",
+  "NE",
+  "NF",
+  "NG",
+  "NI",
+  "NL",
+  "NO",
+  "NP",
+  "NR",
+  "NU",
+  "NZ",
+  "OM",
+  "PA",
+  "PE",
+  "PF",
+  "PG",
+  "PH",
+  "PK",
+  "PL",
+  "PM",
+  "PN",
+  "PR",
+  "PS",
+  "PT",
+  "PW",
+  "PY",
+  "QA",
+  "RE",
+  "RO",
+  "RS",
+  "RU",
+  "RW",
+  "SA",
+  "SB",
+  "SC",
+  "SD",
+  "SE",
+  "SG",
+  "SH",
+  "SI",
+  "SJ",
+  "SK",
+  "SL",
+  "SM",
+  "SN",
+  "SO",
+  "SR",
+  "SS",
+  "ST",
+  "SV",
+  "SX",
+  "SY",
+  "SZ",
+  "TC",
+  "TD",
+  "TF",
+  "TG",
+  "TH",
+  "TJ",
+  "TK",
+  "TL",
+  "TM",
+  "TN",
+  "TO",
+  "TR",
+  "TT",
+  "TV",
+  "TW",
+  "TZ",
+  "UA",
+  "UG",
+  "UM",
+  "US",
+  "UY",
+  "UZ",
+  "VA",
+  "VC",
+  "VE",
+  "VG",
+  "VI",
+  "VN",
+  "VU",
+  "WF",
+  "WS",
+  "XK",
+  "YE",
+  "YT",
+  "ZA",
+  "ZM",
+  "ZW",
+]);
+
+const ISO_PREFIX_REGEX = /^([A-Z]{2})-[A-Za-z]/;
+const dynamicRegionLabelCache = new Map<string, string>();
+let regionDisplayNames: Intl.DisplayNames | null | undefined;
+
+const getRegionDisplayNames = (): Intl.DisplayNames | null => {
+  if (regionDisplayNames !== undefined) return regionDisplayNames;
+  if (typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function") {
+    try {
+      regionDisplayNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+    } catch {
+      regionDisplayNames = null;
+    }
+  } else {
+    regionDisplayNames = null;
+  }
+  return regionDisplayNames;
+};
+
+/** 将两位 ISO 3166-1 alpha-2 地区码（兼容 UK -> GB）转换为对应国旗 emoji */
+export function isoCodeToFlag(code: string): string | null {
+  const trimmed = code.trim().toUpperCase();
+  const normalized = trimmed === "UK" ? "GB" : trimmed;
+  if (!ISO_REGION_CODES.has(normalized)) return null;
+  return String.fromCodePoint(
+    0x1f1e6 + normalized.charCodeAt(0) - 65,
+    0x1f1e6 + normalized.charCodeAt(1) - 65,
+  );
+}
+
+/** 将国旗 emoji 还原为合法 ISO 两位地区码；非合法国旗返回 null */
+export function flagToIsoCode(flag: string): string | null {
+  if (flag.length !== 4) return null;
+  const cp1 = flag.codePointAt(0);
+  const cp2 = flag.codePointAt(2);
+  if (
+    cp1 === undefined ||
+    cp2 === undefined ||
+    cp1 < 0x1f1e6 ||
+    cp1 > 0x1f1ff ||
+    cp2 < 0x1f1e6 ||
+    cp2 > 0x1f1ff
+  ) {
+    return null;
+  }
+  const code = String.fromCharCode(65 + cp1 - 0x1f1e6, 65 + cp2 - 0x1f1e6);
+  return ISO_REGION_CODES.has(code) ? code : null;
+}
+
+/** 提取字符串开头的合法地区国旗 emoji */
+export function extractLeadingFlag(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed.length < 4) return null;
+  const candidate = trimmed.slice(0, 4);
+  return flagToIsoCode(candidate) ? candidate : null;
+}
+
+/** 获取国旗对应的中文地区名称（优先本地简表，未知地区通过 Intl.DisplayNames 兜底） */
+export function getRegionFlagLabel(flag: string): string {
+  const known = REGION_FLAG_LABELS[flag];
+  if (known) return known;
+
+  const cached = dynamicRegionLabelCache.get(flag);
+  if (cached) return cached;
+
+  const code = flagToIsoCode(flag);
+  if (!code) return flag;
+
+  const displayNames = getRegionDisplayNames();
+  if (displayNames) {
+    try {
+      const resolved = displayNames.of(code);
+      if (resolved && resolved !== code) {
+        dynamicRegionLabelCache.set(flag, resolved);
+        return resolved;
+      }
+    } catch {
+      // ignore invalid region code
+    }
+  }
+
+  return flag;
+}
 
 export interface RegionOption {
   flag: string;
@@ -121,28 +507,34 @@ export function listAvailableRegionsFromProxyGroups(
   return Array.from(flagSet)
     .map((flag) => ({
       flag,
-      label: REGION_FLAG_LABELS[flag] ?? flag,
+      label: getRegionFlagLabel(flag),
     }))
-    .sort((a, b) => a.label.localeCompare(b.label, "zh-CN", { sensitivity: "base" }));
+    .sort((a, b) =>
+      a.label.localeCompare(b.label, "zh-CN", { sensitivity: "base" }),
+    );
 }
 
-/** 仅根据节点名里的中文关键字识别归属；未命中返回 null */
+/** 中文关键字优先，其次行首国旗，最后严格行首 ISO 两位前缀（^[A-Z]{2}-[A-Za-z]）；未命中返回 null */
 export function resolveFlag(proxyName: string): string | null {
   for (const rule of COUNTRY_FLAG_KEYWORDS) {
     if (rule.keywords.some((keyword) => proxyName.includes(keyword))) {
       return rule.flag;
     }
   }
+  const leadingFlag = extractLeadingFlag(proxyName);
+  if (leadingFlag) return leadingFlag;
+
+  const isoMatch = ISO_PREFIX_REGEX.exec(proxyName.trim());
+  if (isoMatch) {
+    return isoCodeToFlag(isoMatch[1]);
+  }
   return null;
 }
 
-/** 优先匹配节点名前缀的地区 emoji（如 🇭🇰 ✅ 01），再回退中文关键字 */
+/** 优先匹配节点名前缀的地区 emoji（如 🇭🇰 ✅ 01），再回退中文关键字与严格 ISO 前缀 */
 export function resolveRegionFlag(proxyName: string): string {
   const trimmed = proxyName.trim();
-  for (const flag of ALL_REGION_FLAGS) {
-    if (trimmed.startsWith(flag)) return flag;
-  }
-  return resolveFlag(trimmed) ?? "";
+  return extractLeadingFlag(trimmed) ?? resolveFlag(trimmed) ?? "";
 }
 
 export function parseCustomProxyOrderText(text: string): string[] {

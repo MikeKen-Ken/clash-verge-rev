@@ -7,6 +7,7 @@
       "import": "导入",
       "openDataDir": "打开 Clash 数据目录",
       "generateMerged": "备份并生成合并本地配置",
+      "groupSubscriptions": "配置各组订阅来源",
       "filterNoUdp": "过滤无UDP",
       "filterNoUdpTooltip": "勾选时使用仅含支持 UDP 节点的配置；取消勾选后切换为全部节点配置"
     },
@@ -77,11 +78,13 @@
     "more": {
       "global": {
         "merge": "全局扩展覆写配置",
-        "script": "全局扩展脚本"
+        "script": "全局扩展脚本",
+        "mergeScript": "全局合并脚本"
       },
       "chips": {
         "merge": "Merge",
-        "script": "Script"
+        "script": "Script",
+        "mergeScript": "MergeScript"
       }
     },
     "profileItem": {

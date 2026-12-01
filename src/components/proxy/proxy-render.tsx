@@ -28,6 +28,7 @@ interface RenderProps {
     useNameAsLabel?: boolean,
   ) => string;
   getManualSelectionForGroup?: (groupName: string) => string | undefined;
+  onConfigureGroupSubscriptions?: (groupName: string) => void;
 }
 
 const ProxyRenderInner = (props: RenderProps) => {
@@ -40,6 +41,7 @@ const ProxyRenderInner = (props: RenderProps) => {
     getSelectedForGroup,
     getDisplayNowForGroup,
     getManualSelectionForGroup,
+    onConfigureGroupSubscriptions,
   } = props;
   const { type, group, proxy, proxyCol } = item;
   const groupInfo = useMemo(
@@ -103,6 +105,7 @@ const ProxyRenderInner = (props: RenderProps) => {
         item={item}
         onHeadState={onHeadState}
         getDisplayNowForGroup={getDisplayNowForGroup}
+        onConfigureGroupSubscriptions={onConfigureGroupSubscriptions}
       />
     );
   }

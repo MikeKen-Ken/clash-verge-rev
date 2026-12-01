@@ -26,7 +26,7 @@ const EditorViewer = lazy(() =>
 
 interface Props {
   logInfo?: [string, string][];
-  id: "Merge" | "Script";
+  id: "Merge" | "Script" | "MergeScript";
   onSave?: (prev?: string, curr?: string) => void;
 }
 
@@ -62,11 +62,13 @@ export const ProfileMore = (props: Props) => {
   const globalTitles: Record<Props["id"], string> = {
     Merge: "profiles.components.more.global.merge",
     Script: "profiles.components.more.global.script",
+    MergeScript: "profiles.components.more.global.mergeScript",
   };
 
   const chipLabels: Record<Props["id"], string> = {
     Merge: "profiles.components.more.chips.merge",
     Script: "profiles.components.more.chips.script",
+    MergeScript: "profiles.components.more.chips.mergeScript",
   };
 
   const itemMenu = [
@@ -120,7 +122,7 @@ export const ProfileMore = (props: Props) => {
         </Box>
 
         <Box sx={boxStyle}>
-          {id === "Script" &&
+          {(id === "Script" || id === "MergeScript") &&
             (hasError ? (
               <Badge color="error" variant="dot" overlap="circular">
                 <IconButton

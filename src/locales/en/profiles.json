@@ -7,6 +7,7 @@
       "import": "Import",
       "openDataDir": "Open Clash data directory",
       "generateMerged": "Generate merged local profile with backup",
+      "groupSubscriptions": "Configure group subscriptions",
       "filterNoUdp": "Filter No-UDP",
       "filterNoUdpTooltip": "When checked, uses the UDP-supported profile; uncheck to switch to the all-nodes profile"
     },
@@ -77,11 +78,13 @@
     "more": {
       "global": {
         "merge": "Global Extend Config",
-        "script": "Global Extend Script"
+        "script": "Global Extend Script",
+        "mergeScript": "Global Merge Script"
       },
       "chips": {
         "merge": "Merge",
-        "script": "Script"
+        "script": "Script",
+        "mergeScript": "MergeScript"
       }
     },
     "profileItem": {
