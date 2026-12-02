@@ -848,7 +848,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
     },
   ];
 
-  // Default: Download-Auto picks ✅ subscription excluding 🇨🇳, appends Auto; Download select has [Download-Auto, Auto]
+  // Default: Download-Auto picks ✅ subscription excluding 🇨🇳 without Auto; Download select has [Download-Auto, Auto]
   const defaultMerged = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {}),
   );
@@ -867,10 +867,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   assert.equal(downloadAutoGroup.type, "fallback");
   assert.equal(downloadAutoGroup.timeout, 1500);
   assert.equal(downloadAutoGroup.lazy, true);
-  assert.deepEqual(Array.from(downloadAutoGroup.proxies), [
-    "🇭🇰 ✅ 01",
-    "Auto",
-  ]);
+  assert.deepEqual(Array.from(downloadAutoGroup.proxies), ["🇭🇰 ✅ 01"]);
 
   // Explicit override: __all__: true + custom region allow 🇺🇸
   const overrideMerged = jsYaml.load(
@@ -886,10 +883,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   const overrideDownloadAuto = overrideEnhanced["proxy-groups"].find(
     (g) => g.name === "Download-Auto",
   );
-  assert.deepEqual(Array.from(overrideDownloadAuto.proxies), [
-    "🇺🇸 备用 01",
-    "Auto",
-  ]);
+  assert.deepEqual(Array.from(overrideDownloadAuto.proxies), ["🇺🇸 备用 01"]);
 
   // Verify Scheme B RULE_PIPELINE order & rule-providers
   assert.ok(defaultEnhanced["rule-providers"]["c-dl"]);
@@ -912,4 +906,80 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   assert.ok(idxCDl > idxCDir && idxTelegram > idxCDl && idxTelegramIp > idxTelegram);
   assert.ok(idxAi > idxTelegramIp);
   assert.ok(idxCnIp > idxAi && idxContainer > idxCnIp && idxMatch > idxContainer);
+});
+
+test("Download-Auto bypasses UDP filter and keeps non-UDP nodes while Auto and Google stay UDP-only", () => {
+  const { mod } = loadProfileMerge();
+  const targetYaml = jsYaml.load(makeTargetBaseYaml());
+  const clashScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${clashScriptSource}\nmain;`, {
+    console,
+  });
+
+  const allProxies = [
+    {
+      name: "🇯🇵 主力 01",
+      type: "ss",
+      server: "192.0.2.30",
+      port: 443,
+      udp: true,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_main",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "主力",
+    },
+    {
+      name: "🇭🇰 ✅ 01",
+      type: "ss",
+      server: "192.0.2.31",
+      port: 443,
+      udp: false,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_dl",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "✅",
+    },
+    {
+      name: "🇺🇸 ✅ 02",
+      type: "http",
+      server: "192.0.2.32",
+      port: 8080,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_dl",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "✅",
+    },
+  ];
+  const udpOnlyProxies = allProxies.filter(mod.isUdpSupportedProxy);
+  assert.deepEqual(
+    udpOnlyProxies.map((p) => p.name),
+    ["🇯🇵 主力 01"],
+  );
+
+  const mergedYaml = jsYaml.load(
+    mod.buildMergedYamlVariant(
+      targetYaml,
+      udpOnlyProxies,
+      {},
+      null,
+      {},
+      allProxies,
+    ),
+  );
+  const enhanced = clashMain(mergedYaml);
+
+  const autoGroup = enhanced["proxy-groups"].find((g) => g.name === "Auto");
+  const googleGroup = enhanced["proxy-groups"].find((g) => g.name === "Google");
+  const downloadAutoGroup = enhanced["proxy-groups"].find(
+    (g) => g.name === "Download-Auto",
+  );
+
+  assert.deepEqual(Array.from(autoGroup.proxies), ["🇯🇵 主力 01"]);
+  assert.deepEqual(Array.from(googleGroup.proxies), ["🇯🇵 主力 01"]);
+  assert.deepEqual(Array.from(downloadAutoGroup.proxies), [
+    "🇭🇰 ✅ 01",
+    "🇺🇸 ✅ 02",
+  ]);
+
+  const byName = Object.fromEntries(enhanced.proxies.map((p) => [p.name, p]));
+  assert.equal(byName["🇯🇵 主力 01"].udp, true);
+  assert.equal(byName["🇭🇰 ✅ 01"].udp, false);
+  assert.ok(byName["🇺🇸 ✅ 02"]);
 });

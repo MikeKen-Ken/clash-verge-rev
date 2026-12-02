@@ -763,6 +763,7 @@ export const buildMergedYamlVariant = (
   groupInclusion: GroupSubscriptionInclusionMap = {},
   googleAllowlist: GoogleNodeAllowlist | null = null,
   groupRegionFilter: GroupRegionFilterMap = {},
+  downloadPoolProxies?: Record<string, any>[],
 ): string => {
   const cloned = YAML.load(
     YAML.dump(baseYaml, { lineWidth: -1, noRefs: true }),
@@ -817,14 +818,24 @@ export const buildMergedYamlVariant = (
   }
 
   let insertPos = firstNodeIndex >= 0 ? firstNodeIndex + 1 : 0;
+  const referencedDownloadNames = new Set<string>();
   for (const groupName of dynamicGroupNames) {
+    const groupPool =
+      groupName === DOWNLOAD_AUTO_GROUP_NAME && downloadPoolProxies
+        ? downloadPoolProxies
+        : proxies;
     const groupProxyNames = filterProxyNamesForGroup(
       groupName,
-      proxies,
+      groupPool,
       groupInclusion,
       googleAllowlist,
       groupRegionFilter,
     );
+    if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
+      for (const name of groupProxyNames) {
+        referencedDownloadNames.add(name);
+      }
+    }
     const existing = profileGroups.find((g) => g?.name === groupName);
     if (existing && typeof existing === "object") {
       existing.proxies = groupProxyNames;
@@ -851,7 +862,25 @@ export const buildMergedYamlVariant = (
     }
   }
 
-  cloned.proxies = proxies;
+  const mergedProxies = [...proxies];
+  if (downloadPoolProxies && referencedDownloadNames.size > 0) {
+    const existingProxyNames = new Set(
+      mergedProxies.map((proxy) => String(proxy?.name ?? "")),
+    );
+    for (const proxy of downloadPoolProxies) {
+      const name = String(proxy?.name ?? "");
+      if (
+        name &&
+        referencedDownloadNames.has(name) &&
+        !existingProxyNames.has(name)
+      ) {
+        existingProxyNames.add(name);
+        mergedProxies.push(proxy);
+      }
+    }
+  }
+
+  cloned.proxies = mergedProxies;
   return YAML.dump(cloned, {
     lineWidth: -1,
     noRefs: true,
@@ -979,6 +1008,7 @@ async function runGenerateMergedProfile(
       groupInclusion,
       googleAllowlist,
       groupRegionFilter,
+      allSortedProxies,
     );
     const allText = buildMergedYamlVariant(
       targetYaml,
@@ -986,6 +1016,7 @@ async function runGenerateMergedProfile(
       groupInclusion,
       googleAllowlist,
       groupRegionFilter,
+      allSortedProxies,
     );
 
     await rotateLocalBackups(targetRaw);
