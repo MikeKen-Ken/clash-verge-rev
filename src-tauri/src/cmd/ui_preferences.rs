@@ -1,7 +1,7 @@
 use super::CmdResult;
 use crate::{
     cmd::StringifyErr as _,
-    feat::{self, ConnectionTableUiState},
+    feat::{self, ConnectionTableUiState, GroupRegionFilterRule},
 };
 use std::collections::HashMap;
 
@@ -29,4 +29,16 @@ pub async fn save_group_subscription_inclusion(inclusion: HashMap<String, HashMa
 #[tauri::command]
 pub async fn get_group_subscription_inclusion() -> CmdResult<Option<HashMap<String, HashMap<String, bool>>>> {
     feat::get_group_subscription_inclusion().await.stringify_err()
+}
+
+/// 将各策略组独立的国家/地区过滤规则写入磁盘，供备份打包
+#[tauri::command]
+pub async fn save_group_region_filter(filter: HashMap<String, GroupRegionFilterRule>) -> CmdResult<()> {
+    feat::save_group_region_filter(filter).await.stringify_err()
+}
+
+/// 读取已持久化的策略组国家/地区过滤规则（还原备份后由前端写回 localStorage）
+#[tauri::command]
+pub async fn get_group_region_filter() -> CmdResult<Option<HashMap<String, GroupRegionFilterRule>>> {
+    feat::get_group_region_filter().await.stringify_err()
 }

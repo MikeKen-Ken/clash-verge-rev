@@ -3,6 +3,7 @@ import { cacheLanguage, FALLBACK_LANGUAGE, initializeLanguage } from "./i18n";
 import { flushConnectivityPersistenceSync } from "./proxy-connectivity-sync";
 import {
   applyConnectionTableUiFromBackupFile,
+  applyGroupRegionFilterFromBackupFile,
   applyGroupSubscriptionInclusionFromBackupFile,
 } from "./ui-preferences-backup";
 
@@ -70,6 +71,7 @@ export const preloadUiPreferences = async () => {
   try {
     await applyConnectionTableUiFromBackupFile();
     await applyGroupSubscriptionInclusionFromBackupFile();
+    await applyGroupRegionFilterFromBackupFile();
   } catch (error) {
     console.warn("[preload.ts] Failed to load UI preferences:", error);
   }

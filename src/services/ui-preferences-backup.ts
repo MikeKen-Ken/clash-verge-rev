@@ -5,12 +5,20 @@ export const CONNECTION_TABLE_ORDER_KEY = "connection-table-order";
 export const CONNECTION_TABLE_VISIBILITY_KEY = "connection-table-visibility";
 export const GROUP_SUBSCRIPTION_INCLUSION_KEY =
   "profiles.groupSubscriptionInclusion";
+export const GROUP_SUBSCRIPTION_ALL_SENTINEL = "__all__";
+export const GROUP_REGION_FILTER_KEY = "profiles.groupRegionFilter";
 
 export type ConnectionTableVisibility = Record<string, boolean>;
 export type GroupSubscriptionInclusionMap = Record<
   string,
   Record<string, boolean>
 >;
+export type GroupRegionFilterMode = "all" | "allow" | "exclude";
+export interface GroupRegionFilterRule {
+  mode: GroupRegionFilterMode;
+  flags: string[];
+}
+export type GroupRegionFilterMap = Record<string, GroupRegionFilterRule>;
 
 export interface ConnectionTableUiState {
   order: string[] | null;
@@ -104,14 +112,19 @@ export function normalizeGroupSubscriptionInclusion(
     ) {
       continue;
     }
-    const excluded: Record<string, boolean> = {};
+    const entries: Record<string, boolean> = {};
     for (const [uid, included] of Object.entries(subs)) {
-      if (uid.trim() && included === false) {
-        excluded[uid] = false;
+      const trimmedUid = uid.trim();
+      if (!trimmedUid) continue;
+      if (
+        included === false ||
+        (trimmedUid === GROUP_SUBSCRIPTION_ALL_SENTINEL && included === true)
+      ) {
+        entries[trimmedUid] = included;
       }
     }
-    if (Object.keys(excluded).length > 0) {
-      normalized[trimmedGroup] = excluded;
+    if (Object.keys(entries).length > 0) {
+      normalized[trimmedGroup] = entries;
     }
   }
   return normalized;
@@ -161,10 +174,99 @@ export async function applyGroupSubscriptionInclusionFromBackupFile() {
   }
 }
 
+export function normalizeGroupRegionFilter(raw: unknown): GroupRegionFilterMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const normalized: GroupRegionFilterMap = {};
+  for (const [groupName, rule] of Object.entries(raw)) {
+    const trimmedGroup = groupName.trim();
+    if (
+      !trimmedGroup ||
+      !rule ||
+      typeof rule !== "object" ||
+      Array.isArray(rule)
+    ) {
+      continue;
+    }
+    const rawRule = rule as Record<string, unknown>;
+    const rawMode =
+      typeof rawRule.mode === "string" ? rawRule.mode.trim().toLowerCase() : "";
+    if (rawMode !== "all" && rawMode !== "allow" && rawMode !== "exclude") {
+      continue;
+    }
+    const seen = new Set<string>();
+    const flags: string[] = [];
+    if (Array.isArray(rawRule.flags)) {
+      for (const item of rawRule.flags) {
+        if (typeof item !== "string") continue;
+        const trimmedFlag = item.trim();
+        if (!trimmedFlag || seen.has(trimmedFlag)) continue;
+        seen.add(trimmedFlag);
+        flags.push(trimmedFlag);
+      }
+    }
+    if (rawMode === "all") {
+      normalized[trimmedGroup] = { mode: "all", flags: [] };
+    } else if (rawMode === "allow") {
+      if (flags.length > 0) {
+        normalized[trimmedGroup] = { mode: "allow", flags };
+      }
+    } else if (flags.length === 0) {
+      normalized[trimmedGroup] = { mode: "all", flags: [] };
+    } else {
+      normalized[trimmedGroup] = { mode: "exclude", flags };
+    }
+  }
+  return normalized;
+}
+
+export function readGroupRegionFilterFromStorage(): GroupRegionFilterMap {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(GROUP_REGION_FILTER_KEY);
+    if (!raw) return {};
+    return normalizeGroupRegionFilter(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function writeGroupRegionFilterToStorage(
+  filter: GroupRegionFilterMap,
+): void {
+  if (typeof localStorage === "undefined") return;
+  const normalized = normalizeGroupRegionFilter(filter);
+  localStorage.setItem(GROUP_REGION_FILTER_KEY, JSON.stringify(normalized));
+}
+
+/** 将各策略组国家/地区过滤规则同步到磁盘，供备份 zip 打包 */
+export async function syncGroupRegionFilterToBackupFile(
+  filter?: GroupRegionFilterMap,
+) {
+  const normalized = normalizeGroupRegionFilter(
+    filter ?? readGroupRegionFilterFromStorage(),
+  );
+  await invoke<void>("save_group_region_filter", {
+    filter: normalized,
+  });
+}
+
+/** 从磁盘读取还原后的策略组国家/地区过滤规则并写回 localStorage */
+export async function applyGroupRegionFilterFromBackupFile() {
+  const state = await invoke<GroupRegionFilterMap | null>(
+    "get_group_region_filter",
+  );
+  if (state != null) {
+    writeGroupRegionFilterToStorage(state);
+  }
+}
+
 /** 创建任意备份前调用，确保 zip 包含最新 UI 状态 */
 export async function prepareBackupUiPreferences() {
   await Promise.all([
     syncConnectionTableUiToBackupFile(),
     syncGroupSubscriptionInclusionToBackupFile(),
+    syncGroupRegionFilterToBackupFile(),
   ]);
 }

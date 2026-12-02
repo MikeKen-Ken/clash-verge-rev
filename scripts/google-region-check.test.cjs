@@ -99,10 +99,16 @@ function loadGoogleRegionModules(options = {}) {
         invoke: async () => null,
       },
       "@/services/ui-preferences-backup": {
+        GROUP_SUBSCRIPTION_ALL_SENTINEL: "__all__",
         normalizeGroupSubscriptionInclusion: (raw) => raw ?? {},
         readGroupSubscriptionInclusionFromStorage: () => groupInclusion,
         syncGroupSubscriptionInclusionToBackupFile: async () => {},
         writeGroupSubscriptionInclusionToStorage: () => {},
+        normalizeGroupRegionFilter: (raw) => raw ?? {},
+        readGroupRegionFilterFromStorage: () =>
+          options.groupRegionFilter ?? {},
+        syncGroupRegionFilterToBackupFile: async () => {},
+        writeGroupRegionFilterToStorage: () => {},
       },
       "@/services/webdav-status": {
         isHttpsWebdavUrl: () => false,
@@ -798,7 +804,29 @@ test("shouldRunScheduledGoogleCheck enforces enable flag, running lock, failure 
   );
 });
 
-test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, reads Auto, and attaches fingerprints", async () => {
+test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, region filter, reads Auto, and attaches fingerprints", async () => {
+  const { checkMod: defaultCheckMod } = loadGoogleRegionModules({
+    profilesData: {
+      current: "primary_local",
+      items: [
+        { uid: "primary_local", type: "local", name: "MainLocal" },
+        { uid: "sub_active", type: "remote", name: "机场A" },
+      ],
+    },
+    proxiesData: {
+      proxies: {
+        Auto: {
+          all: ["🇯🇵 机场A 01", "🇺🇸 机场A 02", "DIRECT"],
+        },
+      },
+    },
+  });
+  const defaultCandidates = await defaultCheckMod.resolveGoogleCandidateNodes();
+  assert.deepEqual(
+    Array.from(defaultCandidates, (c) => c.proxyName),
+    ["🇯🇵 机场A 01"],
+  );
+
   const { checkMod } = loadGoogleRegionModules({
     initialStorage: {
       "profiles.mergeInclusion": JSON.stringify({
@@ -809,6 +837,9 @@ test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, reads
       Google: {
         sub_excluded_from_google: false,
       },
+    },
+    groupRegionFilter: {
+      Google: { mode: "all", flags: [] },
     },
     profilesData: {
       current: "primary_local",

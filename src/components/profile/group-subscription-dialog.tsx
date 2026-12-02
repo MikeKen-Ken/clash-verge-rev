@@ -22,16 +22,31 @@ import { useProfiles } from "@/hooks/use-profiles";
 import { useAppData } from "@/providers/app-data-context";
 import { showNotice } from "@/services/notice-service";
 import {
+  DEFAULT_DOWNLOAD_SUB_MARK,
+  DEFAULT_GROUP_REGION_FILTERS,
+  DOWNLOAD_AUTO_GROUP_NAME,
+  extractExitRegionFlag,
   filterMergeProfileItems,
   generateMergedProfile,
+  type GroupRegionFilterMap,
+  type GroupRegionFilterRule,
   type GroupSubscriptionInclusionMap,
   isMergeSourceCandidate,
   isPrimaryMergeTarget,
   isProfileIncludedInMerge,
+  loadGroupRegionFilterMap,
   loadGroupSubscriptionInclusionMap,
   loadMergeInclusionMap,
+  resolveEffectiveGroupRegionRule,
+  saveGroupRegionFilterMap,
   saveGroupSubscriptionInclusionMap,
 } from "@/services/profile-merge";
+import {
+  DEFAULT_CUSTOM_PROXY_ORDER,
+  getRegionFlagLabel,
+  REGION_FLAG_LABELS,
+} from "@/services/proxy-region-sort";
+import { GROUP_SUBSCRIPTION_ALL_SENTINEL } from "@/services/ui-preferences-backup";
 
 interface Props {
   open: boolean;
@@ -48,11 +63,27 @@ interface InnerProps {
   onApplied?: () => void;
 }
 
-const DEFAULT_DYNAMIC_GROUPS = ["Auto", "Google"] as const;
+const DEFAULT_DYNAMIC_GROUPS = [
+  "Auto",
+  "Google",
+  DOWNLOAD_AUTO_GROUP_NAME,
+] as const;
+const COMMON_PRESET_FLAGS = [
+  "🇯🇵",
+  "🇭🇰",
+  "🇸🇬",
+  "🇹🇼",
+  "🇺🇸",
+  "🇰🇷",
+  "🇬🇧",
+  "🇩🇪",
+  "🇨🇳",
+] as const;
 const EXCLUDED_RUNTIME_GROUPS = new Set([
   "DIRECT",
   "GLOBAL",
   "Direct",
+  "Download",
   "Final",
   "🎯 全球直连",
   "🐟 漏网之鱼",
@@ -73,6 +104,9 @@ const GroupSubscriptionDialogBody = ({
 
   const [draft, setDraft] = useState<GroupSubscriptionInclusionMap>(() =>
     loadGroupSubscriptionInclusionMap(),
+  );
+  const [regionDraft, setRegionDraft] = useState<GroupRegionFilterMap>(() =>
+    loadGroupRegionFilterMap(),
   );
   const [saving, setSaving] = useState(false);
 
@@ -113,9 +147,12 @@ const GroupSubscriptionDialogBody = ({
     for (const savedGroup of Object.keys(draft)) {
       pushGroup(savedGroup);
     }
+    for (const savedGroup of Object.keys(regionDraft)) {
+      pushGroup(savedGroup);
+    }
     pushGroup(initialGroup);
     return ordered;
-  }, [availableGroups, draft, initialGroup, proxiesData?.groups]);
+  }, [availableGroups, draft, initialGroup, proxiesData?.groups, regionDraft]);
 
   const [selectedGroup, setSelectedGroup] = useState<string>(() => {
     const normalized = initialGroup
@@ -129,59 +166,245 @@ const GroupSubscriptionDialogBody = ({
     : (groupNames[0] ?? "Google");
 
   const activeRules = draft[activeGroup] ?? {};
+  const hasExplicitSubRules = Object.keys(activeRules).length > 0;
+  const hasDefaultDownloadMarkSubs =
+    activeGroup === DOWNLOAD_AUTO_GROUP_NAME &&
+    mergeSources.some((sub) =>
+      (sub.name || sub.desc || "").includes(DEFAULT_DOWNLOAD_SUB_MARK),
+    );
 
-  const getExcludedCount = (groupName: string) => {
+  const isSubCheckedForGroup = (
+    groupName: string,
+    sub: { uid: string; name?: string; desc?: string },
+  ) => {
     const rules = draft[groupName];
-    if (!rules) return 0;
-    return mergeSources.filter((sub) => rules[sub.uid] === false).length;
+    const hasRules = Boolean(rules && Object.keys(rules).length > 0);
+    if (groupName === DOWNLOAD_AUTO_GROUP_NAME && !hasRules) {
+      const hasMarkSub = mergeSources.some((item) =>
+        (item.name || item.desc || "").includes(DEFAULT_DOWNLOAD_SUB_MARK),
+      );
+      if (hasMarkSub) {
+        return (sub.name || sub.desc || "").includes(DEFAULT_DOWNLOAD_SUB_MARK);
+      }
+      return true;
+    }
+    if (!rules) return true;
+    const hasExclusions = Object.values(rules).some((v) => v === false);
+    if (rules[GROUP_SUBSCRIPTION_ALL_SENTINEL] === true && !hasExclusions) {
+      return true;
+    }
+    return rules[sub.uid] !== false;
   };
 
-  const toggleSubscription = (uid: string) => {
-    const currentlyIncluded = activeRules[uid] !== false;
-    setDraft((prev) => {
-      const prevGroup = prev[activeGroup] ?? {};
-      const nextGroup: Record<string, boolean> = { ...prevGroup };
-      if (currentlyIncluded) {
-        nextGroup[uid] = false;
-      } else {
-        delete nextGroup[uid];
+  const availableFlags = useMemo(() => {
+    const flagSet = new Set<string>(COMMON_PRESET_FLAGS);
+    for (const group of proxiesData?.groups ?? []) {
+      for (const proxy of group?.all ?? []) {
+        const flag = extractExitRegionFlag(proxy?.name ?? "");
+        if (flag) flagSet.add(flag);
       }
+    }
+    for (const rule of Object.values(DEFAULT_GROUP_REGION_FILTERS)) {
+      for (const flag of rule.flags) {
+        flagSet.add(flag);
+      }
+    }
+    for (const rule of Object.values(regionDraft)) {
+      for (const flag of rule.flags) {
+        flagSet.add(flag);
+      }
+    }
+
+    const customOrderIndex = new Map<string, number>(
+      DEFAULT_CUSTOM_PROXY_ORDER.map((flag, index) => [flag, index]),
+    );
+    const labelKeys = Object.keys(REGION_FLAG_LABELS);
+    const labelOrderIndex = new Map<string, number>(
+      labelKeys.map((flag, index) => [flag, index]),
+    );
+
+    return Array.from(flagSet).sort((a, b) => {
+      const ca = customOrderIndex.get(a);
+      const cb = customOrderIndex.get(b);
+      if (ca !== undefined && cb !== undefined) return ca - cb;
+      if (ca !== undefined) return -1;
+      if (cb !== undefined) return 1;
+
+      const la = labelOrderIndex.get(a);
+      const lb = labelOrderIndex.get(b);
+      if (la !== undefined && lb !== undefined) return la - lb;
+      if (la !== undefined) return -1;
+      if (lb !== undefined) return 1;
+
+      return getRegionFlagLabel(a).localeCompare(
+        getRegionFlagLabel(b),
+        "zh-CN",
+      );
+    });
+  }, [proxiesData?.groups, regionDraft]);
+
+  const activeRegionRule = resolveEffectiveGroupRegionRule(
+    activeGroup,
+    regionDraft,
+  );
+
+  const isFlagChecked = (flag: string): boolean => {
+    if (!activeRegionRule || activeRegionRule.mode === "all") return true;
+    if (activeRegionRule.mode === "allow") {
+      return activeRegionRule.flags.includes(flag);
+    }
+    return !activeRegionRule.flags.includes(flag);
+  };
+
+  const setRegionRuleForActiveGroup = (rule: GroupRegionFilterRule | null) => {
+    const defaultRule = DEFAULT_GROUP_REGION_FILTERS[activeGroup];
+    const hasNonAllDefault = Boolean(defaultRule && defaultRule.mode !== "all");
+    setRegionDraft((prev) => {
       const next = { ...prev };
-      if (Object.keys(nextGroup).length > 0) {
-        next[activeGroup] = nextGroup;
-      } else {
+      if (!rule || rule.mode === "all") {
+        if (hasNonAllDefault) {
+          next[activeGroup] = { mode: "all", flags: [] };
+        } else {
+          delete next[activeGroup];
+        }
+        return next;
+      }
+      if (
+        defaultRule &&
+        defaultRule.mode === rule.mode &&
+        defaultRule.flags.length === rule.flags.length &&
+        defaultRule.flags.every((flag, index) => flag === rule.flags[index])
+      ) {
         delete next[activeGroup];
+      } else {
+        next[activeGroup] = rule;
       }
       return next;
     });
+  };
+
+  const toggleRegionFlag = (flag: string) => {
+    if (!activeRegionRule || activeRegionRule.mode === "all") {
+      setRegionRuleForActiveGroup({ mode: "exclude", flags: [flag] });
+      return;
+    }
+    if (activeRegionRule.mode === "exclude") {
+      const exists = activeRegionRule.flags.includes(flag);
+      const nextFlags = exists
+        ? activeRegionRule.flags.filter((f) => f !== flag)
+        : [...activeRegionRule.flags, flag];
+      if (nextFlags.length === 0) {
+        setRegionRuleForActiveGroup(null);
+      } else {
+        setRegionRuleForActiveGroup({ mode: "exclude", flags: nextFlags });
+      }
+      return;
+    }
+    const exists = activeRegionRule.flags.includes(flag);
+    if (exists) {
+      if (activeRegionRule.flags.length <= 1) {
+        showNotice.info("至少保留 1 个国家/地区，或点击「全部地区」", 2000);
+        return;
+      }
+      setRegionRuleForActiveGroup({
+        mode: "allow",
+        flags: activeRegionRule.flags.filter((f) => f !== flag),
+      });
+      return;
+    }
+    const nextFlags = [...activeRegionRule.flags, flag];
+    if (availableFlags.every((f) => nextFlags.includes(f))) {
+      setRegionRuleForActiveGroup(null);
+    } else {
+      setRegionRuleForActiveGroup({ mode: "allow", flags: nextFlags });
+    }
+  };
+
+  const getGroupBadgeParts = (groupName: string) => {
+    const parts: string[] = [];
+    const regionRule = resolveEffectiveGroupRegionRule(groupName, regionDraft);
+    if (regionRule?.mode === "allow" && regionRule.flags.length > 0) {
+      parts.push(`仅 ${regionRule.flags.join("")}`);
+    } else if (regionRule?.mode === "exclude" && regionRule.flags.length > 0) {
+      parts.push(`排除 ${regionRule.flags.join("")}`);
+    }
+
+    const rules = draft[groupName];
+    const hasRules = Boolean(rules && Object.keys(rules).length > 0);
+    if (groupName === DOWNLOAD_AUTO_GROUP_NAME && !hasRules) {
+      if (
+        mergeSources.some((sub) =>
+          (sub.name || sub.desc || "").includes(DEFAULT_DOWNLOAD_SUB_MARK),
+        )
+      ) {
+        parts.push(`默认 ${DEFAULT_DOWNLOAD_SUB_MARK}`);
+      }
+    } else if (rules) {
+      const excludedCount = mergeSources.filter(
+        (sub) => rules[sub.uid] === false,
+      ).length;
+      if (excludedCount > 0) {
+        parts.push(`排除 ${excludedCount} 订阅`);
+      }
+    }
+    return parts;
+  };
+
+  const commitGroupSubscriptionSet = (
+    groupName: string,
+    checkedByUid: Map<string, boolean>,
+  ) => {
+    const nextGroup: Record<string, boolean> = {};
+    for (const sub of mergeSources) {
+      if (checkedByUid.get(sub.uid) === false) {
+        nextGroup[sub.uid] = false;
+      }
+    }
+    const isDownloadDefaultGroup =
+      groupName === DOWNLOAD_AUTO_GROUP_NAME &&
+      mergeSources.some((sub) =>
+        (sub.name || sub.desc || "").includes(DEFAULT_DOWNLOAD_SUB_MARK),
+      );
+    setDraft((prev) => {
+      const next = { ...prev };
+      if (Object.keys(nextGroup).length > 0) {
+        next[groupName] = nextGroup;
+      } else if (isDownloadDefaultGroup) {
+        next[groupName] = { [GROUP_SUBSCRIPTION_ALL_SENTINEL]: true };
+      } else {
+        delete next[groupName];
+      }
+      return next;
+    });
+  };
+
+  const toggleSubscription = (uid: string) => {
+    const checkedByUid = new Map<string, boolean>();
+    for (const sub of mergeSources) {
+      const cur = isSubCheckedForGroup(activeGroup, sub);
+      checkedByUid.set(sub.uid, sub.uid === uid ? !cur : cur);
+    }
+    commitGroupSubscriptionSet(activeGroup, checkedByUid);
   };
 
   const handleSelectAllForGroup = () => {
     setDraft((prev) => {
       const next = { ...prev };
-      delete next[activeGroup];
-      return next;
-    });
-  };
-
-  const handleInvertForGroup = () => {
-    setDraft((prev) => {
-      const prevGroup = prev[activeGroup] ?? {};
-      const nextGroup: Record<string, boolean> = {};
-      for (const sub of mergeSources) {
-        const wasIncluded = prevGroup[sub.uid] !== false;
-        if (wasIncluded) {
-          nextGroup[sub.uid] = false;
-        }
-      }
-      const next = { ...prev };
-      if (Object.keys(nextGroup).length > 0) {
-        next[activeGroup] = nextGroup;
+      if (hasDefaultDownloadMarkSubs) {
+        next[activeGroup] = { [GROUP_SUBSCRIPTION_ALL_SENTINEL]: true };
       } else {
         delete next[activeGroup];
       }
       return next;
     });
+  };
+
+  const handleInvertForGroup = () => {
+    const checkedByUid = new Map<string, boolean>();
+    for (const sub of mergeSources) {
+      checkedByUid.set(sub.uid, !isSubCheckedForGroup(activeGroup, sub));
+    }
+    commitGroupSubscriptionSet(activeGroup, checkedByUid);
   };
 
   const handleApplyAndMerge = async () => {
@@ -190,6 +413,8 @@ const GroupSubscriptionDialogBody = ({
     );
     if (mergedSubs.length > 0) {
       for (const [groupName, rules] of Object.entries(draft)) {
+        const hasExclusions = Object.values(rules).some((v) => v === false);
+        if (!hasExclusions) continue;
         const remaining = mergedSubs.filter((sub) => rules[sub.uid] !== false);
         if (remaining.length === 0) {
           showNotice.error(
@@ -203,22 +428,34 @@ const GroupSubscriptionDialogBody = ({
 
     setSaving(true);
     try {
-      await saveGroupSubscriptionInclusionMap(draft);
+      await Promise.all([
+        saveGroupSubscriptionInclusionMap(draft),
+        saveGroupRegionFilterMap(regionDraft),
+      ]);
       await generateMergedProfile();
       onApplied?.();
       onClose();
     } catch (err: any) {
-      showNotice.error(`保存分组订阅设置失败：${String(err?.message || err)}`);
+      showNotice.error(
+        `保存分组订阅与地区设置失败：${String(err?.message || err)}`,
+      );
     } finally {
       setSaving(false);
     }
   };
 
+  const regionSummaryText =
+    !activeRegionRule || activeRegionRule.mode === "all"
+      ? "当前：全部地区"
+      : activeRegionRule.mode === "allow"
+        ? `当前：仅保留 ${activeRegionRule.flags.length} 个地区`
+        : `当前：已排除 ${activeRegionRule.flags.length} 个地区`;
+
   return (
     <>
       <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1 }}>
         <TuneRounded color="primary" fontSize="small" />
-        <span>按策略组配置订阅来源</span>
+        <span>按策略组配置订阅与地区</span>
       </DialogTitle>
 
       <DialogContent dividers>
@@ -234,10 +471,10 @@ const GroupSubscriptionDialogBody = ({
             sx={{ mt: 1 }}
           >
             {groupNames.map((groupName) => {
-              const excludedCount = getExcludedCount(groupName);
+              const badgeParts = getGroupBadgeParts(groupName);
               const label =
-                excludedCount > 0
-                  ? `${groupName} · 已排除 ${excludedCount}`
+                badgeParts.length > 0
+                  ? `${groupName} · ${badgeParts.join(" · ")}`
                   : groupName;
               const isSelected = groupName === activeGroup;
               return (
@@ -257,6 +494,81 @@ const GroupSubscriptionDialogBody = ({
 
         <Box
           sx={{
+            mb: 1.5,
+            p: 1.25,
+            border: 1,
+            borderColor: "divider",
+            borderRadius: 1,
+          }}
+        >
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
+              mb: 1,
+            }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              国家 / 地区筛选（{regionSummaryText}）
+            </Typography>
+            <Stack direction="row" spacing={0.5} flexShrink={0}>
+              <Button
+                size="small"
+                onClick={() => setRegionRuleForActiveGroup(null)}
+              >
+                全部地区
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  setRegionRuleForActiveGroup({
+                    mode: "allow",
+                    flags: ["🇯🇵"],
+                  })
+                }
+              >
+                仅日本
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  setRegionRuleForActiveGroup({
+                    mode: "exclude",
+                    flags: ["🇨🇳"],
+                  })
+                }
+              >
+                排除中国
+              </Button>
+            </Stack>
+          </Box>
+          <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
+            {availableFlags.map((flag) => {
+              const checked = isFlagChecked(flag);
+              const regionName = getRegionFlagLabel(flag);
+              const chipLabel =
+                regionName && regionName !== flag
+                  ? `${flag} ${regionName}`
+                  : flag;
+              return (
+                <Chip
+                  key={flag}
+                  label={chipLabel}
+                  size="small"
+                  clickable
+                  color={checked ? "primary" : "default"}
+                  variant={checked ? "filled" : "outlined"}
+                  onClick={() => toggleRegionFlag(flag)}
+                />
+              );
+            })}
+          </Stack>
+        </Box>
+
+        <Box
+          sx={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -265,7 +577,12 @@ const GroupSubscriptionDialogBody = ({
           }}
         >
           <Typography variant="body2" color="text.secondary">
-            仅对「{activeGroup}」生效；未勾选的订阅不会进入该组。
+            仅对「{activeGroup}」生效；
+            {activeGroup === DOWNLOAD_AUTO_GROUP_NAME &&
+            !hasExplicitSubRules &&
+            hasDefaultDownloadMarkSubs
+              ? `当前默认仅勾选含 ${DEFAULT_DOWNLOAD_SUB_MARK} 的订阅。`
+              : "未勾选的订阅不会进入该组。"}
           </Typography>
           <Stack direction="row" spacing={0.5} flexShrink={0}>
             <Button size="small" onClick={handleSelectAllForGroup}>
@@ -285,7 +602,7 @@ const GroupSubscriptionDialogBody = ({
           <List
             dense
             sx={{
-              maxHeight: 340,
+              maxHeight: 280,
               overflowY: "auto",
               border: 1,
               borderColor: "divider",
@@ -293,7 +610,7 @@ const GroupSubscriptionDialogBody = ({
             }}
           >
             {mergeSources.map((sub) => {
-              const checked = activeRules[sub.uid] !== false;
+              const checked = isSubCheckedForGroup(activeGroup, sub);
               const mergeDisabled = !isProfileIncludedInMerge(
                 sub,
                 mergeInclusion,

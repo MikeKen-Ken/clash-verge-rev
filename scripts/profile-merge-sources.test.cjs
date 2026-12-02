@@ -113,11 +113,17 @@ function loadProfileMerge(options = {}) {
         invoke: async () => null,
       },
       "@/services/ui-preferences-backup": {
+        GROUP_SUBSCRIPTION_ALL_SENTINEL: "__all__",
         normalizeGroupSubscriptionInclusion: (raw) => raw ?? {},
         readGroupSubscriptionInclusionFromStorage: () =>
           options.groupInclusion ?? {},
         syncGroupSubscriptionInclusionToBackupFile: async () => {},
         writeGroupSubscriptionInclusionToStorage: () => {},
+        normalizeGroupRegionFilter: (raw) => raw ?? {},
+        readGroupRegionFilterFromStorage: () =>
+          options.groupRegionFilter ?? {},
+        syncGroupRegionFilterToBackupFile: async () => {},
+        writeGroupRegionFilterToStorage: () => {},
       },
       "@/services/webdav-status": {
         isHttpsWebdavUrl: () => false,
@@ -678,19 +684,232 @@ test("buildMergedYamlVariant applies strict GoogleNodeAllowlist and survives cus
   ]);
   assert.deepEqual(Array.from(googleGroup.proxies), ["🇯🇵 机场A 01"]);
 
-  // Safety fallback: if allowlist matches 0 nodes, fall back to subscription-filtered nodes instead of empty group
+  // Safety fallback: if allowlist matches 0 nodes, fall back to region/subscription-filtered nodes instead of empty group
   const emptyMatchAllowlist = allowlistMod.buildGoogleNodeAllowlistFromNodes([
     { proxyName: "nonexistent", fingerprint: "ss|203.0.113.250:443" },
   ]);
-  const fallbackYaml = jsYaml.load(
+  const defaultRegionFallbackYaml = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, emptyMatchAllowlist),
   );
-  const fallbackGoogle = fallbackYaml["proxy-groups"].find(
+  const defaultRegionFallbackGoogle = defaultRegionFallbackYaml[
+    "proxy-groups"
+  ].find((g) => g.name === "Google");
+  assert.deepEqual(Array.from(defaultRegionFallbackGoogle.proxies), [
+    "🇯🇵 机场A 01",
+  ]);
+
+  const allRegionsFallbackYaml = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, emptyMatchAllowlist, {
+      Google: { mode: "all", flags: [] },
+    }),
+  );
+  const allRegionsFallbackGoogle = allRegionsFallbackYaml["proxy-groups"].find(
     (g) => g.name === "Google",
   );
-  assert.deepEqual(Array.from(fallbackGoogle.proxies), [
+  assert.deepEqual(Array.from(allRegionsFallbackGoogle.proxies), [
     "🇯🇵 机场A 01",
     "🇺🇸 机场A 02",
     "🇸🇬 机场A 03",
   ]);
+});
+
+test("Google region filter defaults to Japan only and respects custom UI region overrides through custom-clash-script", () => {
+  const { mod } = loadProfileMerge();
+  const targetYaml = jsYaml.load(makeTargetBaseYaml());
+  const clashScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${clashScriptSource}\nmain;`, {
+    console,
+  });
+
+  const proxies = [
+    {
+      name: "🇨🇳➡️🇯🇵 沪日专线 01",
+      type: "ss",
+      server: "192.0.2.10",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "🇹🇼 机场A 01",
+      type: "ss",
+      server: "192.0.2.11",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "🇺🇸 机场A 01",
+      type: "ss",
+      server: "192.0.2.12",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "🇭🇰 机场A 01",
+      type: "ss",
+      server: "192.0.2.13",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+  ];
+
+  // Default: Google keeps only Japan exit nodes (including 🇨🇳➡️🇯🇵 transit)
+  const defaultMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {}),
+  );
+  const defaultEnhanced = clashMain(defaultMerged);
+  const defaultGoogle = defaultEnhanced["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.deepEqual(Array.from(defaultGoogle.proxies), ["🇨🇳➡️🇯🇵 沪日专线 01"]);
+
+  // Custom allow: Japan + Taiwan
+  const customAllowMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {
+      Google: { mode: "allow", flags: ["🇯🇵", "🇹🇼"] },
+    }),
+  );
+  const customAllowEnhanced = clashMain(customAllowMerged);
+  const customAllowGoogle = customAllowEnhanced["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.deepEqual(Array.from(customAllowGoogle.proxies), [
+    "🇨🇳➡️🇯🇵 沪日专线 01",
+    "🇹🇼 机场A 01",
+  ]);
+
+  // Explicit all-regions override: custom-clash-script respects user's UI selection
+  const allMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {
+      Google: { mode: "all", flags: [] },
+    }),
+  );
+  const allEnhanced = clashMain(allMerged);
+  const allGoogle = allEnhanced["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.deepEqual(Array.from(allGoogle.proxies), [
+    "🇨🇳➡️🇯🇵 沪日专线 01",
+    "🇹🇼 机场A 01",
+    "🇺🇸 机场A 01",
+    "🇭🇰 机场A 01",
+  ]);
+});
+
+test("Download and Download-Auto groups use ✅ subscription + overseas default, support overrides, and place rules in Scheme B order", () => {
+  const { mod } = loadProfileMerge();
+  const targetYaml = jsYaml.load(makeTargetBaseYaml());
+  const clashScriptSource = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${clashScriptSource}\nmain;`, {
+    console,
+  });
+
+  const proxies = [
+    {
+      name: "🇨🇳 ✅ 01",
+      type: "ss",
+      server: "192.0.2.20",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_dl",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "✅",
+    },
+    {
+      name: "🇭🇰 ✅ 01",
+      type: "ss",
+      server: "192.0.2.21",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_dl",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "✅",
+    },
+    {
+      name: "🇯🇵 主力 01",
+      type: "ss",
+      server: "192.0.2.22",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_main",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "主力",
+    },
+    {
+      name: "🇺🇸 备用 01",
+      type: "ss",
+      server: "192.0.2.23",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_backup",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "备用",
+    },
+  ];
+
+  // Default: Download-Auto picks ✅ subscription excluding 🇨🇳, appends Auto; Download select has [Download-Auto, Auto]
+  const defaultMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {}),
+  );
+  const defaultEnhanced = clashMain(defaultMerged);
+  const downloadGroup = defaultEnhanced["proxy-groups"].find(
+    (g) => g.name === "Download",
+  );
+  const downloadAutoGroup = defaultEnhanced["proxy-groups"].find(
+    (g) => g.name === "Download-Auto",
+  );
+  assert.equal(downloadGroup.type, "select");
+  assert.deepEqual(Array.from(downloadGroup.proxies), [
+    "Download-Auto",
+    "Auto",
+  ]);
+  assert.equal(downloadAutoGroup.type, "fallback");
+  assert.equal(downloadAutoGroup.timeout, 1500);
+  assert.equal(downloadAutoGroup.lazy, true);
+  assert.deepEqual(Array.from(downloadAutoGroup.proxies), [
+    "🇭🇰 ✅ 01",
+    "Auto",
+  ]);
+
+  // Explicit override: __all__: true + custom region allow 🇺🇸
+  const overrideMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(
+      targetYaml,
+      proxies,
+      { "Download-Auto": { __all__: true } },
+      null,
+      { "Download-Auto": { mode: "allow", flags: ["🇺🇸"] } },
+    ),
+  );
+  const overrideEnhanced = clashMain(overrideMerged);
+  const overrideDownloadAuto = overrideEnhanced["proxy-groups"].find(
+    (g) => g.name === "Download-Auto",
+  );
+  assert.deepEqual(Array.from(overrideDownloadAuto.proxies), [
+    "🇺🇸 备用 01",
+    "Auto",
+  ]);
+
+  // Verify Scheme B RULE_PIPELINE order & rule-providers
+  assert.ok(defaultEnhanced["rule-providers"]["c-dl"]);
+  assert.ok(defaultEnhanced["rule-providers"].telegram);
+  assert.ok(defaultEnhanced["rule-providers"].telegramip);
+  assert.ok(defaultEnhanced["rule-providers"].container);
+
+  const rules = Array.from(defaultEnhanced.rules);
+  const idxGoogle = rules.indexOf("RULE-SET,google,Google");
+  const idxCDir = rules.indexOf("RULE-SET,c-dir,Direct");
+  const idxCDl = rules.indexOf("RULE-SET,c-dl,Download");
+  const idxTelegram = rules.indexOf("RULE-SET,telegram,Download");
+  const idxTelegramIp = rules.indexOf("RULE-SET,telegramip,Download,no-resolve");
+  const idxAi = rules.indexOf("RULE-SET,ai,Google");
+  const idxCnIp = rules.indexOf("RULE-SET,cnip,Direct,no-resolve");
+  const idxContainer = rules.indexOf("RULE-SET,container,Download");
+  const idxMatch = rules.indexOf("MATCH,Final");
+
+  assert.ok(idxGoogle >= 0 && idxCDir > idxGoogle);
+  assert.ok(idxCDl > idxCDir && idxTelegram > idxCDl && idxTelegramIp > idxTelegram);
+  assert.ok(idxAi > idxTelegramIp);
+  assert.ok(idxCnIp > idxAi && idxContainer > idxCnIp && idxMatch > idxContainer);
 });

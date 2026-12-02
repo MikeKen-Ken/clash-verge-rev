@@ -251,6 +251,8 @@ mod app_init {
             cmd::get_connection_table_ui,
             cmd::save_group_subscription_inclusion,
             cmd::get_group_subscription_inclusion,
+            cmd::save_group_region_filter,
+            cmd::get_group_region_filter,
             cmd::get_session_rules,
             cmd::add_session_rule,
             cmd::remove_session_rule,

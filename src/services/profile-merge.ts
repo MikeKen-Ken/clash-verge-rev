@@ -26,10 +26,17 @@ import {
   sortProxiesByConnectivity,
 } from "@/services/proxy-region-sort";
 import {
+  GROUP_SUBSCRIPTION_ALL_SENTINEL,
+  type GroupRegionFilterMap,
+  type GroupRegionFilterRule,
   type GroupSubscriptionInclusionMap,
+  normalizeGroupRegionFilter,
   normalizeGroupSubscriptionInclusion,
+  readGroupRegionFilterFromStorage,
   readGroupSubscriptionInclusionFromStorage,
+  syncGroupRegionFilterToBackupFile,
   syncGroupSubscriptionInclusionToBackupFile,
+  writeGroupRegionFilterToStorage,
   writeGroupSubscriptionInclusionToStorage,
 } from "@/services/ui-preferences-backup";
 import { isHttpsWebdavUrl, isWebdavConfigured } from "@/services/webdav-status";
@@ -47,10 +54,36 @@ const MANAGED_RUNTIME_DESC = "Managed WebDAV runtime YAML slot";
 const MANAGED_RUNTIME_ALL_UID = "LRuntimeYamlAll";
 const MANAGED_RUNTIME_ALL_DESC = "Managed WebDAV runtime YAML slot (all nodes)";
 
+export const DOWNLOAD_AUTO_GROUP_NAME = "Download-Auto";
+export const DEFAULT_DOWNLOAD_SUB_MARK = "✅";
+export const DEFAULT_GROUP_REGION_FILTERS: Readonly<GroupRegionFilterMap> = {
+  Google: { mode: "allow", flags: ["🇯🇵"] },
+  [DOWNLOAD_AUTO_GROUP_NAME]: { mode: "exclude", flags: ["🇨🇳"] },
+};
+const UNSUPPORTED_GOOGLE_FALLBACK_FLAGS = new Set([
+  "🇨🇳",
+  "🇭🇰",
+  "🇲🇴",
+  "🇷🇺",
+  "🇧🇾",
+  "🇮🇷",
+  "🇰🇵",
+  "🇸🇾",
+  "🇨🇺",
+  "🇻🇪",
+  "🇦🇫",
+]);
+
 export const MERGE_INCLUSION_STORAGE_KEY = "profiles.mergeInclusion";
 export const UDP_FILTER_STORAGE_KEY = "profiles.udpFilterEnabled";
 export const MERGE_SCRIPT_UID = "MergeScript";
 export const MERGE_SOURCE_UID_SYMBOL = Symbol("mergeSourceUid");
+export const MERGE_SOURCE_NAME_SYMBOL = Symbol("mergeSourceName");
+export type {
+  GroupRegionFilterMap,
+  GroupRegionFilterMode,
+  GroupRegionFilterRule,
+} from "@/services/ui-preferences-backup";
 export type { GroupSubscriptionInclusionMap };
 const MERGE_SCRIPT_LOGS_STORAGE_KEY = "profiles.mergeScriptLogs";
 const MAX_MERGE_SCRIPT_LOGS = 500;
@@ -75,44 +108,173 @@ export async function saveGroupSubscriptionInclusionMap(
   }
 }
 
+export function loadGroupRegionFilterMap(): GroupRegionFilterMap {
+  return readGroupRegionFilterFromStorage();
+}
+
+export async function saveGroupRegionFilterMap(
+  map: GroupRegionFilterMap,
+): Promise<void> {
+  const normalized = normalizeGroupRegionFilter(map);
+  writeGroupRegionFilterToStorage(normalized);
+  try {
+    await syncGroupRegionFilterToBackupFile(normalized);
+  } catch (err) {
+    debugLog("[ProfileMerge] sync group region filter failed", String(err));
+  }
+}
+
+/** 提取节点名中的落地地区国旗 emoji（有多个国旗时取最后一个；无国旗时回退关键字/ISO 识别） */
+export function extractExitRegionFlag(proxyName: string): string | null {
+  if (typeof proxyName !== "string" || !proxyName) return null;
+  const flags: string[] = [];
+  const chars = Array.from(proxyName);
+  for (let i = 0; i < chars.length - 1; i++) {
+    const cp1 = chars[i].codePointAt(0);
+    const cp2 = chars[i + 1].codePointAt(0);
+    if (
+      cp1 !== undefined &&
+      cp2 !== undefined &&
+      cp1 >= 0x1f1e6 &&
+      cp1 <= 0x1f1ff &&
+      cp2 >= 0x1f1e6 &&
+      cp2 <= 0x1f1ff
+    ) {
+      flags.push(chars[i] + chars[i + 1]);
+      i += 1;
+    }
+  }
+  if (flags.length > 0) {
+    return flags[flags.length - 1];
+  }
+  return resolveRegionFlag(proxyName) ?? resolveFlag(proxyName) ?? null;
+}
+
+export function resolveEffectiveGroupRegionRule(
+  groupName: string,
+  regionFilterMap: GroupRegionFilterMap = {},
+): GroupRegionFilterRule | null {
+  if (Object.prototype.hasOwnProperty.call(regionFilterMap, groupName)) {
+    const rule = regionFilterMap[groupName];
+    return rule && rule.mode !== "all" ? rule : null;
+  }
+  const def = DEFAULT_GROUP_REGION_FILTERS[groupName];
+  return def && def.mode !== "all" ? def : null;
+}
+
+export function isProxyAllowedByRegionRule(
+  proxy: Record<string, any>,
+  rule: GroupRegionFilterRule | null,
+): boolean {
+  if (!rule || rule.mode === "all") return true;
+  const flag = extractExitRegionFlag(String(proxy?.name ?? ""));
+  if (rule.mode === "allow") {
+    return flag !== null && rule.flags.includes(flag);
+  }
+  if (rule.mode === "exclude") {
+    return flag === null || !rule.flags.includes(flag);
+  }
+  return true;
+}
+
 export function filterProxyNamesForGroup(
   groupName: string,
   proxies: Record<string, any>[],
   groupInclusion: GroupSubscriptionInclusionMap,
   googleAllowlist: GoogleNodeAllowlist | null = null,
+  groupRegionFilter: GroupRegionFilterMap = {},
 ): string[] {
   const allNames = proxies.map((p) => String(p.name));
   const rules = groupInclusion[groupName];
+  const hasExplicitRules = Boolean(rules && Object.keys(rules).length > 0);
+  const hasAllSentinel = Boolean(
+    rules && rules[GROUP_SUBSCRIPTION_ALL_SENTINEL] === true,
+  );
   const hasSubExclusions = Boolean(
     rules && Object.values(rules).some((v) => v === false),
   );
 
-  const subFilteredProxies = hasSubExclusions
-    ? proxies.filter((proxy) => {
-        const uid = (proxy as Record<PropertyKey, unknown>)[
-          MERGE_SOURCE_UID_SYMBOL
-        ];
-        return typeof uid !== "string" || rules[uid] !== false;
-      })
-    : proxies;
+  let subFilteredProxies: Record<string, any>[];
+  if (groupName === DOWNLOAD_AUTO_GROUP_NAME && !hasExplicitRules) {
+    const defaultDownloadProxies = proxies.filter((proxy) => {
+      const sourceName = (proxy as Record<PropertyKey, unknown>)[
+        MERGE_SOURCE_NAME_SYMBOL
+      ];
+      if (
+        typeof sourceName === "string" &&
+        sourceName.includes(DEFAULT_DOWNLOAD_SUB_MARK)
+      ) {
+        return true;
+      }
+      return String(proxy?.name ?? "").includes(DEFAULT_DOWNLOAD_SUB_MARK);
+    });
+    subFilteredProxies =
+      defaultDownloadProxies.length > 0 ? defaultDownloadProxies : proxies;
+  } else if (hasAllSentinel && !hasSubExclusions) {
+    subFilteredProxies = proxies;
+  } else if (hasSubExclusions) {
+    subFilteredProxies = proxies.filter((proxy) => {
+      const uid = (proxy as Record<PropertyKey, unknown>)[
+        MERGE_SOURCE_UID_SYMBOL
+      ];
+      return typeof uid !== "string" || rules[uid] !== false;
+    });
+  } else {
+    subFilteredProxies = proxies;
+  }
 
-  const subFilteredNames = subFilteredProxies.map((proxy) =>
+  const regionRule = resolveEffectiveGroupRegionRule(
+    groupName,
+    groupRegionFilter,
+  );
+  let regionFilteredProxies = subFilteredProxies;
+  if (regionRule) {
+    const matched = subFilteredProxies.filter((proxy) =>
+      isProxyAllowedByRegionRule(proxy, regionRule),
+    );
+    if (matched.length > 0) {
+      regionFilteredProxies = matched;
+    } else if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
+      debugLog(
+        `[ProfileMerge] Region filter for ${DOWNLOAD_AUTO_GROUP_NAME} matched 0 nodes; falling back to Auto`,
+      );
+      return ["Auto"];
+    } else if (groupName === "Google") {
+      const supportedFallback = subFilteredProxies.filter((proxy) => {
+        const flag = extractExitRegionFlag(String(proxy?.name ?? ""));
+        return !flag || !UNSUPPORTED_GOOGLE_FALLBACK_FLAGS.has(flag);
+      });
+      if (supportedFallback.length > 0) {
+        regionFilteredProxies = supportedFallback;
+      }
+      debugLog(
+        "[ProfileMerge] Google region filter matched 0 nodes; falling back to supported regions",
+      );
+    } else {
+      debugLog(
+        `[ProfileMerge] Region filter for ${groupName} matched 0 nodes; falling back`,
+      );
+    }
+  }
+
+  const regionFilteredNames = regionFilteredProxies.map((proxy) =>
     String(proxy.name),
   );
 
   if (groupName === "Google" && googleAllowlist?.enabled) {
-    const nodeFiltered = subFilteredProxies.filter((proxy) =>
+    const nodeFiltered = regionFilteredProxies.filter((proxy) =>
       isProxyAllowedByGoogleAllowlist(proxy, googleAllowlist),
     );
     if (nodeFiltered.length > 0) {
       return nodeFiltered.map((proxy) => String(proxy.name));
     }
     debugLog(
-      "[ProfileMerge] Google node allowlist matched 0 nodes; falling back to subscription-filtered nodes",
+      "[ProfileMerge] Google node allowlist matched 0 nodes; falling back to region-filtered nodes",
     );
   }
 
-  if (subFilteredNames.length > 0) return subFilteredNames;
+  if (regionFilteredNames.length > 0) return regionFilteredNames;
+  if (groupName === DOWNLOAD_AUTO_GROUP_NAME) return ["Auto"];
   return allNames.length > 0 ? allNames : ["DIRECT"];
 }
 
@@ -586,6 +748,7 @@ export function generateMergedProfile(
 const RESERVED_POLICY_GROUP_NAMES = new Set([
   "🚀 节点选择",
   "Auto",
+  "Download",
   "DIRECT",
   "🎯 全球直连",
   "Direct",
@@ -599,6 +762,7 @@ export const buildMergedYamlVariant = (
   proxies: Record<string, any>[],
   groupInclusion: GroupSubscriptionInclusionMap = {},
   googleAllowlist: GoogleNodeAllowlist | null = null,
+  groupRegionFilter: GroupRegionFilterMap = {},
 ): string => {
   const cloned = YAML.load(
     YAML.dump(baseYaml, { lineWidth: -1, noRefs: true }),
@@ -618,19 +782,25 @@ export const buildMergedYamlVariant = (
       proxies,
       groupInclusion,
       null,
+      groupRegionFilter,
     );
   }
 
-  const dynamicGroupNames = new Set<string>();
-  if (googleAllowlist?.enabled) {
-    dynamicGroupNames.add("Google");
-  }
+  const dynamicGroupNames = new Set<string>([
+    "Google",
+    DOWNLOAD_AUTO_GROUP_NAME,
+  ]);
   for (const [groupName, rules] of Object.entries(groupInclusion)) {
     if (
       groupName !== "Auto" &&
       groupName !== "🚀 节点选择" &&
-      Object.values(rules).some((v) => v === false)
+      Object.keys(rules).length > 0
     ) {
+      dynamicGroupNames.add(groupName);
+    }
+  }
+  for (const groupName of Object.keys(groupRegionFilter)) {
+    if (groupName !== "Auto" && groupName !== "🚀 节点选择") {
       dynamicGroupNames.add(groupName);
     }
   }
@@ -653,10 +823,22 @@ export const buildMergedYamlVariant = (
       proxies,
       groupInclusion,
       googleAllowlist,
+      groupRegionFilter,
     );
     const existing = profileGroups.find((g) => g?.name === groupName);
     if (existing && typeof existing === "object") {
       existing.proxies = groupProxyNames;
+    } else if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
+      profileGroups.splice(insertPos, 0, {
+        name: groupName,
+        type: "fallback",
+        url: "https://www.gstatic.com/generate_204",
+        interval: 600,
+        timeout: 1500,
+        lazy: true,
+        proxies: groupProxyNames,
+      });
+      insertPos += 1;
     } else {
       profileGroups.splice(insertPos, 0, {
         name: groupName,
@@ -714,12 +896,16 @@ async function runGenerateMergedProfile(
       const rawProxies = Array.isArray(sourceYaml?.proxies)
         ? sourceYaml.proxies
         : [];
+      const sourceDisplayName = source.name || source.desc || source.uid;
       const sourceProxies = rawProxies.map((proxy: any) =>
         proxy && typeof proxy === "object"
-          ? { ...proxy, [MERGE_SOURCE_UID_SYMBOL]: source.uid }
+          ? {
+              ...proxy,
+              [MERGE_SOURCE_UID_SYMBOL]: source.uid,
+              [MERGE_SOURCE_NAME_SYMBOL]: sourceDisplayName,
+            }
           : proxy,
       );
-      const sourceDisplayName = source.name || source.desc || source.uid;
       sources.push({
         uid: source.uid,
         name: sourceDisplayName,
@@ -786,17 +972,20 @@ async function runGenerateMergedProfile(
 
     const groupInclusion = loadGroupSubscriptionInclusionMap();
     const googleAllowlist = loadGoogleNodeAllowlist();
+    const groupRegionFilter = loadGroupRegionFilterMap();
     const udpText = buildMergedYamlVariant(
       targetYaml,
       udpSortedProxies,
       groupInclusion,
       googleAllowlist,
+      groupRegionFilter,
     );
     const allText = buildMergedYamlVariant(
       targetYaml,
       allSortedProxies,
       groupInclusion,
       googleAllowlist,
+      groupRegionFilter,
     );
 
     await rotateLocalBackups(targetRaw);

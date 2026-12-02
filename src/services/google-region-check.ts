@@ -19,8 +19,11 @@ import {
   generateMergedProfile,
   getMergeSourceCandidates,
   isProfileIncludedInMerge,
+  isProxyAllowedByRegionRule,
+  loadGroupRegionFilterMap,
   loadGroupSubscriptionInclusionMap,
   loadMergeInclusionMap,
+  resolveEffectiveGroupRegionRule,
 } from "@/services/profile-merge";
 import {
   buildConnectivityScoreContext,
@@ -630,6 +633,10 @@ export async function resolveGoogleCandidateNodes(): Promise<
   const mergeInclusion = loadMergeInclusionMap();
   const groupInclusion = loadGroupSubscriptionInclusionMap();
   const googleGroupRules = groupInclusion.Google ?? {};
+  const googleRegionRule = resolveEffectiveGroupRegionRule(
+    "Google",
+    loadGroupRegionFilterMap(),
+  );
 
   const { targetProfile, candidates } = getMergeSourceCandidates(
     freshProfiles?.items,
@@ -689,7 +696,33 @@ export async function resolveGoogleCandidateNodes(): Promise<
     }
   }
 
-  const bySub = matchLiveProxiesToSubscriptions(subscriptions, liveProxyNames);
+  const rawNodes = matchLiveProxiesToSubscriptions(
+    subscriptions,
+    liveProxyNames,
+  );
+  const bySub = new Map<
+    string,
+    typeof rawNodes extends Map<string, infer V> ? V : never
+  >();
+  if (googleRegionRule) {
+    let matchedCount = 0;
+    for (const [uid, nodes] of rawNodes.entries()) {
+      const filtered = nodes.filter((node) =>
+        isProxyAllowedByRegionRule({ name: node.proxyName }, googleRegionRule),
+      );
+      matchedCount += filtered.length;
+      bySub.set(uid, filtered);
+    }
+    if (matchedCount === 0) {
+      for (const [uid, nodes] of rawNodes.entries()) {
+        bySub.set(uid, nodes);
+      }
+    }
+  } else {
+    for (const [uid, nodes] of rawNodes.entries()) {
+      bySub.set(uid, nodes);
+    }
+  }
   const subNameMap = new Map(subscriptions.map((s) => [s.uid, s.name]));
   const queues = subscriptions
     .map((sub) => ({
