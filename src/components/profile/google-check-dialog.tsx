@@ -34,7 +34,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 
 import {
@@ -52,6 +52,8 @@ import {
   type GoogleCheckConfig,
   loadGoogleCheckConfig,
   loadGoogleCheckLastRunAt,
+  MAX_PROBES_PER_NODE,
+  MIN_PROBES_PER_NODE,
   type NodeGoogleCheckItem,
   releaseQuarantinedNode,
   resetGoogleCheckConfig,
@@ -301,12 +303,12 @@ const validateGoogleCheckConfig = (
   }
   if (
     !Number.isFinite(probesPerNode) ||
-    probesPerNode < 1 ||
-    probesPerNode > 5
+    probesPerNode < MIN_PROBES_PER_NODE ||
+    probesPerNode > MAX_PROBES_PER_NODE
   ) {
     return {
       ok: false,
-      error: "每节点检测轮数须为 1–5 之间的整数",
+      error: `每节点检测轮数须为 ${MIN_PROBES_PER_NODE}–${MAX_PROBES_PER_NODE} 之间的整数`,
     };
   }
   if (
@@ -366,11 +368,32 @@ const validateGoogleCheckConfig = (
   };
 };
 
+const isGoogleCheckConfigEqual = (
+  a: GoogleCheckConfig,
+  b: GoogleCheckConfig,
+): boolean =>
+  a.url === b.url &&
+  a.fallbackUrl === b.fallbackUrl &&
+  a.crosscheckUrl === b.crosscheckUrl &&
+  a.regionRegex === b.regionRegex &&
+  a.blockKeywords === b.blockKeywords &&
+  a.autoCheckEnabled === b.autoCheckEnabled &&
+  a.autoCheckIntervalHours === b.autoCheckIntervalHours &&
+  a.autoApplyOnSchedule === b.autoApplyOnSchedule &&
+  a.probesPerNode === b.probesPerNode &&
+  a.quarantineDays === b.quarantineDays &&
+  a.concurrency === b.concurrency &&
+  a.targetCleanCount === b.targetCleanCount &&
+  a.minCleanNodes === b.minCleanNodes;
+
 const GoogleCheckDialogBody = ({
   onClose,
   onStartCheck,
   onApplied,
-}: Omit<Props, "open">) => {
+  beforeCloseRef,
+}: Omit<Props, "open"> & {
+  beforeCloseRef: RefObject<(() => void) | null>;
+}) => {
   const { data: report = null } = useSWR(
     "googleCheckReport",
     getGoogleCheckReport,
@@ -391,6 +414,21 @@ const GoogleCheckDialogBody = ({
   const [allowlistActive, setAllowlistActive] = useState(() =>
     Boolean(loadGoogleNodeAllowlist()?.enabled),
   );
+
+  useEffect(() => {
+    beforeCloseRef.current = () => {
+      const validation = validateGoogleCheckConfig(configDraft);
+      if (!validation.ok) return;
+      const saved = loadGoogleCheckConfig();
+      if (!isGoogleCheckConfigEqual(validation.cleaned, saved)) {
+        saveGoogleCheckConfig(validation.cleaned);
+        showNotice.info("已自动保存修改的检测配置");
+      }
+    };
+    return () => {
+      beforeCloseRef.current = null;
+    };
+  }, [beforeCloseRef, configDraft]);
 
   const recommendedKeys = useMemo(() => {
     if (!report) return new Set<string>();
@@ -692,8 +730,13 @@ const GoogleCheckDialogBody = ({
                       probesPerNode: Number(e.target.value),
                     }))
                   }
-                  helperText="须全部轮次通过 (1–5)"
-                  slotProps={{ htmlInput: { min: 1, max: 5 } }}
+                  helperText={`须全部轮次通过 (${MIN_PROBES_PER_NODE}–${MAX_PROBES_PER_NODE})`}
+                  slotProps={{
+                    htmlInput: {
+                      min: MIN_PROBES_PER_NODE,
+                      max: MAX_PROBES_PER_NODE,
+                    },
+                  }}
                   sx={{ width: 160 }}
                 />
                 <TextField
@@ -1285,14 +1328,21 @@ const GoogleCheckDialogBody = ({
 
 export const GoogleCheckDialog = (props: Props) => {
   const { open, onClose, onStartCheck, onApplied } = props;
+  const beforeCloseRef = useRef<(() => void) | null>(null);
+
+  const handleClose = () => {
+    beforeCloseRef.current?.();
+    onClose();
+  };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+    <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth>
       {open && (
         <GoogleCheckDialogBody
-          onClose={onClose}
+          onClose={handleClose}
           onStartCheck={onStartCheck}
           onApplied={onApplied}
+          beforeCloseRef={beforeCloseRef}
         />
       )}
     </Dialog>

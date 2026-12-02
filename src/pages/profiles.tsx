@@ -360,11 +360,12 @@ const ProfilePage = () => {
         setGoogleCheckDialogOpen(true);
         return;
       }
-      const { autoApplyOnSchedule } = loadGoogleCheckConfig();
+      const config = loadGoogleCheckConfig();
       void runGoogleRegionCheck({
+        config,
         triggeredBy: "manual",
         onlyRetestFailedOrUntested: opts?.onlyRetestFailedOrUntested,
-        autoApply: autoApplyOnSchedule,
+        autoApply: config.autoApplyOnSchedule,
       })
         .then((report) => {
           if (!report.aborted && !report.autoApplied) {

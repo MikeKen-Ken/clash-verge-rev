@@ -716,7 +716,7 @@ test("runGoogleRegionCheck supports onlyRetestFailedOrUntested and autoApply pre
 test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule fields", () => {
   const { checkMod, dispatchedEvents } = loadGoogleRegionModules();
   const def = checkMod.loadGoogleCheckConfig();
-  assert.equal(def.probesPerNode, 2);
+  assert.equal(def.probesPerNode, 5);
   assert.equal(def.quarantineDays, 7);
   assert.equal(def.concurrency, 4);
   assert.equal(def.targetCleanCount, 10);
@@ -731,7 +731,7 @@ test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule f
     minCleanNodes: 0,
     autoCheckIntervalHours: 500,
   });
-  assert.equal(saved.probesPerNode, 5);
+  assert.equal(saved.probesPerNode, 10);
   assert.equal(saved.quarantineDays, 0);
   assert.equal(saved.concurrency, 8);
   assert.equal(saved.targetCleanCount, 100);
@@ -1157,4 +1157,124 @@ test("superseded run during applyMergedProfileFn does not set autoApplied or cle
   const report2 = await run2;
   assert.equal(report2.nodes[0].proxyName, "🇺🇸 Run2 01");
   assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
+});
+
+test("legacy config migration upgrades probesPerNode 2 to 5 while preserving custom values and explicit post-migration edits", () => {
+  const { checkMod, storage } = loadGoogleRegionModules();
+
+  storage.setItem(
+    checkMod.GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+    JSON.stringify({
+      url: "https://gemini.google.com/?hl=en",
+      probesPerNode: 2,
+      quarantineDays: 7,
+    }),
+  );
+  const migratedDefault = checkMod.loadGoogleCheckConfig();
+  assert.equal(migratedDefault.probesPerNode, 5);
+
+  // Explicit choice after migration (back to 2) must be preserved on subsequent loads.
+  checkMod.saveGoogleCheckConfig({ probesPerNode: 2 });
+  assert.equal(checkMod.loadGoogleCheckConfig().probesPerNode, 2);
+
+  // Legacy custom value other than 2 is preserved during v1->v2 migration.
+  storage.setItem(
+    checkMod.GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+    JSON.stringify({
+      url: "https://gemini.google.com/?hl=en",
+      probesPerNode: 3,
+      quarantineDays: 7,
+    }),
+  );
+  const migratedCustom = checkMod.loadGoogleCheckConfig();
+  assert.equal(migratedCustom.probesPerNode, 3);
+});
+
+test("manual runGoogleRegionCheck defaults to 5 rounds and honors saved probesPerNode without explicit config", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const candidates = [
+    {
+      proxyName: "🇯🇵 Manual 01",
+      fingerprint: "ss|192.0.2.50:443",
+      flag: "🇯🇵",
+      subscriptionUid: "sub_a",
+      subscriptionName: "SubA",
+    },
+  ];
+
+  let defaultProbeCount = 0;
+  const defaultReport = await checkMod.runGoogleRegionCheck({
+    triggeredBy: "manual",
+    pacingMs: 0,
+    candidates,
+    probeFn: async () => {
+      defaultProbeCount += 1;
+      return { status: "ok", supported: true, region: "JP", latencyMs: 30 };
+    },
+  });
+  assert.equal(defaultProbeCount, 5);
+  assert.equal(defaultReport.totalRounds, 5);
+  assert.equal(defaultReport.nodes[0].roundsPassed, 5);
+  assert.equal(defaultReport.nodes[0].roundsRequired, 5);
+
+  checkMod.saveGoogleCheckConfig({ probesPerNode: 3 });
+  let savedProbeCount = 0;
+  const savedReport = await checkMod.runGoogleRegionCheck({
+    triggeredBy: "manual",
+    pacingMs: 0,
+    candidates,
+    probeFn: async () => {
+      savedProbeCount += 1;
+      return { status: "ok", supported: true, region: "JP", latencyMs: 30 };
+    },
+  });
+  assert.equal(savedProbeCount, 3);
+  assert.equal(savedReport.totalRounds, 3);
+  assert.equal(savedReport.nodes[0].roundsPassed, 3);
+  assert.equal(savedReport.nodes[0].roundsRequired, 3);
+});
+
+test("onlyRetestFailedOrUntested re-probes previous ok nodes when probesPerNode increases", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const candidates = [
+    {
+      proxyName: "🇯🇵 Upgrade 01",
+      fingerprint: "ss|192.0.2.60:443",
+      flag: "🇯🇵",
+      subscriptionUid: "sub_a",
+      subscriptionName: "SubA",
+    },
+  ];
+
+  checkMod.saveGoogleCheckConfig({ probesPerNode: 2, targetCleanCount: 0 });
+  const initialReport = await checkMod.runGoogleRegionCheck({
+    triggeredBy: "manual",
+    pacingMs: 0,
+    candidates,
+    probeFn: async () => ({
+      status: "ok",
+      supported: true,
+      region: "JP",
+      latencyMs: 25,
+    }),
+  });
+  assert.equal(initialReport.nodes[0].status, "ok");
+  assert.equal(initialReport.nodes[0].roundsPassed, 2);
+
+  checkMod.saveGoogleCheckConfig({ probesPerNode: 5, targetCleanCount: 0 });
+  let retestProbeCount = 0;
+  const retestReport = await checkMod.runGoogleRegionCheck({
+    triggeredBy: "manual",
+    onlyRetestFailedOrUntested: true,
+    pacingMs: 0,
+    candidates,
+    probeFn: async () => {
+      retestProbeCount += 1;
+      return { status: "ok", supported: true, region: "JP", latencyMs: 25 };
+    },
+  });
+  assert.equal(retestProbeCount, 5);
+  assert.equal(retestReport.nodes[0].status, "ok");
+  assert.equal(retestReport.nodes[0].roundsPassed, 5);
+  assert.equal(retestReport.nodes[0].roundsRequired, 5);
 });

@@ -119,6 +119,11 @@ const DEFAULT_PACING_MS = 250;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 3000;
 const PUBLISH_THROTTLE_MS = 150;
 
+export const GOOGLE_CHECK_CONFIG_VERSION = 2;
+export const MIN_PROBES_PER_NODE = 1;
+export const MAX_PROBES_PER_NODE = 10;
+const LEGACY_DEFAULT_PROBES_PER_NODE = 2;
+
 export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   url: "https://gemini.google.com/?hl=en",
   fallbackUrl: "https://play.google.com/store/games",
@@ -128,7 +133,7 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   autoCheckEnabled: true,
   autoCheckIntervalHours: 6,
   autoApplyOnSchedule: true,
-  probesPerNode: 2,
+  probesPerNode: 5,
   quarantineDays: 7,
   concurrency: 4,
   targetCleanCount: 10,
@@ -202,8 +207,8 @@ function normalizeGoogleCheckConfig(
   const probesPerNode = clampInt(
     raw?.probesPerNode,
     DEFAULT_GOOGLE_CHECK_CONFIG.probesPerNode,
-    1,
-    5,
+    MIN_PROBES_PER_NODE,
+    MAX_PROBES_PER_NODE,
   );
   const quarantineDays = clampInt(
     raw?.quarantineDays,
@@ -257,6 +262,10 @@ function dispatchConfigUpdatedEvent(): void {
   }
 }
 
+type StoredGoogleCheckConfig = Partial<GoogleCheckConfig> & {
+  configVersion?: number;
+};
+
 export function loadGoogleCheckConfig(): GoogleCheckConfig {
   if (typeof localStorage === "undefined") {
     return { ...DEFAULT_GOOGLE_CHECK_CONFIG };
@@ -264,7 +273,30 @@ export function loadGoogleCheckConfig(): GoogleCheckConfig {
   try {
     const raw = localStorage.getItem(GOOGLE_CHECK_CONFIG_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_GOOGLE_CHECK_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<GoogleCheckConfig> | null;
+    const parsed = JSON.parse(raw) as StoredGoogleCheckConfig | null;
+    const storedVersion =
+      typeof parsed?.configVersion === "number" ? parsed.configVersion : 1;
+
+    if (storedVersion < GOOGLE_CHECK_CONFIG_VERSION) {
+      const migratedRaw: Partial<GoogleCheckConfig> = { ...(parsed ?? {}) };
+      if (parsed?.probesPerNode === LEGACY_DEFAULT_PROBES_PER_NODE) {
+        migratedRaw.probesPerNode = DEFAULT_GOOGLE_CHECK_CONFIG.probesPerNode;
+      }
+      const normalized = normalizeGoogleCheckConfig(migratedRaw);
+      try {
+        localStorage.setItem(
+          GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+          JSON.stringify({
+            ...normalized,
+            configVersion: GOOGLE_CHECK_CONFIG_VERSION,
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return normalized;
+    }
+
     return normalizeGoogleCheckConfig(parsed);
   } catch {
     return { ...DEFAULT_GOOGLE_CHECK_CONFIG };
@@ -280,7 +312,10 @@ export function saveGoogleCheckConfig(
     try {
       localStorage.setItem(
         GOOGLE_CHECK_CONFIG_STORAGE_KEY,
-        JSON.stringify(normalized),
+        JSON.stringify({
+          ...normalized,
+          configVersion: GOOGLE_CHECK_CONFIG_VERSION,
+        }),
       );
     } catch {
       // ignore storage errors
@@ -899,6 +934,9 @@ export async function runGoogleRegionCheck(
     const previousReport = getGoogleCheckReport();
     for (const prev of previousReport?.nodes ?? []) {
       if (prev.status !== "ok") continue;
+      if ((prev.roundsPassed ?? prev.roundsRequired ?? 1) < probesPerNode) {
+        continue;
+      }
       if (prev.fingerprint) {
         previousOkByFingerprint.set(prev.fingerprint, prev);
       }
@@ -975,7 +1013,7 @@ export async function runGoogleRegionCheck(
       return {
         ...candidate,
         status: "ok",
-        roundsPassed: probesPerNode,
+        roundsPassed: prevOk.roundsPassed ?? probesPerNode,
         roundsRequired: probesPerNode,
         result: prevOk.result,
       };
