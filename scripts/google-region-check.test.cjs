@@ -178,7 +178,6 @@ test("isProxyAllowedByGoogleAllowlist enforces strict fingerprint matching and b
     },
   ]);
 
-  // Same server shifted from index 02 -> 01 after provider deleted node 01: ALLOWED
   assert.equal(
     allowlistMod.isProxyAllowedByGoogleAllowlist(
       { ...okNode, name: "🇯🇵 SubA 01" },
@@ -186,8 +185,6 @@ test("isProxyAllowedByGoogleAllowlist enforces strict fingerprint matching and b
     ),
     true,
   );
-
-  // Brand-new untested server reusing name "🇯🇵 SubA 02": REJECTED
   assert.equal(
     allowlistMod.isProxyAllowedByGoogleAllowlist(
       {
@@ -200,8 +197,6 @@ test("isProxyAllowedByGoogleAllowlist enforces strict fingerprint matching and b
     ),
     false,
   );
-
-  // Fallback to name matching only when proxy has no fingerprint fields
   assert.equal(
     allowlistMod.isProxyAllowedByGoogleAllowlist(
       { name: "🇯🇵 SubA 02" },
@@ -211,21 +206,425 @@ test("isProxyAllowedByGoogleAllowlist enforces strict fingerprint matching and b
   );
 });
 
-test("runGoogleRegionCheck tests all candidate nodes, supports onlyRetestFailedOrUntested, and autoApply saves strict allowlist", async () => {
-  const { checkMod, allowlistMod } = loadGoogleRegionModules();
+test("multi-round probing catches probabilistic CN node on round 2 and quarantines it for 7 days", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const callsByNode = new Map();
+  const nowMs = 1_700_000_000_000;
+
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 2,
+    quarantineDays: 7,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+    concurrency: 2,
+  });
+
+  const report = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    nowFn: () => nowMs,
+    candidates: [
+      {
+        proxyName: "🇯🇵 Clean 01",
+        fingerprint: "ss|192.0.2.1:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub_a",
+        subscriptionName: "SubA",
+      },
+      {
+        proxyName: "🇺🇸 FlakyCN 01",
+        fingerprint: "ss|192.0.2.2:443",
+        flag: "🇺🇸",
+        subscriptionUid: "sub_b",
+        subscriptionName: "SubB",
+      },
+    ],
+    probeFn: async (proxyName) => {
+      const count = (callsByNode.get(proxyName) ?? 0) + 1;
+      callsByNode.set(proxyName, count);
+      if (proxyName === "🇺🇸 FlakyCN 01") {
+        if (count === 1) {
+          return { status: "ok", supported: true, region: "US", latencyMs: 60 };
+        }
+        return {
+          status: "cn_blocked",
+          supported: false,
+          region: "CN",
+          reason: "Gemini detected region CN",
+          latencyMs: 70,
+        };
+      }
+      return { status: "ok", supported: true, region: "JP", latencyMs: 50 };
+    },
+  });
+
+  assert.equal(callsByNode.get("🇯🇵 Clean 01"), 2);
+  assert.equal(callsByNode.get("🇺🇸 FlakyCN 01"), 2);
+
+  const byName = Object.fromEntries(report.nodes.map((n) => [n.proxyName, n]));
+  assert.equal(byName["🇯🇵 Clean 01"].status, "ok");
+  assert.equal(byName["🇯🇵 Clean 01"].roundsPassed, 2);
+  assert.equal(byName["🇺🇸 FlakyCN 01"].status, "cn_blocked");
+  assert.ok(byName["🇺🇸 FlakyCN 01"].quarantineUntil > nowMs);
+
+  const qMap = checkMod.loadGoogleNodeQuarantine(nowMs);
+  assert.ok(qMap["ss|192.0.2.2:443"]);
+  assert.equal(
+    qMap["ss|192.0.2.2:443"].expiresAt,
+    nowMs + 7 * 24 * 60 * 60 * 1000,
+  );
+});
+
+test("7-day quarantine skips blocked nodes without probing, expires after 7 days, and never quarantines unreachable/inconclusive", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const baseNow = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 1,
+    quarantineDays: 7,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+    concurrency: 2,
+  });
 
   const candidates = [
     {
-      proxyName: "🇯🇵 SubA 01",
+      proxyName: "🇯🇵 Clean 01",
       fingerprint: "ss|192.0.2.1:443",
       flag: "🇯🇵",
       subscriptionUid: "sub_a",
       subscriptionName: "SubA",
     },
     {
-      proxyName: "🇺🇸 SubA 02",
+      proxyName: "🇺🇸 Blocked 01",
       fingerprint: "ss|192.0.2.2:443",
       flag: "🇺🇸",
+      subscriptionUid: "sub_b",
+      subscriptionName: "SubB",
+    },
+    {
+      proxyName: "🇸🇬 Timeout 01",
+      fingerprint: "ss|192.0.2.3:443",
+      flag: "🇸🇬",
+      subscriptionUid: "sub_c",
+      subscriptionName: "SubC",
+    },
+  ];
+
+  // Run 1 at day 0
+  await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    nowFn: () => baseNow,
+    candidates,
+    probeFn: async (name) => {
+      if (name === "🇺🇸 Blocked 01") {
+        return { status: "cn_blocked", supported: false, region: "CN", latencyMs: 50 };
+      }
+      if (name === "🇸🇬 Timeout 01") {
+        return { status: "unreachable", supported: false, error: "timeout", latencyMs: 5000 };
+      }
+      return { status: "ok", supported: true, region: "JP", latencyMs: 50 };
+    },
+  });
+
+  // Run 2 at day 3: Blocked 01 must be skipped (quarantined), Timeout 01 must be retried!
+  const run2Calls = [];
+  const report2 = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    nowFn: () => baseNow + 3 * DAY,
+    candidates,
+    probeFn: async (name) => {
+      run2Calls.push(name);
+      return { status: "ok", supported: true, region: "SG", latencyMs: 50 };
+    },
+  });
+
+  assert.deepEqual(run2Calls.sort(), ["🇯🇵 Clean 01", "🇸🇬 Timeout 01"].sort());
+  const byName2 = Object.fromEntries(report2.nodes.map((n) => [n.proxyName, n]));
+  assert.equal(byName2["🇺🇸 Blocked 01"].status, "quarantined");
+  assert.equal(byName2["🇸🇬 Timeout 01"].status, "ok");
+
+  // Run 3 at day 8 (expired): Blocked 01 becomes eligible again
+  const run3Calls = [];
+  const report3 = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    nowFn: () => baseNow + 8 * DAY,
+    candidates,
+    probeFn: async (name) => {
+      run3Calls.push(name);
+      return { status: "ok", supported: true, region: "US", latencyMs: 50 };
+    },
+  });
+
+  assert.ok(run3Calls.includes("🇺🇸 Blocked 01"));
+  const byName3 = Object.fromEntries(report3.nodes.map((n) => [n.proxyName, n]));
+  assert.equal(byName3["🇺🇸 Blocked 01"].status, "ok");
+});
+
+test("targetCleanCount stops early once enough round-robin clean nodes pass and leaves rest skipped", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 2,
+    quarantineDays: 7,
+    targetCleanCount: 3,
+    minCleanNodes: 2,
+    concurrency: 3,
+  });
+
+  // 12 candidates interleaved round-robin across 3 subscriptions
+  const candidates = [];
+  for (let round = 1; round <= 4; round++) {
+    for (const sub of ["A", "B", "C"]) {
+      candidates.push({
+        proxyName: `🇯🇵 Sub${sub} 0${round}`,
+        fingerprint: `ss|192.0.2.${round}${sub.charCodeAt(0)}:443`,
+        flag: "🇯🇵",
+        subscriptionUid: `sub_${sub.toLowerCase()}`,
+        subscriptionName: `Sub${sub}`,
+      });
+    }
+  }
+
+  const probed = [];
+  const report = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    candidates,
+    probeFn: async (name) => {
+      probed.push(name);
+      return { status: "ok", supported: true, region: "JP", latencyMs: 40 };
+    },
+  });
+
+  const okNodes = report.nodes.filter((n) => n.status === "ok");
+  const skippedNodes = report.nodes.filter((n) => n.status === "skipped");
+  assert.ok(okNodes.length >= 3 && okNodes.length <= 5);
+  assert.ok(skippedNodes.length >= 7);
+  // First 3 clean nodes come from all 3 subscriptions (balanced)
+  const okSubs = new Set(okNodes.map((n) => n.subscriptionUid));
+  assert.deepEqual(Array.from(okSubs).sort(), ["sub_a", "sub_b", "sub_c"]);
+  assert.ok(probed.length <= 10);
+});
+
+test("per-subscription concurrency is strictly capped at 1 while different subscriptions run concurrently", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 1,
+    quarantineDays: 7,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+    concurrency: 4,
+  });
+
+  const candidates = [
+    {
+      proxyName: "🇯🇵 SubA 01",
+      fingerprint: "ss|10.0.0.1:443",
+      flag: "🇯🇵",
+      subscriptionUid: "sub_a",
+      subscriptionName: "SubA",
+    },
+    {
+      proxyName: "🇯🇵 SubB 01",
+      fingerprint: "ss|10.0.0.2:443",
+      flag: "🇯🇵",
+      subscriptionUid: "sub_b",
+      subscriptionName: "SubB",
+    },
+    {
+      proxyName: "🇺🇸 SubA 02",
+      fingerprint: "ss|10.0.0.3:443",
+      flag: "🇺🇸",
+      subscriptionUid: "sub_a",
+      subscriptionName: "SubA",
+    },
+    {
+      proxyName: "🇺🇸 SubB 02",
+      fingerprint: "ss|10.0.0.4:443",
+      flag: "🇺🇸",
+      subscriptionUid: "sub_b",
+      subscriptionName: "SubB",
+    },
+  ];
+
+  const inFlightBySub = new Map();
+  const maxBySub = new Map();
+  let globalInFlight = 0;
+  let maxGlobalInFlight = 0;
+
+  await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    candidates,
+    probeFn: async (name) => {
+      const sub = name.includes("SubA") ? "sub_a" : "sub_b";
+      const curSub = (inFlightBySub.get(sub) ?? 0) + 1;
+      inFlightBySub.set(sub, curSub);
+      maxBySub.set(sub, Math.max(maxBySub.get(sub) ?? 0, curSub));
+
+      globalInFlight += 1;
+      maxGlobalInFlight = Math.max(maxGlobalInFlight, globalInFlight);
+
+      await new Promise((r) => setTimeout(r, 25));
+
+      globalInFlight -= 1;
+      inFlightBySub.set(sub, inFlightBySub.get(sub) - 1);
+      return { status: "ok", supported: true, region: "JP", latencyMs: 25 };
+    },
+  });
+
+  assert.equal(maxBySub.get("sub_a"), 1);
+  assert.equal(maxBySub.get("sub_b"), 1);
+  assert.ok(maxGlobalInFlight >= 2);
+});
+
+test("minimum floor rescue re-probes oldest quarantined nodes first when clean nodes fall below minCleanNodes", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const nowMs = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+
+  checkMod.saveGoogleNodeQuarantine({
+    "ss|192.0.2.10:443": {
+      key: "ss|192.0.2.10:443",
+      proxyName: "🇯🇵 OldestQuarantined",
+      fingerprint: "ss|192.0.2.10:443",
+      status: "cn_blocked",
+      region: "CN",
+      quarantinedAt: nowMs - 5 * DAY,
+      expiresAt: nowMs + 2 * DAY,
+    },
+    "ss|192.0.2.11:443": {
+      key: "ss|192.0.2.11:443",
+      proxyName: "🇺🇸 NewerQuarantined",
+      fingerprint: "ss|192.0.2.11:443",
+      status: "cn_blocked",
+      region: "CN",
+      quarantinedAt: nowMs - 1 * DAY,
+      expiresAt: nowMs + 6 * DAY,
+    },
+  });
+
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 2,
+    quarantineDays: 7,
+    targetCleanCount: 5,
+    minCleanNodes: 1,
+    concurrency: 1,
+  });
+
+  const rescueOrder = [];
+  const report = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    nowFn: () => nowMs,
+    candidates: [
+      {
+        proxyName: "🇸🇬 FreshBad",
+        fingerprint: "ss|192.0.2.1:443",
+        flag: "🇸🇬",
+        subscriptionUid: "sub_a",
+        subscriptionName: "SubA",
+      },
+      {
+        proxyName: "🇺🇸 NewerQuarantined",
+        fingerprint: "ss|192.0.2.11:443",
+        flag: "🇺🇸",
+        subscriptionUid: "sub_b",
+        subscriptionName: "SubB",
+      },
+      {
+        proxyName: "🇯🇵 OldestQuarantined",
+        fingerprint: "ss|192.0.2.10:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub_c",
+        subscriptionName: "SubC",
+      },
+    ],
+    probeFn: async (name) => {
+      if (name === "🇸🇬 FreshBad") {
+        return { status: "cn_blocked", supported: false, region: "CN", latencyMs: 50 };
+      }
+      rescueOrder.push(name);
+      if (name === "🇯🇵 OldestQuarantined") {
+        return { status: "ok", supported: true, region: "JP", latencyMs: 40 };
+      }
+      return { status: "cn_blocked", supported: false, region: "CN", latencyMs: 50 };
+    },
+  });
+
+  assert.equal(report.rescueAttempted, true);
+  assert.equal(rescueOrder[0], "🇯🇵 OldestQuarantined");
+
+  const byName = Object.fromEntries(report.nodes.map((n) => [n.proxyName, n]));
+  assert.equal(byName["🇯🇵 OldestQuarantined"].status, "ok");
+
+  // Promoted node is removed from quarantine, while untouched NewerQuarantined remains quarantined
+  const remainingQ = checkMod.loadGoogleNodeQuarantine(nowMs);
+  assert.equal(remainingQ["ss|192.0.2.10:443"], undefined);
+  assert.ok(remainingQ["ss|192.0.2.11:443"]);
+});
+
+test("fingerprint deduplication probes identical exit once per round and mirrors verdict to siblings", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 2,
+    quarantineDays: 7,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+    concurrency: 2,
+  });
+
+  const probedNames = [];
+  const report = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
+    candidates: [
+      {
+        proxyName: "🇯🇵 SubA 01",
+        fingerprint: "ss|198.51.100.50:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub_a",
+        subscriptionName: "SubA",
+      },
+      {
+        proxyName: "🇯🇵 SubB 01",
+        fingerprint: "ss|198.51.100.50:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub_b",
+        subscriptionName: "SubB",
+      },
+    ],
+    probeFn: async (name) => {
+      probedNames.push(name);
+      return { status: "ok", supported: true, region: "JP", latencyMs: 35 };
+    },
+  });
+
+  assert.deepEqual(probedNames, ["🇯🇵 SubA 01", "🇯🇵 SubA 01"]);
+  assert.equal(report.nodes[0].status, "ok");
+  assert.equal(report.nodes[1].status, "ok");
+  assert.equal(report.nodes[1].roundsPassed, 2);
+});
+
+test("runGoogleRegionCheck supports onlyRetestFailedOrUntested and autoApply preserves old allowlist when 0 pass", async () => {
+  const { checkMod, allowlistMod } = loadGoogleRegionModules();
+  const cfg = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 1,
+    quarantineDays: 0,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+    concurrency: 2,
+  });
+
+  const candidates = [
+    {
+      proxyName: "🇯🇵 SubA 01",
+      fingerprint: "ss|192.0.2.1:443",
+      flag: "🇯🇵",
       subscriptionUid: "sub_a",
       subscriptionName: "SubA",
     },
@@ -238,104 +637,56 @@ test("runGoogleRegionCheck tests all candidate nodes, supports onlyRetestFailedO
     },
   ];
 
-  const probeCalls1 = [];
   let mergeCalls = 0;
-
-  const report1 = await checkMod.runGoogleRegionCheck({
+  await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
     candidates,
-    concurrency: 3,
     autoApply: true,
     applyMergedProfileFn: async () => {
       mergeCalls += 1;
     },
-    probeFn: async (proxyName) => {
-      probeCalls1.push(proxyName);
-      if (proxyName === "🇺🇸 SubA 02") {
-        return {
-          status: "cn_blocked",
-          supported: false,
-          region: "CN",
-          latencyMs: 80,
-        };
-      }
-      if (proxyName === "🇸🇬 SubB 01") {
-        return {
-          status: "unreachable",
-          supported: false,
-          error: "timeout",
-          latencyMs: 5000,
-        };
-      }
-      return {
-        status: "ok",
-        supported: true,
-        region: "JP",
-        latencyMs: 120,
-      };
-    },
+    probeFn: async (name) =>
+      name === "🇯🇵 SubA 01"
+        ? { status: "ok", supported: true, region: "JP", latencyMs: 50 }
+        : { status: "unreachable", supported: false, error: "timeout", latencyMs: 5000 },
   });
-
-  assert.equal(probeCalls1.length, 3);
-  assert.equal(report1.version, 2);
-  assert.equal(report1.autoApplied, true);
   assert.equal(mergeCalls, 1);
 
-  const allowlist = allowlistMod.loadGoogleNodeAllowlist();
-  assert.ok(allowlist);
-  assert.deepEqual(Array.from(allowlist.fingerprints), ["ss|192.0.2.1:443"]);
-
-  // Second run with onlyRetestFailedOrUntested: skips 🇯🇵 SubA 01 (already ok)
-  const probeCalls2 = [];
+  const retestCalls = [];
   const report2 = await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
     candidates,
     onlyRetestFailedOrUntested: true,
     autoApply: true,
     applyMergedProfileFn: async () => {
       mergeCalls += 1;
     },
-    probeFn: async (proxyName) => {
-      probeCalls2.push(proxyName);
-      if (proxyName === "🇸🇬 SubB 01") {
-        return {
-          status: "ok",
-          supported: true,
-          region: "SG",
-          latencyMs: 90,
-        };
-      }
-      return {
-        status: "cn_blocked",
-        supported: false,
-        region: "CN",
-        latencyMs: 70,
-      };
+    probeFn: async (name) => {
+      retestCalls.push(name);
+      return { status: "ok", supported: true, region: "SG", latencyMs: 60 };
     },
   });
 
-  assert.deepEqual(probeCalls2.sort(), ["🇺🇸 SubA 02", "🇸🇬 SubB 01"].sort());
-  const okKeys = Array.from(checkMod.getRecommendedSelectedNodeKeys(report2));
-  assert.deepEqual(okKeys.sort(), ["ss|192.0.2.1:443", "ss|192.0.2.3:443"]);
+  assert.deepEqual(retestCalls, ["🇸🇬 SubB 01"]);
   assert.equal(mergeCalls, 2);
-});
+  assert.deepEqual(
+    Array.from(checkMod.getRecommendedSelectedNodeKeys(report2)).sort(),
+    ["ss|192.0.2.1:443", "ss|192.0.2.3:443"],
+  );
 
-test("runGoogleRegionCheck with autoApply preserves previous allowlist if 0 nodes pass", async () => {
-  const { checkMod, allowlistMod } = loadGoogleRegionModules();
-  allowlistMod.saveGoogleNodeAllowlist({
-    enabled: true,
-    updatedAt: 1000,
-    fingerprints: ["ss|192.0.2.1:443"],
-    names: ["🇯🇵 Old 01"],
-  });
-
-  let mergeCalls = 0;
-  const report = await checkMod.runGoogleRegionCheck({
+  // If 0 pass in a standalone run, existing allowlist must NOT be overwritten
+  await checkMod.runGoogleRegionCheck({
+    config: cfg,
+    pacingMs: 0,
     candidates: [
       {
-        proxyName: "🇺🇸 SubA 01",
-        fingerprint: "ss|192.0.2.9:443",
+        proxyName: "🇺🇸 Bad 01",
+        fingerprint: "ss|192.0.2.99:443",
         flag: "🇺🇸",
-        subscriptionUid: "sub_a",
-        subscriptionName: "SubA",
+        subscriptionUid: "sub_x",
+        subscriptionName: "SubX",
       },
     ],
     autoApply: true,
@@ -349,12 +700,40 @@ test("runGoogleRegionCheck with autoApply preserves previous allowlist if 0 node
       latencyMs: 50,
     }),
   });
+  assert.equal(mergeCalls, 2);
+  assert.deepEqual(
+    Array.from(allowlistMod.loadGoogleNodeAllowlist().fingerprints).sort(),
+    ["ss|192.0.2.1:443", "ss|192.0.2.3:443"],
+  );
+});
 
-  assert.equal(report.autoApplied, undefined);
-  assert.equal(mergeCalls, 0);
-  assert.deepEqual(Array.from(allowlistMod.loadGoogleNodeAllowlist().fingerprints), [
-    "ss|192.0.2.1:443",
-  ]);
+test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule fields", () => {
+  const { checkMod, dispatchedEvents } = loadGoogleRegionModules();
+  const def = checkMod.loadGoogleCheckConfig();
+  assert.equal(def.probesPerNode, 2);
+  assert.equal(def.quarantineDays, 7);
+  assert.equal(def.concurrency, 4);
+  assert.equal(def.targetCleanCount, 10);
+  assert.equal(def.minCleanNodes, 5);
+  assert.equal(def.autoCheckIntervalHours, 24);
+
+  const saved = checkMod.saveGoogleCheckConfig({
+    probesPerNode: 99,
+    quarantineDays: -5,
+    concurrency: 99,
+    targetCleanCount: 999,
+    minCleanNodes: 0,
+    autoCheckIntervalHours: 500,
+  });
+  assert.equal(saved.probesPerNode, 5);
+  assert.equal(saved.quarantineDays, 0);
+  assert.equal(saved.concurrency, 8);
+  assert.equal(saved.targetCleanCount, 100);
+  assert.equal(saved.minCleanNodes, 1);
+  assert.equal(saved.autoCheckIntervalHours, 168);
+  assert.ok(
+    dispatchedEvents.includes(checkMod.GOOGLE_CHECK_CONFIG_UPDATED_EVENT),
+  );
 });
 
 test("shouldRunScheduledGoogleCheck enforces enable flag, running lock, failure backoff, and interval", () => {
@@ -417,32 +796,6 @@ test("shouldRunScheduledGoogleCheck enforces enable flag, running lock, failure 
     }),
     true,
   );
-});
-
-test("GoogleCheckConfig clamps autoCheckIntervalHours and emits update events", () => {
-  const { checkMod, dispatchedEvents } = loadGoogleRegionModules();
-  const def = checkMod.loadGoogleCheckConfig();
-  assert.equal(def.autoCheckEnabled, true);
-  assert.equal(def.autoCheckIntervalHours, 24);
-  assert.equal(def.autoApplyOnSchedule, true);
-
-  const saved = checkMod.saveGoogleCheckConfig({
-    autoCheckEnabled: false,
-    autoCheckIntervalHours: 500,
-    autoApplyOnSchedule: false,
-    fallbackUrl: "",
-  });
-  assert.equal(saved.autoCheckEnabled, false);
-  assert.equal(saved.autoCheckIntervalHours, 168);
-  assert.equal(saved.autoApplyOnSchedule, false);
-  assert.equal(saved.fallbackUrl, "");
-  assert.ok(
-    dispatchedEvents.includes(checkMod.GOOGLE_CHECK_CONFIG_UPDATED_EVENT),
-  );
-
-  const reset = checkMod.resetGoogleCheckConfig();
-  assert.equal(reset.autoCheckIntervalHours, 24);
-  assert.equal(reset.autoCheckEnabled, true);
 });
 
 test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, reads Auto, and attaches fingerprints", async () => {

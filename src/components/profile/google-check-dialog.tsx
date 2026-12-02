@@ -4,6 +4,8 @@ import {
   ErrorRounded,
   ExpandMoreRounded,
   HelpOutlineRounded,
+  RemoveCircleOutlineRounded,
+  ScheduleRounded,
   SettingsRounded,
   TravelExploreRounded,
   WarningAmberRounded,
@@ -43,6 +45,7 @@ import {
 import {
   buildNodeKey,
   cancelGoogleRegionCheck,
+  clearGoogleNodeQuarantine,
   DEFAULT_GOOGLE_CHECK_CONFIG,
   getGoogleCheckReport,
   getRecommendedSelectedNodeKeys,
@@ -50,6 +53,7 @@ import {
   loadGoogleCheckConfig,
   loadGoogleCheckLastRunAt,
   type NodeGoogleCheckItem,
+  releaseQuarantinedNode,
   resetGoogleCheckConfig,
   saveGoogleCheckConfig,
 } from "@/services/google-region-check";
@@ -63,13 +67,21 @@ interface Props {
   onApplied?: () => void;
 }
 
-type StatusFilter = "all" | "ok" | "blocked" | "other";
+type StatusFilter =
+  | "all"
+  | "ok"
+  | "blocked"
+  | "quarantined"
+  | "other"
+  | "skipped";
 
 interface SubscriptionNodeGroup {
   subscriptionUid: string;
   subscriptionName: string;
   nodes: NodeGoogleCheckItem[];
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const formatTimestamp = (ts: number | null) => {
   if (!ts) return "";
@@ -92,6 +104,26 @@ const isBlockedStatus = (status: NodeGoogleCheckItem["status"]): boolean =>
 const isOtherStatus = (status: NodeGoogleCheckItem["status"]): boolean =>
   status === "inconclusive" || status === "unreachable";
 
+const nodeSortRank = (status: NodeGoogleCheckItem["status"]): number => {
+  switch (status) {
+    case "ok":
+      return 0;
+    case "cn_blocked":
+    case "geo_blocked":
+      return 1;
+    case "running":
+    case "pending":
+      return 2;
+    case "inconclusive":
+    case "unreachable":
+      return 3;
+    case "quarantined":
+      return 4;
+    default:
+      return 5;
+  }
+};
+
 const matchesFilter = (
   node: NodeGoogleCheckItem,
   filter: StatusFilter,
@@ -99,6 +131,8 @@ const matchesFilter = (
   if (filter === "all") return true;
   if (filter === "ok") return node.status === "ok";
   if (filter === "blocked") return isBlockedStatus(node.status);
+  if (filter === "quarantined") return node.status === "quarantined";
+  if (filter === "skipped") return node.status === "skipped";
   return isOtherStatus(node.status);
 };
 
@@ -110,13 +144,17 @@ const renderNodeStatusChip = (node: NodeGoogleCheckItem) => {
       const details = [region || "OK", latency ? `${latency}ms` : ""]
         .filter(Boolean)
         .join(", ");
+      const roundsSuffix =
+        node.roundsRequired && node.roundsRequired > 1
+          ? ` · ${node.roundsPassed ?? node.roundsRequired}/${node.roundsRequired}轮`
+          : "";
       return (
         <Chip
           size="small"
           color="success"
           variant="outlined"
           icon={<CheckCircleRounded />}
-          label={`正常 (${details})`}
+          label={`正常 (${details}${roundsSuffix})`}
         />
       );
     }
@@ -138,6 +176,21 @@ const renderNodeStatusChip = (node: NodeGoogleCheckItem) => {
           label={`地区受限 (${region || "受限"})`}
         />
       );
+    case "quarantined": {
+      const daysLeft = node.quarantineUntil
+        ? Math.max(1, Math.ceil((node.quarantineUntil - Date.now()) / DAY_MS))
+        : 7;
+      const regionTag = region ? ` · ${region}` : "";
+      return (
+        <Chip
+          size="small"
+          color="warning"
+          variant="outlined"
+          icon={<ScheduleRounded />}
+          label={`冷却中 · 剩${daysLeft}天${regionTag}`}
+        />
+      );
+    }
     case "inconclusive":
       return (
         <Chip
@@ -158,10 +211,26 @@ const renderNodeStatusChip = (node: NodeGoogleCheckItem) => {
           label="超时/不可达"
         />
       );
+    case "skipped":
+      return (
+        <Chip
+          size="small"
+          variant="outlined"
+          icon={<RemoveCircleOutlineRounded />}
+          label="未测（已达目标）"
+        />
+      );
     case "running":
       return <Chip size="small" color="info" label="检测中…" />;
-    default:
-      return <Chip size="small" variant="outlined" label="等待中" />;
+    default: {
+      const progressTag =
+        node.roundsPassed && node.roundsRequired
+          ? ` (${node.roundsPassed}/${node.roundsRequired}轮)`
+          : "";
+      return (
+        <Chip size="small" variant="outlined" label={`等待中${progressTag}`} />
+      );
+    }
   }
 };
 
@@ -186,6 +255,11 @@ const validateGoogleCheckConfig = (
   const regionRegex = draft.regionRegex.trim();
   const blockKeywords = draft.blockKeywords.trim();
   const intervalHours = Number(draft.autoCheckIntervalHours);
+  const probesPerNode = Number(draft.probesPerNode);
+  const quarantineDays = Number(draft.quarantineDays);
+  const concurrency = Number(draft.concurrency);
+  const targetCleanCount = Number(draft.targetCleanCount);
+  const minCleanNodes = Number(draft.minCleanNodes);
 
   if (!isValidHttpUrl(url)) {
     return {
@@ -225,6 +299,52 @@ const validateGoogleCheckConfig = (
       error: "定时检测间隔须为 1–168 小时之间的整数",
     };
   }
+  if (
+    !Number.isFinite(probesPerNode) ||
+    probesPerNode < 1 ||
+    probesPerNode > 5
+  ) {
+    return {
+      ok: false,
+      error: "每节点检测轮数须为 1–5 之间的整数",
+    };
+  }
+  if (
+    !Number.isFinite(quarantineDays) ||
+    quarantineDays < 0 ||
+    quarantineDays > 30
+  ) {
+    return {
+      ok: false,
+      error: "送中冷却天数须为 0–30 之间的整数",
+    };
+  }
+  if (!Number.isFinite(concurrency) || concurrency < 1 || concurrency > 8) {
+    return {
+      ok: false,
+      error: "全局并发数须为 1–8 之间的整数",
+    };
+  }
+  if (
+    !Number.isFinite(targetCleanCount) ||
+    targetCleanCount < 0 ||
+    targetCleanCount > 100
+  ) {
+    return {
+      ok: false,
+      error: "目标干净节点数须为 0–100 之间的整数（0 为全量检测）",
+    };
+  }
+  if (
+    !Number.isFinite(minCleanNodes) ||
+    minCleanNodes < 1 ||
+    minCleanNodes > 50
+  ) {
+    return {
+      ok: false,
+      error: "保底最少节点数须为 1–50 之间的整数",
+    };
+  }
 
   return {
     ok: true,
@@ -237,6 +357,11 @@ const validateGoogleCheckConfig = (
       autoCheckEnabled: Boolean(draft.autoCheckEnabled),
       autoCheckIntervalHours: Math.round(intervalHours),
       autoApplyOnSchedule: Boolean(draft.autoApplyOnSchedule),
+      probesPerNode: Math.round(probesPerNode),
+      quarantineDays: Math.round(quarantineDays),
+      concurrency: Math.round(concurrency),
+      targetCleanCount: Math.round(targetCleanCount),
+      minCleanNodes: Math.round(minCleanNodes),
     },
   };
 };
@@ -288,8 +413,10 @@ const GoogleCheckDialogBody = ({
     ).length;
     const ok = nodes.filter((n) => n.status === "ok").length;
     const blocked = nodes.filter((n) => isBlockedStatus(n.status)).length;
+    const quarantined = nodes.filter((n) => n.status === "quarantined").length;
     const other = nodes.filter((n) => isOtherStatus(n.status)).length;
-    return { total, completed, ok, blocked, other };
+    const skipped = nodes.filter((n) => n.status === "skipped").length;
+    return { total, completed, ok, blocked, quarantined, other, skipped };
   }, [report]);
 
   const groupedSubscriptions = useMemo<SubscriptionNodeGroup[]>(() => {
@@ -308,6 +435,11 @@ const GoogleCheckDialogBody = ({
         groups.push(group);
       }
       group.nodes.push(node);
+    }
+    for (const group of groups) {
+      group.nodes.sort(
+        (a, b) => nodeSortRank(a.status) - nodeSortRank(b.status),
+      );
     }
     return groups;
   }, [report]);
@@ -362,7 +494,7 @@ const GoogleCheckDialogBody = ({
     const saved = saveGoogleCheckConfig(validation.cleaned);
     setConfigDraft(saved);
     if (notifySuccess) {
-      showNotice.success("检测与定时配置已保存");
+      showNotice.success("检测、防风控与定时配置已保存");
     }
     return true;
   };
@@ -371,7 +503,7 @@ const GoogleCheckDialogBody = ({
     const defaults = resetGoogleCheckConfig();
     setConfigDraft(defaults);
     setConfigError(null);
-    showNotice.info("已恢复默认检测与定时配置");
+    showNotice.info("已恢复默认检测配置");
   };
 
   const handleTriggerCheck = (onlyRetestFailedOrUntested: boolean) => {
@@ -386,6 +518,11 @@ const GoogleCheckDialogBody = ({
         ? { onlyRetestFailedOrUntested: true }
         : undefined,
     );
+  };
+
+  const handleClearQuarantine = () => {
+    clearGoogleNodeQuarantine();
+    showNotice.info("已清空所有节点的 7 天冷却记录");
   };
 
   const handleApplyAndMerge = async () => {
@@ -427,7 +564,11 @@ const GoogleCheckDialogBody = ({
   };
 
   const progress =
-    stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
+    report?.targetCleanCount && report.targetCleanCount > 0
+      ? Math.min(100, Math.round((stats.ok / report.targetCleanCount) * 100))
+      : stats.total > 0
+        ? Math.round((stats.completed / stats.total) * 100)
+        : 0;
   const lastAutoRunAt = loadGoogleCheckLastRunAt();
   const nextAutoRunAt =
     configDraft.autoCheckEnabled && lastAutoRunAt > 0
@@ -484,7 +625,7 @@ const GoogleCheckDialogBody = ({
             }}
           >
             <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-              定时后台检测与匿名网页配置（保存即生效，无需重新打包）
+              多轮防概率送中、7 天冷却与定时配置（保存即生效，无需重新打包）
             </Typography>
             <Typography
               variant="caption"
@@ -492,8 +633,8 @@ const GoogleCheckDialogBody = ({
               display="block"
               sx={{ mb: 1.5 }}
             >
-              全部检测均以纯匿名无痕方式发起（不携带任何个人账号
-              Cookie/Token），避免触发账号风控。
+              全流程纯匿名无痕请求（不带个人账号 Cookie/Token）；单订阅内严格限
+              1 并发并自动退避 429，凑够目标干净节点即停止。
             </Typography>
 
             {configError && (
@@ -503,6 +644,91 @@ const GoogleCheckDialogBody = ({
             )}
 
             <Stack spacing={1.25}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1.25}
+                flexWrap="wrap"
+                useFlexGap
+              >
+                <TextField
+                  size="small"
+                  type="number"
+                  label="目标干净节点数"
+                  value={configDraft.targetCleanCount}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      targetCleanCount: Number(e.target.value),
+                    }))
+                  }
+                  helperText="凑够即停，0 为全量检测"
+                  slotProps={{ htmlInput: { min: 0, max: 100 } }}
+                  sx={{ width: 170 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label="保底最少节点数"
+                  value={configDraft.minCleanNodes}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      minCleanNodes: Number(e.target.value),
+                    }))
+                  }
+                  helperText="不足时自动复查冷却节点"
+                  slotProps={{ htmlInput: { min: 1, max: 50 } }}
+                  sx={{ width: 170 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label="每节点检测轮数"
+                  value={configDraft.probesPerNode}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      probesPerNode: Number(e.target.value),
+                    }))
+                  }
+                  helperText="须全部轮次通过 (1–5)"
+                  slotProps={{ htmlInput: { min: 1, max: 5 } }}
+                  sx={{ width: 160 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label="送中冷却天数"
+                  value={configDraft.quarantineDays}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      quarantineDays: Number(e.target.value),
+                    }))
+                  }
+                  helperText="0 为关闭冷却 (0–30)"
+                  slotProps={{ htmlInput: { min: 0, max: 30 } }}
+                  sx={{ width: 155 }}
+                />
+                <TextField
+                  size="small"
+                  type="number"
+                  label="全局并发数"
+                  value={configDraft.concurrency}
+                  onChange={(e) =>
+                    setConfigDraft((prev) => ({
+                      ...prev,
+                      concurrency: Number(e.target.value),
+                    }))
+                  }
+                  helperText="单订阅内始终串行 (1–8)"
+                  slotProps={{ htmlInput: { min: 1, max: 8 } }}
+                  sx={{ width: 155 }}
+                />
+              </Stack>
+
+              <Divider />
+
               <Stack
                 direction={{ xs: "column", sm: "row" }}
                 spacing={1.5}
@@ -655,14 +881,16 @@ const GoogleCheckDialogBody = ({
         {!report ? (
           <Box sx={{ py: 4, textAlign: "center" }}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              将对当前「Google」组已启用订阅中的所有非受限地区节点逐个进行纯匿名检测，仅实测通过的节点才会加入「Google」组。
+              将按各订阅轮转分波、每节点多轮纯匿名探测，凑够目标干净节点即停；明确送中节点按指纹冷却{" "}
+              {configDraft.quarantineDays}{" "}
+              天，不满足保底时自动复查早期冷却节点。
             </Typography>
             <Button
               variant="contained"
               startIcon={<TravelExploreRounded />}
               onClick={() => handleTriggerCheck(false)}
             >
-              立即全量检测节点
+              立即检测节点
             </Button>
           </Box>
         ) : (
@@ -685,8 +913,14 @@ const GoogleCheckDialogBody = ({
                   }}
                 >
                   <Typography variant="body2" color="text.secondary">
-                    正在纯匿名检测节点（{stats.completed}/{stats.total} · 正常{" "}
-                    {stats.ok} / 送中 {stats.blocked} / 不可达 {stats.other}）…
+                    第 {report.currentRound || 1}/
+                    {report.totalRounds || configDraft.probesPerNode}{" "}
+                    轮纯匿名检测（{stats.completed}/{stats.total} · 正常{" "}
+                    {stats.ok}
+                    {report.targetCleanCount
+                      ? `/${report.targetCleanCount}`
+                      : ""}{" "}
+                    · 送中 {stats.blocked} · 冷却 {stats.quarantined}）…
                   </Typography>
                   <Button
                     size="small"
@@ -739,6 +973,18 @@ const GoogleCheckDialogBody = ({
                     variant={statusFilter === "blocked" ? "filled" : "outlined"}
                     onClick={() => setStatusFilter("blocked")}
                   />
+                  {stats.quarantined > 0 && (
+                    <Chip
+                      size="small"
+                      clickable
+                      label={`冷却中 ${stats.quarantined}`}
+                      color="warning"
+                      variant={
+                        statusFilter === "quarantined" ? "filled" : "outlined"
+                      }
+                      onClick={() => setStatusFilter("quarantined")}
+                    />
+                  )}
                   {stats.other > 0 && (
                     <Chip
                       size="small"
@@ -749,12 +995,33 @@ const GoogleCheckDialogBody = ({
                       onClick={() => setStatusFilter("other")}
                     />
                   )}
+                  {stats.skipped > 0 && (
+                    <Chip
+                      size="small"
+                      clickable
+                      label={`未测 ${stats.skipped}`}
+                      color={statusFilter === "skipped" ? "primary" : "default"}
+                      variant={
+                        statusFilter === "skipped" ? "filled" : "outlined"
+                      }
+                      onClick={() => setStatusFilter("skipped")}
+                    />
+                  )}
                 </Stack>
 
                 <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                   <Button size="small" onClick={handleKeepOkOnly}>
                     仅保留通过节点
                   </Button>
+                  {stats.quarantined > 0 && (
+                    <Button
+                      size="small"
+                      color="warning"
+                      onClick={handleClearQuarantine}
+                    >
+                      清空冷却
+                    </Button>
+                  )}
                   <Button size="small" onClick={() => handleTriggerCheck(true)}>
                     仅重测异常/未测
                   </Button>
@@ -763,7 +1030,7 @@ const GoogleCheckDialogBody = ({
                     variant="outlined"
                     onClick={() => handleTriggerCheck(false)}
                   >
-                    全部重测
+                    重新检测
                   </Button>
                 </Stack>
               </Box>
@@ -775,8 +1042,10 @@ const GoogleCheckDialogBody = ({
               display="block"
               sx={{ mb: 1 }}
             >
-              严格白名单模式：检测范围来自「Google
-              组已勾选订阅」，应用后仅保留下方勾选且通过的节点，订阅更新出现未测新节点不会自动放行。
+              严格白名单：仅全轮次通过的节点会被勾选进「Google」组；送中节点在冷却期内自动跳过。
+              {report.rescueAttempted
+                ? "本次因未冷却节点不足保底数，已自动复查部分冷却节点。"
+                : ""}
             </Typography>
 
             {groupedSubscriptions.length === 0 ? (
@@ -804,8 +1073,9 @@ const GoogleCheckDialogBody = ({
                   const groupOkCount = group.nodes.filter(
                     (n) => n.status === "ok",
                   ).length;
-                  const groupBlockedCount = group.nodes.filter((n) =>
-                    isBlockedStatus(n.status),
+                  const groupBlockedCount = group.nodes.filter(
+                    (n) =>
+                      isBlockedStatus(n.status) || n.status === "quarantined",
                   ).length;
                   const visibleNodes = group.nodes.filter((n) =>
                     matchesFilter(n, statusFilter),
@@ -880,7 +1150,7 @@ const GoogleCheckDialogBody = ({
                           color="text.secondary"
                           sx={{ flexShrink: 0, ml: 1 }}
                         >
-                          已选 {groupSelectedCount} / 正常 {groupOkCount} / 送中{" "}
+                          已选 {groupSelectedCount} / 正常 {groupOkCount} / 异常{" "}
                           {groupBlockedCount} / 总 {group.nodes.length}
                         </Typography>
                       </Box>
@@ -892,7 +1162,8 @@ const GoogleCheckDialogBody = ({
                             const reasonText =
                               node.status !== "ok" &&
                               node.status !== "pending" &&
-                              node.status !== "running"
+                              node.status !== "running" &&
+                              node.status !== "skipped"
                                 ? node.result?.reason || node.result?.error
                                 : undefined;
 
@@ -931,7 +1202,29 @@ const GoogleCheckDialogBody = ({
                                       >
                                         {node.proxyName}
                                       </Typography>
-                                      {renderNodeStatusChip(node)}
+                                      <Stack
+                                        direction="row"
+                                        spacing={0.5}
+                                        alignItems="center"
+                                        flexShrink={0}
+                                      >
+                                        {node.status === "quarantined" &&
+                                          !report.running && (
+                                            <Button
+                                              size="small"
+                                              sx={{ minWidth: 0, px: 0.75 }}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                releaseQuarantinedNode(
+                                                  buildNodeKey(node),
+                                                );
+                                              }}
+                                            >
+                                              解除冷却
+                                            </Button>
+                                          )}
+                                        {renderNodeStatusChip(node)}
+                                      </Stack>
                                     </Box>
                                   }
                                   secondary={reasonText}
