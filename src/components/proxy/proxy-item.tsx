@@ -326,7 +326,11 @@ export const ProxyItem = (props: Props) => {
               sx={{ fontSize: 16 }}
             />
           )}
-          <EffectiveDelayLabel proxyName={proxy.name} selected={selected} />
+          <EffectiveDelayLabel
+            proxyName={proxy.name}
+            groupName={group.name}
+            selected={selected}
+          />
           </Box>
         </ListItemIcon>
         {showManualIcon && group.type?.toLowerCase()?.includes("fallback") && (

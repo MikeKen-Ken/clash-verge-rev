@@ -207,7 +207,11 @@ function ProxyItemMiniInner(props: Props) {
               sx={{ fontSize: 16, mr: 0.5, display: "block" }}
             />
           )}
-        <EffectiveDelayLabel proxyName={proxyName} selected={selected} />
+        <EffectiveDelayLabel
+          proxyName={proxyName}
+          groupName={groupName}
+          selected={selected}
+        />
       </CellSide>
       {showManualIcon && groupType.includes("fallback") && (
         <PushPinRounded

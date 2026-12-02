@@ -723,6 +723,7 @@ export const ProxyGroups = (props: Props) => {
           const missingBulkReuse = delayManager.listNamesMissingBulkReuse(
             testableNames,
             bulkReuseMap,
+            timeout,
           );
           debugLog(
             `[ProxyGroups] 测试分组: ${groupName}, 节点数: ${names.length}, 可测叶子: ${testableNames.length}, 未命中同会话缓存: ${missingBulkReuse.length}, timeout: ${timeout}ms`,
@@ -765,6 +766,7 @@ export const ProxyGroups = (props: Props) => {
               groupName,
               testableNames,
               bulkReuseMap,
+              timeout,
             );
             orderedNames.forEach(feedEarlyPick);
             debugLog(
@@ -779,6 +781,7 @@ export const ProxyGroups = (props: Props) => {
                 groupName,
                 testableNames,
                 bulkReuseMap,
+                timeout,
               );
               orderedNames.forEach(feedEarlyPick);
             }
@@ -822,6 +825,7 @@ export const ProxyGroups = (props: Props) => {
               a.index,
               b.index,
               postTestScoreContext,
+              groupName,
             ),
           );
 

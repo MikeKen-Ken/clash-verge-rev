@@ -56,3 +56,59 @@ test("in-flight tests and valid cache survive stale or malformed snapshots", () 
   proxy.history[0].time = "invalid";
   assert.equal(manager.getDelayFix(proxy, "group"), 80);
 });
+
+test("cross-group bulk reuse ignores short-timeout timeouts for longer-timeout groups", async () => {
+  let probeCalls = 0;
+  let nextDelay = 0;
+  const mod = createLoader({
+    "@/services/proxy-connectivity-stats": {
+      hydrateConnectivityStatsFromDisk: noop,
+    },
+    "@/utils/debug": { debugLog: noop },
+    "tauri-plugin-mihomo-api": {
+      delayProxyByName: async () => {
+        probeCalls += 1;
+        return { delay: nextDelay };
+      },
+    },
+  })("src/services/delay.ts");
+  const manager = mod.default;
+  const reuseMap = new Map();
+
+  // 1500ms group times out (delay=0) -> 5000ms group must NOT reuse that timeout and should re-probe.
+  nextDelay = 0;
+  await manager.checkListDelay(["node"], "Download-Auto", 1500, {
+    bulkReuseMap: reuseMap,
+  });
+  assert.equal(probeCalls, 1);
+  assert.deepEqual(
+    Array.from(manager.listNamesMissingBulkReuse(["node"], reuseMap, 5000)),
+    ["node"],
+  );
+
+  // Re-probe succeeds at 1800ms for 5000ms group.
+  nextDelay = 1800;
+  await manager.checkListDelay(["node"], "Auto", 5000, {
+    bulkReuseMap: reuseMap,
+  });
+  assert.equal(probeCalls, 2);
+  assert.equal(manager.getDelayUpdate("node", "Auto").delay, 1800);
+
+  // Positive latency IS reused by another 1500ms group without probing again, and judged against 1500ms.
+  assert.deepEqual(
+    Array.from(manager.listNamesMissingBulkReuse(["node"], reuseMap, 1500)),
+    [],
+  );
+  await manager.checkListDelay(["node"], "Google", 1500, {
+    bulkReuseMap: reuseMap,
+  });
+  assert.equal(probeCalls, 2);
+  assert.equal(manager.getDelayUpdate("node", "Google").delay, 1800);
+
+  // A 5000ms timeout IS reused by a stricter 1500ms group without re-probing.
+  const strictMap = new Map([
+    ["slow", { delay: 0, updatedAt: Date.now(), timeoutMs: 5000 }],
+  ]);
+  assert.equal(mod.canReuseBulkDelay(strictMap.get("slow"), 1500), true);
+  assert.equal(mod.canReuseBulkDelay({ delay: 0, updatedAt: Date.now(), timeoutMs: 1500 }, 5000), false);
+});

@@ -206,6 +206,7 @@ export const useCloseAllWithDelayCheck = () => {
           const missingBulkReuse = delayManager.listNamesMissingBulkReuse(
             testableProxyNames,
             bulkReuseMap,
+            timeout,
           );
           debugLog(
             `[CloseAll] Checking delays for group ${group.name}, ${groupProxyNames.length} proxies, 未命中同会话缓存: ${missingBulkReuse.length}/${testableProxyNames.length}`,
@@ -250,6 +251,7 @@ export const useCloseAllWithDelayCheck = () => {
                 group.name,
                 testableProxyNames,
                 bulkReuseMap,
+                timeout,
               );
               orderedNames.forEach(feedEarlyPick);
               debugLog(
@@ -264,6 +266,7 @@ export const useCloseAllWithDelayCheck = () => {
                   group.name,
                   testableProxyNames,
                   bulkReuseMap,
+                  timeout,
                 );
                 orderedNames.forEach(feedEarlyPick);
               }

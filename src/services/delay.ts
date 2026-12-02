@@ -60,6 +60,24 @@ export interface DelayUpdate {
   delay: number;
   elapsed?: number;
   updatedAt: number;
+  timeoutMs?: number;
+}
+
+export function canReuseBulkDelay(
+  cached: DelayUpdate | undefined,
+  timeoutMs?: number,
+): boolean {
+  if (!cached || cached.delay === -2) return false;
+  if (cached.delay > 0) return true;
+  if (
+    timeoutMs != null &&
+    timeoutMs > 0 &&
+    cached.timeoutMs != null &&
+    cached.timeoutMs > 0
+  ) {
+    return cached.timeoutMs >= timeoutMs;
+  }
+  return true;
 }
 
 /** 批量测速会话内跨父组复用：与核心「同一出站名共享一条延迟」一致。仅用出站名作键：
@@ -567,7 +585,7 @@ class DelayManager {
 
     if (reuseMap != null && reuseKey !== undefined) {
       const cached = reuseMap.get(reuseKey);
-      if (cached !== undefined && cached.delay !== -2) {
+      if (canReuseBulkDelay(cached, timeout) && cached) {
         debugLog(
           `[DelayManager] Reusing delay result from the same session, proxy:${name} group:${group} delay:${cached.delay}`,
         );
@@ -620,7 +638,7 @@ class DelayManager {
       void hydrateConnectivityStatsFromDisk();
     }
     if (reuseMap != null && reuseKey !== undefined && update.delay !== -2) {
-      reuseMap.set(reuseKey, { ...update });
+      reuseMap.set(reuseKey, { ...update, timeoutMs: timeout });
     }
     return update;
   }
@@ -660,7 +678,7 @@ class DelayManager {
         const reuseKey = bulkReuseMap ? bulkDelayReuseKey(name) : undefined;
         const cached =
           reuseKey !== undefined ? bulkReuseMap?.get(reuseKey) : undefined;
-        if (cached !== undefined && cached.delay !== -2) {
+        if (cached !== undefined && canReuseBulkDelay(cached, timeout)) {
           this.setDelay(name, group, cached.delay, {
             elapsed: cached.elapsed,
             silentGlobal: true,
@@ -767,7 +785,10 @@ class DelayManager {
       const update = this.setDelay(name, groupName, value, {
         silentGlobal: true,
       });
-      opts?.bulkReuseMap?.set(name, { ...update });
+      opts?.bulkReuseMap?.set(name, {
+        ...update,
+        ...(opts?.timeout && opts.timeout > 0 ? { timeoutMs: opts.timeout } : {}),
+      });
     }
     if (this.bulkSessionDepth === 0) {
       void hydrateConnectivityStatsFromDisk();
@@ -782,12 +803,13 @@ class DelayManager {
   listNamesMissingBulkReuse(
     memberNames: string[],
     reuseMap: Map<string, DelayUpdate>,
+    timeoutMs?: number,
   ): string[] {
     const out: string[] = [];
     for (const name of memberNames) {
       if (!name || name === "DIRECT" || name === "REJECT") continue;
       const c = reuseMap.get(name);
-      if (c === undefined || c.delay === -2) {
+      if (!canReuseBulkDelay(c, timeoutMs)) {
         out.push(name);
       }
     }
@@ -801,17 +823,18 @@ class DelayManager {
     groupName: string,
     memberNames: string[],
     reuseMap: Map<string, DelayUpdate>,
+    timeoutMs?: number,
   ) {
     for (const name of memberNames) {
       if (!name || name === "DIRECT" || name === "REJECT") continue;
       const c = reuseMap.get(name);
-      if (c === undefined || c.delay === -2) continue;
+      if (!canReuseBulkDelay(c, timeoutMs) || !c) continue;
       this.setDelay(name, groupName, c.delay, {
         elapsed: c.elapsed,
         silentGlobal: true,
       });
       debugLog(
-          `[DelayManager] Reusing delay result from the same session, proxy:${name} group:${groupName} delay:${c.delay}`,
+        `[DelayManager] Reusing delay result from the same session, proxy:${name} group:${groupName} delay:${c.delay}`,
       );
     }
     this.flushAfterBulkSilentWrites();

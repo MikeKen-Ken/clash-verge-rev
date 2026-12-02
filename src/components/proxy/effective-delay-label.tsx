@@ -8,19 +8,20 @@ import {
 
 interface Props {
   proxyName: string;
+  groupName?: string;
   selected: boolean;
 }
 
-export function EffectiveDelayLabel({ proxyName, selected }: Props) {
+export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
   const [ms, setMs] = useState<number | null>(() =>
-    effectiveDelayMsFor(proxyName),
+    effectiveDelayMsFor(proxyName, groupName),
   );
 
   useEffect(() => {
-    const refresh = () => setMs(effectiveDelayMsFor(proxyName));
+    const refresh = () => setMs(effectiveDelayMsFor(proxyName, groupName));
     refresh();
     return subscribeConnectivityStats(refresh);
-  }, [proxyName]);
+  }, [proxyName, groupName]);
 
   if (ms == null) return null;
 

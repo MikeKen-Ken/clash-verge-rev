@@ -556,7 +556,10 @@ let effectiveDelayCache: {
 } | null = null;
 
 /** Card number for one node. Null when that node has no samples of its own. */
-export function effectiveDelayMsFor(proxyName: string): number | null {
+export function effectiveDelayMsFor(
+  proxyName: string,
+  groupName?: string,
+): number | null {
   if (!proxyName) return null;
   const store = loadStore();
   const now = new Date();
@@ -580,6 +583,7 @@ export function effectiveDelayMsFor(proxyName: string): number | null {
     stats,
     effectiveDelayCache.priorDelayMs,
     Math.floor(now.getTime() / 1000),
+    resolveConnectivityScoreProfile(groupName),
   );
   if (!Number.isFinite(ms) || ms < 0) return null;
   return Math.round(ms);

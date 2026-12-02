@@ -217,4 +217,11 @@ test("differentiated throughput scoring separates Auto, Google, and Download-Aut
 
   // Unobserved throughput stays neutral.
   assert.equal(mod.computeThroughputDeltaMs({ success: 10, failure: 0, delaySum: 1000 }, "download", nowSec), 0);
+
+  // Displayed card effective delay respects groupName so card numbers match sort order.
+  const dlBig = mod.effectiveDelayMsFor("highRttBigPipe", "Download-Auto");
+  const dlThrottled = mod.effectiveDelayMsFor("lowRttThrottled", "Download-Auto");
+  const autoBig = mod.effectiveDelayMsFor("highRttBigPipe", "Auto");
+  assert.ok(dlBig < dlThrottled, `expected Download-Auto big=${dlBig} < throttled=${dlThrottled}`);
+  assert.notEqual(autoBig, dlBig);
 });
