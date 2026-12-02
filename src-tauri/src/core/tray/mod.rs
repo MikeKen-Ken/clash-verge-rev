@@ -17,9 +17,11 @@ use tokio::fs;
 
 use super::handle;
 use anyhow::Result;
+use parking_lot::RwLock;
 use smartstring::alias::String;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{
     AppHandle, Wry,
@@ -34,6 +36,12 @@ use menu_def::{MenuIds, MenuTexts};
 type ProxyMenuItem = (Option<Submenu<Wry>>, Vec<Box<dyn IsMenuItem<Wry>>>);
 
 const TRAY_CLICK_DEBOUNCE_MS: u64 = 1_275;
+
+fn proxy_item_map() -> &'static RwLock<HashMap<std::string::String, (std::string::String, std::string::String)>> {
+    static PROXY_ITEM_MAP: OnceLock<RwLock<HashMap<std::string::String, (std::string::String, std::string::String)>>> =
+        OnceLock::new();
+    PROXY_ITEM_MAP.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 #[derive(Clone)]
 struct TrayState {}
@@ -456,47 +464,46 @@ impl Tray {
         }
 
         let tray = builder.build(app_handle)?;
-        let tray_event = verge.tray_event.clone().unwrap_or_else(|| "main_window".into());
-        let tray_action = TrayAction::from(tray_event.as_str());
 
         tray.on_tray_icon_event(move |_app_handle, event| {
-            if matches!(tray_action, TrayAction::Unknown) {
-                return;
-            }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Down,
                 ..
             } = event
             {
-                // 添加防抖检查，防止快速连击
-                #[allow(clippy::use_self)]
-                if !Tray::global().should_handle_tray_click() {
-                    return;
-                }
-                logging!(debug, Type::Tray, "tray event: {tray_action:?}");
-                match tray_action {
-                    TrayAction::SystemProxy => {
-                        AsyncHandler::spawn(|| async move {
+                AsyncHandler::spawn(|| async move {
+                    let tray_event = Config::verge()
+                        .await
+                        .latest_arc()
+                        .tray_event
+                        .clone()
+                        .unwrap_or_else(|| "main_window".into());
+                    let tray_action = TrayAction::from(tray_event.as_str());
+                    if matches!(tray_action, TrayAction::Unknown) {
+                        return;
+                    }
+                    // 添加防抖检查，防止快速连击
+                    #[allow(clippy::use_self)]
+                    if !Tray::global().should_handle_tray_click() {
+                        return;
+                    }
+                    logging!(debug, Type::Tray, "tray event: {tray_action:?}");
+                    match tray_action {
+                        TrayAction::SystemProxy => {
                             let _ = feat::toggle_system_proxy().await;
-                        });
-                    }
-                    TrayAction::TunMode => {
-                        AsyncHandler::spawn(|| async move {
+                        }
+                        TrayAction::TunMode => {
                             let _ = feat::toggle_tun_mode(None).await;
-                        });
-                    }
-                    TrayAction::MainWindow => {
-                        AsyncHandler::spawn(|| async move {
+                        }
+                        TrayAction::MainWindow => {
                             if !lightweight::exit_lightweight_mode().await {
                                 WindowManager::show_main_window().await;
-                            };
-                        });
+                            }
+                        }
+                        TrayAction::TrayMenu | TrayAction::Unknown => {}
                     }
-                    _ => {
-                        logging!(warn, Type::Tray, "invalid tray event: {}", tray_event);
-                    }
-                };
+                });
             }
         });
         tray.on_menu_event(on_menu_event);
@@ -562,6 +569,10 @@ fn create_subcreate_proxy_menu_item(
     proxy_group_order_map: Option<HashMap<String, usize>>,
     proxy_nodes_data: Option<Proxies>,
 ) -> Vec<Submenu<Wry>> {
+    let mut new_proxy_item_map: HashMap<std::string::String, (std::string::String, std::string::String)> =
+        HashMap::new();
+    let mut next_proxy_item_idx: usize = 0;
+
     let proxy_submenus: Vec<Submenu<Wry>> = {
         let mut submenus: Vec<(String, usize, Submenu<Wry>)> = Vec::new();
 
@@ -589,7 +600,8 @@ fn create_subcreate_proxy_menu_item(
                     .iter()
                     .filter_map(|proxy_str| {
                         let is_selected = *proxy_str == now_proxy;
-                        let item_id = format!("proxy_{}_{}", group_name, proxy_str);
+                        let item_id = format!("proxy_item_{next_proxy_item_idx}");
+                        next_proxy_item_idx += 1;
 
                         // Get delay for display
                         let delay_text = proxy_nodes_data
@@ -605,9 +617,23 @@ fn create_subcreate_proxy_menu_item(
 
                         let display_text = format!("{}   | {}", proxy_str, delay_text);
 
-                        CheckMenuItem::with_id(app_handle, item_id, display_text, true, is_selected, None::<&str>)
-                            .map_err(|e| logging!(warn, Type::Tray, "Failed to create proxy menu item: {}", e))
-                            .ok()
+                        match CheckMenuItem::with_id(
+                            app_handle,
+                            item_id.as_str(),
+                            display_text,
+                            true,
+                            is_selected,
+                            None::<&str>,
+                        ) {
+                            Ok(item) => {
+                                new_proxy_item_map.insert(item_id, (group_name.to_string(), proxy_str.to_string()));
+                                Some(item)
+                            }
+                            Err(e) => {
+                                logging!(warn, Type::Tray, "Failed to create proxy menu item: {}", e);
+                                None
+                            }
+                        }
                     })
                     .collect();
 
@@ -648,6 +674,7 @@ fn create_subcreate_proxy_menu_item(
 
         submenus.into_iter().map(|(_, _, submenu)| submenu).collect()
     };
+    *proxy_item_map().write() = new_proxy_item_map;
     proxy_submenus
 }
 
@@ -1045,17 +1072,11 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                 let profile_index = &id["profiles_".len()..];
                 feat::toggle_proxy_profile(profile_index.into()).await;
             }
-            id if id.starts_with("proxy_") => {
-                // proxy_{group_name}_{proxy_name}
-                let rest = match id.strip_prefix("proxy_") {
-                    Some(r) => r,
-                    None => return,
-                };
-                let (group_name, proxy_name) = match rest.split_once('_') {
-                    Some((g, p)) => (g, p),
-                    None => return,
-                };
-                feat::switch_proxy_node(group_name, proxy_name).await;
+            id if id.starts_with("proxy_item_") => {
+                let entry = proxy_item_map().read().get(id).cloned();
+                if let Some((group_name, proxy_name)) = entry {
+                    feat::switch_proxy_node(group_name.as_str(), proxy_name.as_str()).await;
+                }
             }
             _ => {
                 logging!(debug, Type::Tray, "Unhandled tray menu event: {:?}", event.id);

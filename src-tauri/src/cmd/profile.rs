@@ -4,8 +4,8 @@ use crate::{
     config::{
         Config, IProfiles, PrfItem, PrfOption,
         profiles::{
-            profiles_append_item_with_filedata_safe, profiles_delete_item_safe, profiles_patch_item_safe,
-            profiles_reorder_safe, profiles_save_file_safe,
+            profiles_append_item_with_filedata_safe, profiles_delete_item_safe, profiles_patch_config_safe,
+            profiles_patch_item_safe, profiles_reorder_safe, profiles_save_file_safe,
         },
         profiles_append_item_safe,
     },
@@ -128,11 +128,9 @@ pub async fn reorder_profile(active_id: String, over_id: String) -> CmdResult {
     match profiles_reorder_safe(&active_id, &over_id).await {
         Ok(_) => {
             logging!(info, Type::Cmd, "Reordering profiles");
-            Config::profiles().await.apply();
             Ok(())
         }
         Err(err) => {
-            Config::profiles().await.discard();
             logging!(error, Type::Cmd, "Failed to reorder profiles: {}", err);
             Err(format!("重新排序配置文件失败: {}", err).into())
         }
@@ -150,17 +148,13 @@ pub async fn create_profile(item: PrfItem, file_data: Option<String>) -> CmdResu
                 logging!(info, Type::Cmd, "[创建订阅] 发送配置变更通知: {}", uid);
                 handle::Handle::notify_profile_changed(uid);
             }
-            Config::profiles().await.apply();
             AutoBackupManager::trigger_backup(AutoBackupTrigger::ProfileChange);
             Ok(())
         }
-        Err(err) => {
-            Config::profiles().await.discard();
-            match err.to_string().as_str() {
-                "the file already exists" => Err("the file already exists".into()),
-                _ => Err(format!("add profile error: {err}").into()),
-            }
-        }
+        Err(err) => match err.to_string().as_str() {
+            "the file already exists" => Err("the file already exists".into()),
+            _ => Err(format!("add profile error: {err}").into()),
+        },
     }
 }
 
@@ -170,11 +164,9 @@ pub async fn update_profile(index: String, option: Option<PrfOption>) -> CmdResu
     match feat::update_profile(&index, option.as_ref(), true, true).await {
         Ok(result) => {
             feat::handle_update_retry_side_effects(&index, result);
-            let _: () = Config::profiles().await.apply();
             Ok(result)
         }
         Err(e) => {
-            Config::profiles().await.discard();
             logging!(error, Type::Cmd, "{}", e);
             Err(e.to_string().into())
         }
@@ -189,7 +181,6 @@ pub async fn delete_profile(index: String) -> CmdResult {
     let should_update = profiles_delete_item_safe(&index).await.stringify_err()?;
     profiles_save_file_safe().await.stringify_err()?;
     if should_update {
-        Config::profiles().await.apply();
         match CoreManager::global().update_config().await {
             Ok(_) => {
                 handle::Handle::refresh_clash();
@@ -303,10 +294,9 @@ async fn restore_previous_profile(prev_profile: &String) -> CmdResult<()> {
         current: Some(prev_profile.to_owned()),
         items: None,
     };
-    Config::profiles()
-        .await
-        .edit_draft(|d| d.patch_config(&restore_profiles));
-    Config::profiles().await.apply();
+    if let Err(e) = profiles_patch_config_safe(&restore_profiles).await {
+        logging!(warn, Type::Cmd, "Warning: 恢复配置文件失败: {e}");
+    }
     crate::process::AsyncHandler::spawn(|| async move {
         if let Err(e) = profiles_save_file_safe().await {
             logging!(warn, Type::Cmd, "Warning: 异步保存恢复配置文件失败: {e}");
@@ -316,8 +306,11 @@ async fn restore_previous_profile(prev_profile: &String) -> CmdResult<()> {
     Ok(())
 }
 
-async fn handle_success(current_value: Option<&String>) -> CmdResult<bool> {
-    Config::profiles().await.apply();
+async fn handle_success(patched_profiles: &IProfiles) -> CmdResult<bool> {
+    if let Err(e) = profiles_patch_config_safe(patched_profiles).await {
+        Config::profiles().await.discard();
+        return Err(e.to_string().into());
+    }
     handle::Handle::refresh_clash();
 
     if let Err(e) = Tray::global().update_tooltip().await {
@@ -332,7 +325,7 @@ async fn handle_success(current_value: Option<&String>) -> CmdResult<bool> {
         logging!(warn, Type::Cmd, "Warning: 异步保存配置文件失败: {e}");
     }
 
-    if let Some(current) = current_value {
+    if let Some(current) = patched_profiles.current.as_ref() {
         logging!(info, Type::Cmd, "Sending profile change event to frontend: {}", current);
         handle::Handle::notify_profile_changed(current.to_owned());
     }
@@ -371,14 +364,14 @@ async fn handle_timeout(current_profile: Option<&String>) -> CmdResult<bool> {
     Ok(false)
 }
 
-async fn perform_config_update(current_value: Option<&String>, current_profile: Option<&String>) -> CmdResult<bool> {
+async fn perform_config_update(patched_profiles: &IProfiles, current_profile: Option<&String>) -> CmdResult<bool> {
     defer! {
         finish_profile_switch();
     }
     let update_result = tokio::time::timeout(Duration::from_secs(30), CoreManager::global().update_config()).await;
 
     match update_result {
-        Ok(Ok((true, _))) => handle_success(current_value).await,
+        Ok(Ok((true, _))) => handle_success(patched_profiles).await,
         Ok(Ok((false, error_msg))) => handle_validation_failure(error_msg, current_profile).await,
         Ok(Err(e)) => handle_update_error(e, current_profile).await,
         Err(_) => handle_timeout(current_profile).await,
@@ -425,7 +418,7 @@ pub(crate) async fn patch_profiles_config_locked(
     }
     Config::profiles().await.edit_draft(|d| d.patch_config(&profiles));
 
-    perform_config_update(target_profile, previous_profile.as_ref()).await
+    perform_config_update(&profiles, previous_profile.as_ref()).await
 }
 
 /// 根据profile name修改profiles

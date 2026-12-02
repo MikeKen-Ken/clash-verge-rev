@@ -27,6 +27,22 @@ const THROUGHPUT_MAX_KBPS: i64 = 500_000;
 const THROUGHPUT_MAX_SAMPLES: i64 = 200;
 const THROUGHPUT_STALE_RESET_SECS: i64 = 7 * 86400;
 const THROUGHPUT_RETENTION_SECS: i64 = 30 * 86400;
+const MAX_SAFE_COUNT: i64 = 9_007_199_254_740_991;
+const MAX_FUTURE_TIMESTAMP_SKEW_SECS: i64 = 300;
+
+fn clamp_safe_count(value: i64) -> i64 {
+    value.clamp(0, MAX_SAFE_COUNT)
+}
+
+fn clamp_timestamp(ts: i64, now_sec: i64) -> i64 {
+    if ts <= 0 {
+        return 0;
+    }
+    if now_sec > 0 && ts > now_sec + MAX_FUTURE_TIMESTAMP_SKEW_SECS {
+        return now_sec;
+    }
+    ts
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScoreProfile {
@@ -135,21 +151,28 @@ fn connectivity_decay_weight(age_days: i64) -> f64 {
 
 fn sum_weighted_days(days: &HashMap<String, DayCounts>, today: NaiveDate) -> WeightedStats {
     let mut stats = WeightedStats::default();
+    let cutoff = cutoff_day(today);
+    let max_day = today + Duration::days(1);
     for (day, counts) in days {
         let Ok(parsed) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
             continue;
         };
+        if parsed < cutoff || parsed > max_day {
+            continue;
+        }
         let weight = connectivity_decay_weight(day_age_in_days(parsed, today));
         if weight <= 0.0 {
             continue;
         }
-        stats.success += counts.s as f64 * weight;
-        stats.failure += counts.f as f64 * weight;
-        stats.delay_sum += counts.ds as f64 * weight;
-        if counts.js > 0 && counts.jd2 > 0 {
-            stats.jitter_count += counts.js as f64 * weight;
-            stats.jitter_delay_sum += counts.jd as f64 * weight;
-            stats.jitter_delay_sq_sum += counts.jd2 as f64 * weight;
+        stats.success += clamp_safe_count(counts.s) as f64 * weight;
+        stats.failure += clamp_safe_count(counts.f) as f64 * weight;
+        stats.delay_sum += clamp_safe_count(counts.ds) as f64 * weight;
+        let js = clamp_safe_count(counts.js);
+        let jd2 = clamp_safe_count(counts.jd2);
+        if js > 0 && jd2 > 0 {
+            stats.jitter_count += js as f64 * weight;
+            stats.jitter_delay_sum += clamp_safe_count(counts.jd) as f64 * weight;
+            stats.jitter_delay_sq_sum += jd2 as f64 * weight;
         }
     }
     stats
@@ -205,14 +228,16 @@ fn load_weighted_connectivity_stats_from_dir(home: &PathBuf) -> HashMap<String, 
         return HashMap::new();
     }
 
-    let _cutoff = cutoff_day(today);
     let now_sec = Local::now().timestamp();
     let mut out = HashMap::new();
     for (name, entry) in file.data {
         let mut weighted = sum_weighted_days(&entry.days, today);
-        if weighted.success > 0.0 || weighted.failure > 0.0 {
-            let ls = entry.ls.max(0);
-            let lf = entry.lf.max(0);
+        let tpt = clamp_timestamp(entry.tpt, now_sec);
+        let has_valid_tp =
+            entry.tp > 0 && entry.tpn > 0 && tpt > 0 && (now_sec - tpt) < THROUGHPUT_RETENTION_SECS;
+        if weighted.success > 0.0 || weighted.failure > 0.0 || has_valid_tp {
+            let ls = clamp_timestamp(entry.ls, now_sec);
+            let lf = clamp_timestamp(entry.lf, now_sec);
             weighted.last_success_at = ls;
             weighted.last_failure_at = lf;
             weighted.consecutive_failures = if ls > lf {
@@ -220,10 +245,10 @@ fn load_weighted_connectivity_stats_from_dir(home: &PathBuf) -> HashMap<String, 
             } else {
                 entry.cf.clamp(0, MAX_CONSECUTIVE_FAILURES)
             };
-            if entry.tp > 0 && entry.tpn > 0 && entry.tpt > 0 && (now_sec - entry.tpt) < THROUGHPUT_RETENTION_SECS {
+            if has_valid_tp {
                 weighted.throughput_kbps = entry.tp.min(THROUGHPUT_MAX_KBPS);
                 weighted.throughput_samples = entry.tpn.min(THROUGHPUT_MAX_SAMPLES);
-                weighted.throughput_updated_at = entry.tpt;
+                weighted.throughput_updated_at = tpt;
             }
             out.insert(name, weighted);
         }

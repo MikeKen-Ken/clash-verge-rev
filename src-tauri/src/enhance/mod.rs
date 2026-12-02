@@ -339,7 +339,7 @@ fn process_global_items(
 
     if let ChainType::Merge(merge) = global_merge.data {
         exists_keys.extend(use_keys(&merge));
-        config = use_merge(&merge, config.to_owned());
+        config = use_merge(&merge, config);
     }
 
     if let ChainType::Script(script) = global_script.data {
@@ -371,20 +371,20 @@ fn process_profile_items(
     profile_name: &String,
 ) -> (Mapping, Vec<String>, HashMap<String, ResultLog>) {
     if let ChainType::Rules(rules) = rules_item.data {
-        config = use_seq(rules, config.to_owned(), "rules");
+        config = use_seq(rules, config, "rules");
     }
 
     if let ChainType::Proxies(proxies) = proxies_item.data {
-        config = use_seq(proxies, config.to_owned(), "proxies");
+        config = use_seq(proxies, config, "proxies");
     }
 
     if let ChainType::Groups(groups) = groups_item.data {
-        config = use_seq(groups, config.to_owned(), "proxy-groups");
+        config = use_seq(groups, config, "proxy-groups");
     }
 
     if let ChainType::Merge(merge) = merge_item.data {
         exists_keys.extend(use_keys(&merge));
-        config = use_merge(&merge, config.to_owned());
+        config = use_merge(&merge, config);
     }
 
     if let ChainType::Script(script) = script_item.data {
@@ -769,6 +769,13 @@ async fn enhance_with_uid(target_uid: Option<&str>) -> (Mapping, HashSet<String>
     config = apply_dns_settings(config, enable_dns_settings).await;
 
     config = finalize_runtime_config(config, enable_tun, mode);
+    let fallback_config = config.clone();
+    config = tokio::task::spawn_blocking(move || connectivity_order::apply_connectivity_proxy_order(config))
+        .await
+        .unwrap_or_else(|err| {
+            logging!(error, Type::Config, "apply_connectivity_proxy_order task panicked: {err}");
+            fallback_config
+        });
 
     let mut exists_keys_set = HashSet::new();
     exists_keys_set.extend(exists_keys);
@@ -804,7 +811,7 @@ fn finalize_runtime_config(mut config: Mapping, enable_tun: bool, mode: ClashMod
 
     // Merge/订阅常含 tun.enable:true；须在最终阶段应用 TUN 开关，否则 UI 关闭 TUN 仍实际启用
     config = use_tun(config, enable_tun);
-    config = connectivity_order::apply_connectivity_proxy_order(config);
+    crate::config::sanitize_tunnels_proxy(&mut config);
     use_sort(config)
 }
 

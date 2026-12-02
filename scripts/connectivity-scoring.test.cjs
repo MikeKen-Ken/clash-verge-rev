@@ -30,6 +30,7 @@ function setup(initialStore = null) {
     },
     { window: {}, localStorage },
   )("src/services/proxy-connectivity-stats.ts");
+  mod.__mem = mem;
   return mod;
 }
 
@@ -224,4 +225,66 @@ test("differentiated throughput scoring separates Auto, Google, and Download-Aut
   const autoBig = mod.effectiveDelayMsFor("highRttBigPipe", "Auto");
   assert.ok(dlBig < dlThrottled, `expected Download-Auto big=${dlBig} < throttled=${dlThrottled}`);
   assert.notEqual(autoBig, dlBig);
+});
+
+test("loading store prunes stale throughput and clears cf when ls > lf", () => {
+  const today = formatTodayKey();
+  const futureDate = new Date(Date.now() + 5 * 86400 * 1000);
+  const futureDay = formatTodayKey(futureDate);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const mod = setup({
+    v: 2,
+    data: {
+      node: {
+        days: {
+          [today]: { s: 2, f: 0, ds: 200 },
+          [futureDay]: { s: 99, f: 0, ds: 990 },
+          "invalid-day": { s: 10 },
+        },
+        ls: 500,
+        lf: 400,
+        cf: 3,
+        tp: 10_000,
+        tpn: 4,
+        tpt: nowSec - 31 * 86400,
+      },
+      "tp-only": {
+        days: {},
+        tp: 25_000,
+        tpn: 3,
+        tpt: nowSec - 60,
+      },
+    },
+  });
+  const stats = mod.getConnectivityStats("node");
+  assert.equal(stats.consecutiveFailures, 0);
+  assert.equal(stats.throughputKbps, 0);
+  assert.equal(stats.throughputSamples, 0);
+  assert.equal(stats.throughputUpdatedAt, 0);
+
+  // Verify persisted localStorage itself was pruned (not just read-time masking)
+  const persisted = JSON.parse(mod.__mem.get("proxy.connectivityStats"));
+  assert.equal(persisted.data.node.cf, undefined);
+  assert.equal(persisted.data.node.tp, undefined);
+  assert.equal(persisted.data.node.tpn, undefined);
+  assert.equal(persisted.data.node.tpt, undefined);
+  assert.equal(persisted.data.node.days[futureDay], undefined);
+  assert.equal(persisted.data.node.days["invalid-day"], undefined);
+  assert.ok(persisted.data["tp-only"], "throughput-only node must survive pruning");
+  assert.equal(mod.effectiveDelayMsFor("tp-only"), null);
+});
+
+test("listConnectivityScoreRows uses full-store prior matching effectiveDelayMsFor", () => {
+  const today = formatTodayKey();
+  const mod = setup({
+    v: 2,
+    data: {
+      target: { days: { [today]: { s: 1, f: 0, ds: 50 } } },
+      fast1: { days: { [today]: { s: 5, f: 0, ds: 250 } } },
+      fast2: { days: { [today]: { s: 5, f: 0, ds: 250 } } },
+      fast3: { days: { [today]: { s: 5, f: 0, ds: 250 } } },
+    },
+  });
+  const rows = mod.listConnectivityScoreRows(["target"]);
+  assert.equal(Math.round(rows[0].effectiveAvgDelayMs), mod.effectiveDelayMsFor("target"));
 });

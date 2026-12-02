@@ -25,10 +25,11 @@ struct RecoveryEvent {
 
 #[tauri::command]
 pub async fn get_network_diagnostics() -> CmdResult<Option<NetworkDiagnostics>> {
-    let (client, headers) = build_ipc_client(Duration::from_secs(5)).await.stringify_err()?;
+    let (client, headers) = build_ipc_client().await.stringify_err()?;
     let response = client
         .get("http://localhost/network/diagnostics")
         .headers(headers)
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .stringify_err()?;

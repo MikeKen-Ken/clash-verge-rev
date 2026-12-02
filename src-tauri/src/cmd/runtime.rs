@@ -59,23 +59,34 @@ pub async fn get_runtime_proxy_chain_config(proxy_chain_exit_node: String) -> Cm
         .stringify_err()?;
 
     if let Some(serde_yaml_ng::Value::Sequence(proxies)) = config.get("proxies") {
-        let mut proxy_name = Some(Some(proxy_chain_exit_node.as_str()));
+        let mut proxy_name = Some(proxy_chain_exit_node.as_str());
         let mut proxies_chain = Vec::new();
+        let mut visited: HashSet<&str> = HashSet::new();
 
-        while let Some(proxy) = proxies.iter().find(|proxy| {
-            if let serde_yaml_ng::Value::Mapping(proxy_map) = proxy {
-                proxy_map.get("name").map(|x| x.as_str()) == proxy_name && proxy_map.get("dialer-proxy").is_some()
-            } else {
-                false
+        while let Some(current_name) = proxy_name {
+            if visited.contains(current_name) {
+                break;
             }
-        }) {
+            let Some(proxy) = proxies.iter().find(|proxy| {
+                if let serde_yaml_ng::Value::Mapping(proxy_map) = proxy {
+                    proxy_map.get("name").and_then(|x| x.as_str()) == Some(current_name)
+                        && proxy_map.get("dialer-proxy").is_some()
+                } else {
+                    false
+                }
+            }) else {
+                break;
+            };
+            visited.insert(current_name);
             proxies_chain.push(proxy.to_owned());
-            proxy_name = proxy.get("dialer-proxy").map(|x| x.as_str());
+            proxy_name = proxy.get("dialer-proxy").and_then(|x| x.as_str());
         }
 
-        if let Some(entry_proxy) = proxies
-            .iter()
-            .find(|proxy| proxy.get("name").map(|x| x.as_str()) == proxy_name)
+        if let Some(current_name) = proxy_name
+            && !visited.contains(current_name)
+            && let Some(entry_proxy) = proxies
+                .iter()
+                .find(|proxy| proxy.get("name").and_then(|x| x.as_str()) == Some(current_name))
             && !proxies_chain.is_empty()
         {
             // 添加第一个节点
@@ -100,6 +111,7 @@ pub async fn get_runtime_proxy_chain_config(proxy_chain_exit_node: String) -> Cm
 /// 更新运行时链式代理配置
 #[tauri::command]
 pub async fn update_proxy_chain_config_in_runtime(proxy_chain_config: Option<serde_yaml_ng::Value>) -> CmdResult<()> {
+    let _update_guard = CoreManager::global().lock_update().await;
     {
         let runtime = Config::runtime().await;
         runtime.edit_draft(|d| d.update_proxy_chain_config(proxy_chain_config));
@@ -119,19 +131,22 @@ pub async fn update_proxy_chain_config_in_runtime(proxy_chain_config: Option<ser
 /// broken until the app restarts.
 #[tauri::command]
 pub async fn apply_manual_connectivity_proxy_order() -> CmdResult<()> {
-    {
+    let _update_guard = CoreManager::global().lock_update().await;
+    let reordered = {
         let runtime = Config::runtime().await;
         let config = runtime
             .latest_arc()
             .config
             .clone()
             .ok_or_else(|| String::from("Runtime configuration is not ready"))?;
-        runtime.edit_draft(|draft| {
-            draft.config = Some(enhance::connectivity_order::apply_manual_connectivity_proxy_order(
-                config,
-            ));
-        });
-    }
+        tokio::task::spawn_blocking(move || enhance::connectivity_order::apply_manual_connectivity_proxy_order(config))
+            .await
+            .map_err(|e| String::from(format!("Connectivity order task failed: {e}")))?
+    };
+
+    Config::runtime().await.edit_draft(|draft| {
+        draft.config = Some(reordered);
+    });
 
     match Config::generate_file(ConfigType::Run).await {
         Ok(_) => {
@@ -146,9 +161,27 @@ pub async fn apply_manual_connectivity_proxy_order() -> CmdResult<()> {
     }
 }
 
+async fn apply_generated_runtime_config() -> CmdResult<()> {
+    match CoreManager::global().apply_generate_config().await {
+        Ok((true, _)) => {
+            handle::Handle::refresh_clash_config_only();
+            Ok(())
+        }
+        Ok((false, msg)) => {
+            Config::runtime().await.discard();
+            Err(msg)
+        }
+        Err(e) => {
+            Config::runtime().await.discard();
+            Err(e.to_string().into())
+        }
+    }
+}
+
 /// 仅更新运行时配置并应用到核心，不写入 clash_config。
 #[tauri::command]
 pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
+    let _update_guard = CoreManager::global().lock_update().await;
     let hot_only = IRuntime::is_hot_reload_only_patch(&payload);
     let ads_only = IRuntime::is_proxy_ads_block_only_patch(&payload);
     {
@@ -158,7 +191,13 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
 
     if hot_only {
         // 热路径：PATCH 核心运行配置，避免 `reload_config` 触发全部 proxy-group 重跑健康检测
-        let json = serde_json::to_value(serde_yaml_ng::Value::Mapping(payload)).stringify_err()?;
+        let json = match serde_json::to_value(serde_yaml_ng::Value::Mapping(payload)) {
+            Ok(value) => value,
+            Err(e) => {
+                Config::runtime().await.discard();
+                return Err(e.to_string().into());
+            }
+        };
         match handle::Handle::mihomo().await.patch_base_config(&json).await {
             Ok(()) => {
                 Config::runtime().await.apply();
@@ -178,6 +217,8 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
             let runtime = Config::runtime().await;
             let cfg_src = runtime.latest_arc();
             let Some(cfg) = cfg_src.config.as_ref() else {
+                drop(cfg_src);
+                runtime.discard();
                 return Err("运行时配置未就绪".into());
             };
             enhance::apply_proxy_ads_block(cfg.clone())
@@ -205,26 +246,9 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
             });
         }
 
-        Config::runtime().await.apply();
-
-        match CoreManager::global().apply_generate_config().await {
-            Ok((true, _)) => {
-                handle::Handle::refresh_clash_config_only();
-                Ok(())
-            }
-            Ok((false, msg)) => {
-                Config::runtime().await.discard();
-                Err(msg.into())
-            }
-            Err(e) => {
-                Config::runtime().await.discard();
-                Err(e.to_string().into())
-            }
-        }
+        apply_generated_runtime_config().await
     } else {
-        CoreManager::global().apply_generate_config().await.stringify_err()?;
         // 此类补丁不写 proxy-groups，全量刷新会重置前端 fallback/url-test 测速；仅同步配置快照即可
-        handle::Handle::refresh_clash_config_only();
-        Ok(())
+        apply_generated_runtime_config().await
     }
 }

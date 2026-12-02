@@ -243,7 +243,9 @@ pub async fn update_profile(
                     }
                     ProfileUpdateResult::DownloadSucceeded
                 };
-                queue_runtime_publish(outcome).await;
+                if is_current {
+                    queue_runtime_publish(outcome).await;
+                }
                 outcome
             }
             PerformUpdateResult::Failed => ProfileUpdateResult::DownloadFailed,

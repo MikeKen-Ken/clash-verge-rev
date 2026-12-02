@@ -52,6 +52,7 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
         append,
         delete,
     } = seq;
+    let delete_set: HashSet<&str> = delete.iter().map(String::as_str).collect();
 
     let added_proxy_names = if field == "proxies" {
         let mut names = collect_proxy_names(&prepend);
@@ -68,25 +69,21 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
     let mut new_seq = Sequence::new();
     new_seq.extend(prepend);
 
-    if let Some(Value::Sequence(origin)) = config.get(field) {
+    if let Some(Value::Sequence(origin)) = config.remove(field) {
         // Filter out deleted items
-        let filtered: Sequence = origin
-            .iter()
-            .filter(|item| {
-                if let Value::String(s) = item {
-                    !delete.contains(s)
-                } else if let Value::Mapping(m) = item {
-                    if let Some(Value::String(name)) = m.get("name") {
-                        !delete.contains(name)
-                    } else {
-                        true
-                    }
+        let filtered = origin.into_iter().filter(|item| {
+            if let Value::String(s) = item {
+                !delete_set.contains(s.as_str())
+            } else if let Value::Mapping(m) = item {
+                if let Some(Value::String(name)) = m.get("name") {
+                    !delete_set.contains(name.as_str())
                 } else {
                     true
                 }
-            })
-            .cloned()
-            .collect();
+            } else {
+                true
+            }
+        });
         new_seq.extend(filtered);
     }
 
@@ -95,29 +92,35 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
 
     // If this is proxies field, we also need to filter proxy-groups
     if field == "proxies"
-        && let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups")
+        && let Some(Value::Sequence(groups)) = config.remove("proxy-groups")
     {
-        let mut new_groups = Sequence::new();
+        let mut new_groups = Sequence::with_capacity(groups.len());
         let mut appended_to_primary_selector = false;
         let mut appended_to_direct_selector = false;
         for group in groups {
-            if let Value::Mapping(group_map) = group {
-                let mut proxies_seq = group_map.get("proxies").and_then(Value::as_sequence).map(|proxies| {
-                    proxies
-                        .iter()
-                        .filter(|p| {
-                            if let Value::String(name) = p {
-                                !delete.contains(name)
-                            } else {
-                                true
-                            }
-                        })
-                        .cloned()
-                        .collect::<Sequence>()
-                });
+            if let Value::Mapping(mut group_map) = group {
+                let mut proxies_seq = match group_map.remove("proxies") {
+                    Some(Value::Sequence(proxies)) => Some(
+                        proxies
+                            .into_iter()
+                            .filter(|p| {
+                                if let Value::String(name) = p {
+                                    !delete_set.contains(name.as_str())
+                                } else {
+                                    true
+                                }
+                            })
+                            .collect::<Sequence>(),
+                    ),
+                    Some(other) => {
+                        group_map.insert(Value::String("proxies".into()), other);
+                        None
+                    }
+                    None => None,
+                };
 
-                if !added_proxy_names.is_empty() && is_selector_group(group_map) {
-                    let is_direct = is_direct_policy_group(group_map);
+                if !added_proxy_names.is_empty() && is_selector_group(&group_map) {
+                    let is_direct = is_direct_policy_group(&group_map);
                     let should_inject =
                         (is_direct && !appended_to_direct_selector) || (!is_direct && !appended_to_primary_selector);
                     if should_inject {
@@ -165,9 +168,9 @@ pub fn use_seq(seq: SeqMap, mut config: Mapping, field: &str) -> Mapping {
                 if let Some(seq) = proxies_seq {
                     group_map.insert(Value::String("proxies".into()), Value::Sequence(seq));
                 }
-                new_groups.push(Value::Mapping(group_map.to_owned()));
+                new_groups.push(Value::Mapping(group_map));
             } else {
-                new_groups.push(group.to_owned());
+                new_groups.push(group);
             }
         }
         config.insert(Value::String("proxy-groups".into()), Value::Sequence(new_groups));

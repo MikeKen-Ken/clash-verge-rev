@@ -120,19 +120,27 @@ async function disableBuiltinProfileAutoUpdate() {
   try {
     const profiles = await getProfiles();
     const remoteItems = (profiles?.items || []).filter(
-      (item) => item?.type === "remote",
+      (item) =>
+        item?.type === "remote" &&
+        (item.option?.allow_auto_update !== false ||
+          item.option?.update_interval != null),
     );
-    await Promise.allSettled(
-      remoteItems.map((item) =>
-        patchProfile(item.uid, {
+    for (const item of remoteItems) {
+      try {
+        await patchProfile(item.uid, {
           option: {
             ...(item.option || {}),
             allow_auto_update: false,
             update_interval: undefined,
           },
-        }),
-      ),
-    );
+        });
+      } catch (err) {
+        console.error(
+          `[ProfileUpdate] Failed to disable per-profile auto update for ${item.uid}:`,
+          err,
+        );
+      }
+    }
   } catch (error) {
     console.error(
       "[ProfileUpdate] Failed to disable per-profile auto update:",

@@ -16,6 +16,7 @@ import {
 } from "@/services/google-node-allowlist";
 import { showNotice } from "@/services/notice-service";
 import {
+  extractExitRegionFlag,
   generateMergedProfile,
   getMergeSourceCandidates,
   isProfileIncludedInMerge,
@@ -25,10 +26,7 @@ import {
   loadMergeInclusionMap,
   resolveEffectiveGroupRegionRule,
 } from "@/services/profile-merge";
-import {
-  buildConnectivityScoreContext,
-  extractLeadingFlag,
-} from "@/services/proxy-region-sort";
+import { buildConnectivityScoreContext } from "@/services/proxy-region-sort";
 
 export type NodeGoogleCheckStatus =
   | "pending"
@@ -578,6 +576,43 @@ export function getRecommendedSelectedNodeKeys(
   return selected;
 }
 
+function stripLeadingRegionPrefix(proxyName: string): string {
+  const chars = Array.from(proxyName);
+  let i = 0;
+  let sawFlag = false;
+  while (i < chars.length) {
+    const ch = chars[i];
+    const cp = ch.codePointAt(0) ?? 0;
+    const isRegional = cp >= 0x1f1e6 && cp <= 0x1f1ff;
+    if (isRegional && i + 1 < chars.length) {
+      const nextCp = chars[i + 1].codePointAt(0) ?? 0;
+      if (nextCp >= 0x1f1e6 && nextCp <= 0x1f1ff) {
+        sawFlag = true;
+        i += 2;
+        continue;
+      }
+    }
+    if (
+      sawFlag &&
+      (ch === " " ||
+        ch === "\t" ||
+        ch === "-" ||
+        ch === ">" ||
+        ch === "=" ||
+        ch === "→" ||
+        ch === "➡" ||
+        ch === "️" ||
+        ch === "/" ||
+        ch === "|")
+    ) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return chars.slice(i).join("").trimStart();
+}
+
 export function matchLiveProxiesToSubscriptions(
   subscriptions: Array<{ uid: string; name: string }>,
   liveProxyNames: string[],
@@ -593,10 +628,10 @@ export function matchLiveProxiesToSubscriptions(
 
   for (const proxyName of liveProxyNames) {
     if (INFO_NODE_RE.test(proxyName)) continue;
-    const flag = extractLeadingFlag(proxyName);
+    const flag = extractExitRegionFlag(proxyName);
     if (!flag || UNSUPPORTED_GOOGLE_FLAGS.has(flag)) continue;
 
-    const rest = proxyName.slice(flag.length).trimStart();
+    const rest = stripLeadingRegionPrefix(proxyName);
     if (!rest) continue;
 
     for (const sub of orderedSubs) {
@@ -613,7 +648,8 @@ export function matchLiveProxiesToSubscriptions(
     if (nodes.length <= 1) continue;
     const sorted = [...nodes].sort(
       (a, b) =>
-        scoreContext.scoreFor(b.proxyName) - scoreContext.scoreFor(a.proxyName),
+        scoreContext.scoreFor(b.proxyName, "Google") -
+        scoreContext.scoreFor(a.proxyName, "Google"),
     );
     bySub.set(uid, sorted);
   }
@@ -753,6 +789,40 @@ export async function resolveGoogleCandidateNodes(): Promise<
     round += 1;
   }
 
+  // Fallback for imported runtime YAML / custom MergeScript naming when subscription
+  // prefix matching yields 0 candidates.
+  if (interleaved.length === 0 && liveProxyNames.length > 0) {
+    const scoreContext = buildConnectivityScoreContext();
+    const fallbackNodes: Array<{ proxyName: string; flag: string }> = [];
+    for (const proxyName of liveProxyNames) {
+      if (INFO_NODE_RE.test(proxyName)) continue;
+      const flag = extractExitRegionFlag(proxyName);
+      if (!flag || UNSUPPORTED_GOOGLE_FLAGS.has(flag)) continue;
+      fallbackNodes.push({ proxyName, flag });
+    }
+    const filteredFallback = googleRegionRule
+      ? fallbackNodes.filter((node) =>
+          isProxyAllowedByRegionRule({ name: node.proxyName }, googleRegionRule),
+        )
+      : fallbackNodes;
+    const finalFallback =
+      filteredFallback.length > 0 ? filteredFallback : fallbackNodes;
+    finalFallback.sort(
+      (a, b) =>
+        scoreContext.scoreFor(b.proxyName, "Google") -
+        scoreContext.scoreFor(a.proxyName, "Google"),
+    );
+    for (const node of finalFallback) {
+      interleaved.push({
+        proxyName: node.proxyName,
+        fingerprint: fingerprintByName.get(node.proxyName) ?? "",
+        flag: node.flag,
+        subscriptionUid: "__live__",
+        subscriptionName: "当前配置",
+      });
+    }
+  }
+
   return interleaved;
 }
 
@@ -798,7 +868,8 @@ export async function runGoogleRegionCheck(
   const controller = new AbortController();
   activeAbortController = controller;
 
-  const nowFn = options.nowFn ?? Date.now;
+  try {
+    const nowFn = options.nowFn ?? Date.now;
   const effectiveConfig = options.config
     ? normalizeGoogleCheckConfig(options.config)
     : loadGoogleCheckConfig();
@@ -844,6 +915,24 @@ export async function runGoogleRegionCheck(
         subscriptionName: c.subscriptionName,
       }))
     : await resolveGoogleCandidateNodes();
+
+  const isOwnedRun = () =>
+    activeAbortController === controller && !controller.signal.aborted;
+
+  if (controller.signal.aborted || activeAbortController !== controller) {
+    return {
+      version: 2,
+      startedAt: nowFn(),
+      finishedAt: nowFn(),
+      running: false,
+      aborted: true,
+      triggeredBy,
+      currentRound: 0,
+      totalRounds: probesPerNode,
+      targetCleanCount,
+      nodes: [],
+    };
+  }
 
   const startNow = nowFn();
   const quarantineMap =
@@ -915,6 +1004,10 @@ export async function runGoogleRegionCheck(
 
   let lastPublishAt = 0;
   const publish = (force = false) => {
+    // Never let a superseded/aborted run overwrite a newer run's report or storage.
+    if (activeAbortController !== controller) {
+      return;
+    }
     const now = Date.now();
     if (!force && now - lastPublishAt < PUBLISH_THROTTLE_MS) {
       return;
@@ -983,25 +1076,27 @@ export async function runGoogleRegionCheck(
     const queue = [...repIndexes];
     if (queue.length === 0) return;
 
-    let wakeWaiters: (() => void) | null = null;
+    const wakeWaiters = new Set<() => void>();
     const notifyWaiters = () => {
-      const fn = wakeWaiters;
-      wakeWaiters = null;
-      fn?.();
+      if (wakeWaiters.size === 0) return;
+      const pending = Array.from(wakeWaiters);
+      wakeWaiters.clear();
+      for (const fn of pending) {
+        fn();
+      }
     };
     const waitBriefly = (ms: number) =>
       new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
-          if (wakeWaiters === done) {
-            wakeWaiters = null;
-          }
+          wakeWaiters.delete(done);
           resolve();
         }, ms);
         const done = () => {
           clearTimeout(timer);
+          wakeWaiters.delete(done);
           resolve();
         };
-        wakeWaiters = done;
+        wakeWaiters.add(done);
       });
 
     const worker = async () => {
@@ -1120,7 +1215,9 @@ export async function runGoogleRegionCheck(
               quarantinedAt: finishNow,
               expiresAt,
             };
-            saveGoogleNodeQuarantine(quarantineMap);
+            if (isOwnedRun()) {
+              saveGoogleNodeQuarantine(quarantineMap);
+            }
             node.quarantineUntil = expiresAt;
           }
         } else {
@@ -1263,31 +1360,41 @@ export async function runGoogleRegionCheck(
     }
   }
 
-  if (controller.signal.aborted && !report.error) {
-    report.aborted = true;
-  }
+    if (controller.signal.aborted && !report.error) {
+      report.aborted = true;
+    }
 
-  report.running = false;
-  report.finishedAt = nowFn();
-  if (activeAbortController === controller) {
-    activeAbortController = null;
-  }
+    report.running = false;
+    report.finishedAt = nowFn();
 
-  if (!report.aborted && !report.error) {
-    saveGoogleCheckLastRunAt(report.finishedAt);
+    if (
+      activeAbortController === controller &&
+      !report.aborted &&
+      !report.error
+    ) {
+      saveGoogleCheckLastRunAt(report.finishedAt);
 
-    if (options.autoApply) {
-      const okNodes = report.nodes.filter((n) => n.status === "ok");
-      if (okNodes.length > 0) {
-        saveGoogleNodeAllowlist(buildGoogleNodeAllowlistFromNodes(okNodes));
-        await (options.applyMergedProfileFn ?? generateMergedProfile)();
-        report.autoApplied = true;
-      } else if (triggeredBy === "manual") {
-        showNotice.error("本次未检测到通过的节点，已保留原有 Google 组白名单");
+      if (options.autoApply) {
+        const okNodes = report.nodes.filter((n) => n.status === "ok");
+        if (okNodes.length > 0) {
+          saveGoogleNodeAllowlist(buildGoogleNodeAllowlistFromNodes(okNodes));
+          await (options.applyMergedProfileFn ?? generateMergedProfile)();
+          if (activeAbortController === controller) {
+            report.autoApplied = true;
+          }
+        } else if (triggeredBy === "manual") {
+          showNotice.error("本次未检测到通过的节点，已保留原有 Google 组白名单");
+        }
       }
     }
-  }
 
-  publish(true);
-  return report;
+    if (activeAbortController === controller) {
+      publish(true);
+    }
+    return report;
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+    }
+  }
 }

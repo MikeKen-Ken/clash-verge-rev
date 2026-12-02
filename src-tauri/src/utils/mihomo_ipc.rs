@@ -73,7 +73,18 @@ pub struct ProxyGoogleCheckOptions {
     pub block_keywords: Option<String>,
 }
 
-pub(crate) async fn build_ipc_client(timeout: Duration) -> Result<(reqwest::Client, HeaderMap)> {
+static CLIENT_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::string::String, reqwest::Client)>>> =
+    std::sync::OnceLock::new();
+
+fn clear_ipc_client_cache() {
+    if let Some(cache) = CLIENT_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = None;
+    }
+}
+
+async fn build_ipc_headers() -> Result<(std::string::String, HeaderMap)> {
     let socket_path = IClashTemp::guard_external_controller_ipc();
     let secret = Config::clash().await.data_arc().get_client_info().secret;
 
@@ -85,17 +96,40 @@ pub(crate) async fn build_ipc_client(timeout: Duration) -> Result<(reqwest::Clie
             HeaderValue::from_str(&format!("Bearer {s}")).context("invalid clash secret for Authorization header")?;
         headers.insert(AUTHORIZATION, auth);
     }
+    Ok((socket_path.to_string(), headers))
+}
 
-    let mut builder = reqwest::ClientBuilder::new().timeout(timeout);
+fn build_raw_ipc_client(socket_path: &str, non_pooled: bool) -> Result<reqwest::Client> {
+    let mut builder = reqwest::ClientBuilder::new();
+    if non_pooled {
+        builder = builder.pool_max_idle_per_host(0);
+    }
     #[cfg(windows)]
     {
-        builder = builder.windows_named_pipe(socket_path.as_str());
+        builder = builder.windows_named_pipe(socket_path);
     }
     #[cfg(unix)]
     {
-        builder = builder.unix_socket(socket_path.as_str());
+        builder = builder.unix_socket(socket_path);
     }
-    let client = builder.build().context("build reqwest client for Mihomo IPC")?;
+    builder.build().context("build reqwest client for Mihomo IPC")
+}
+
+pub(crate) async fn build_ipc_client() -> Result<(reqwest::Client, HeaderMap)> {
+    let (socket_path, headers) = build_ipc_headers().await?;
+
+    let cache = CLIENT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_path, cached_client)) = guard.as_ref()
+        && cached_path.as_str() == socket_path.as_str()
+    {
+        return Ok((cached_client.clone(), headers));
+    }
+
+    let client = build_raw_ipc_client(socket_path.as_str(), false)?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((socket_path, client.clone()));
+    }
     Ok((client, headers))
 }
 
@@ -146,12 +180,13 @@ fn encode_path_segment(segment: &str) -> String {
 
 /// POST `/traffic/reset` — clears global upload/download counters (same as Android `Clash.reset()` on Tun start).
 pub async fn post_traffic_reset() -> Result<()> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
 
     let url = "http://localhost/traffic/reset";
     let response = client
         .request(Method::POST, url)
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .send()
         .await
         .context("send POST /traffic/reset")?;
@@ -163,12 +198,13 @@ pub async fn post_traffic_reset() -> Result<()> {
 }
 
 async fn post_typed_network_recovery_request(kind: &str, reason: &str) -> Result<reqwest::Response> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
 
     let url = "http://localhost/network/recover";
     client
         .request(Method::POST, url)
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .json(&serde_json::json!({ "kind": kind, "reason": reason }))
         .send()
         .await
@@ -206,10 +242,11 @@ pub async fn post_network_recovery(kind: &str, reason: &str) -> Result<NetworkRe
 }
 
 async fn legacy_network_recovery(kind: &str) -> Result<NetworkRecoveryReport> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let close_response = client
         .delete("http://localhost/connections")
         .headers(headers.clone())
+        .timeout(RESET_TIMEOUT)
         .send()
         .await
         .context("send legacy DELETE /connections")?;
@@ -220,6 +257,7 @@ async fn legacy_network_recovery(kind: &str) -> Result<NetworkRecoveryReport> {
     let flush_response = client
         .post("http://localhost/cache/fakeip/flush")
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .send()
         .await
         .context("send legacy POST /cache/fakeip/flush")?;
@@ -244,10 +282,11 @@ async fn legacy_network_recovery(kind: &str) -> Result<NetworkRecoveryReport> {
 /// not expose the typed network-recovery routes. Callers must not infer support
 /// and fall back to connection-closing recovery after receiving `Unsupported`.
 pub async fn get_network_recovery_status() -> Result<NetworkRecoveryStatus> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let response = client
         .get("http://localhost/network/status")
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .send()
         .await
         .context("send GET /network/status")?;
@@ -266,12 +305,13 @@ pub async fn get_network_recovery_status() -> Result<NetworkRecoveryStatus> {
 
 /// GET `/providers/rules/{name}` — 展开规则集内全部规则行（需与当前运行核心版本一致）。
 pub async fn get_rule_provider_preview(provider_name: &str) -> Result<RuleProviderPreviewDto> {
-    let (client, headers) = build_ipc_client(RULE_PREVIEW_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let enc = encode_rule_provider_path_segment(provider_name);
     let url = format!("http://localhost/providers/rules/{enc}");
     let response = client
         .get(&url)
         .headers(headers)
+        .timeout(RULE_PREVIEW_TIMEOUT)
         .send()
         .await
         .with_context(|| format!("send GET {url}"))?;
@@ -290,12 +330,13 @@ pub async fn get_rule_provider_preview(provider_name: &str) -> Result<RuleProvid
 
 /// PUT `/proxies/{group}` — select a node; `force` skips the extra URLTest in Set().
 pub async fn put_group_selected_proxy(group_name: &str, proxy_name: &str, force: bool) -> Result<()> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let encoded = encode_path_segment(group_name);
     let url = format!("http://localhost/proxies/{encoded}");
     let response = client
         .request(Method::PUT, url)
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .json(&serde_json::json!({ "name": proxy_name, "force": force }))
         .send()
         .await
@@ -313,12 +354,13 @@ pub async fn put_group_selected_proxy(group_name: &str, proxy_name: &str, force:
 
 /// PUT `/group/{name}/order` — reorder a live url-test/fallback group's cached proxies.
 pub async fn put_group_proxy_order(group_name: &str, proxies: &[String]) -> Result<()> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let encoded = encode_path_segment(group_name);
     let url = format!("http://localhost/group/{encoded}/order");
     let response = client
         .request(Method::PUT, url)
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .json(&serde_json::json!({ "proxies": proxies }))
         .send()
         .await
@@ -336,12 +378,13 @@ pub async fn put_group_proxy_order(group_name: &str, proxies: &[String]) -> Resu
 
 /// DELETE `/proxies/{group}` — clear manual selection for URL-Test/Fallback groups.
 pub async fn delete_proxy_fixed(group_name: &str) -> Result<()> {
-    let (client, headers) = build_ipc_client(RESET_TIMEOUT).await?;
+    let (client, headers) = build_ipc_client().await?;
     let encoded = encode_path_segment(group_name);
     let url = format!("http://localhost/proxies/{encoded}");
     let response = client
         .request(Method::DELETE, &url)
         .headers(headers)
+        .timeout(RESET_TIMEOUT)
         .send()
         .await
         .with_context(|| format!("send DELETE {url}"))?;
@@ -362,14 +405,19 @@ pub async fn delete_proxy_fixed(group_name: &str) -> Result<()> {
 /// ApplyConfig also recreates the named pipe; a pooled in-flight request then
 /// never sees the HTTP response. A one-shot client avoids that stall.
 pub async fn put_configs_reload(path: &str) -> Result<()> {
-    let (client, headers) = build_ipc_client(timing::CORE_RELOAD_TIMEOUT + Duration::from_secs(2)).await?;
+    let (socket_path, headers) = build_ipc_headers().await?;
+    let client = build_raw_ipc_client(socket_path.as_str(), true)?;
+    clear_ipc_client_cache();
     let response = client
         .request(Method::PUT, "http://localhost/configs?force=true")
         .headers(headers)
+        .timeout(timing::CORE_RELOAD_TIMEOUT + Duration::from_secs(2))
         .json(&serde_json::json!({ "path": path }))
         .send()
         .await
-        .context("send PUT /configs?force=true")?;
+        .context("send PUT /configs?force=true");
+    clear_ipc_client_cache();
+    let response = response?;
 
     if !response.status().is_success() {
         anyhow::bail!("PUT /configs returned {}", response.status());
@@ -389,10 +437,11 @@ const RULES_RELOAD_UNSUPPORTED: &str = "core does not support PUT /rules; update
 /// full reload. A 404 means an older sidecar; callers may fall back to
 /// `PUT /configs`.
 pub async fn put_rules_reload(path: &str) -> Result<()> {
-    let (client, headers) = build_ipc_client(timing::CORE_RELOAD_TIMEOUT + Duration::from_secs(2)).await?;
+    let (client, headers) = build_ipc_client().await?;
     let response = client
         .request(Method::PUT, "http://localhost/rules")
         .headers(headers)
+        .timeout(timing::CORE_RELOAD_TIMEOUT + Duration::from_secs(2))
         .json(&serde_json::json!({ "path": path }))
         .send()
         .await
@@ -437,12 +486,13 @@ fn build_google_check_query_params(options: &ProxyGoogleCheckOptions) -> Vec<(&'
 /// GET `/proxies/{name}/google-check?timeout=...` — 对单节点执行一次按需 Google 送中检测。
 pub async fn get_proxy_google_check(name: &str, options: &ProxyGoogleCheckOptions) -> Result<ProxyGoogleCheckDto> {
     let clamped_timeout = options.timeout_ms.clamp(1500, 20000);
-    let (client, headers) = build_ipc_client(Duration::from_millis(clamped_timeout + 3000)).await?;
+    let (client, headers) = build_ipc_client().await?;
     let url = format!("http://localhost/proxies/{}/google-check", encode_path_segment(name));
     let query_params = build_google_check_query_params(options);
     let response = client
         .get(url)
         .headers(headers)
+        .timeout(Duration::from_millis(clamped_timeout + 3000))
         .query(&query_params)
         .send()
         .await

@@ -23,11 +23,31 @@ export function buildGoogleNodeFingerprint(
   const sniRaw =
     proxy.servername ?? proxy.sni ?? proxy["ws-opts"]?.headers?.Host ?? "";
   const pathRaw =
-    proxy["ws-opts"]?.path ?? proxy["grpc-opts"]?.["grpc-service-name"] ?? "";
+    proxy["ws-opts"]?.path ??
+    proxy["grpc-opts"]?.["grpc-service-name"] ??
+    proxy["h2-opts"]?.path ??
+    proxy["http-opts"]?.path ??
+    "";
+  const authRaw = proxy.uuid ?? proxy.password ?? proxy.username ?? "";
+  const cipherRaw = proxy.cipher ?? "";
+  const realityRaw =
+    proxy["reality-opts"]?.["public-key"] ??
+    proxy["reality-opts"]?.["short-id"] ??
+    "";
+  const pluginRaw = proxy.plugin ?? "";
+  const pluginHostRaw = proxy["plugin-opts"]?.host ?? "";
 
-  const sni = String(sniRaw).trim().toLowerCase();
-  const extraPath = String(pathRaw).trim().toLowerCase();
-  const extraParts = [sni, extraPath].filter((part) => part.length > 0);
+  const extraParts = [
+    sniRaw,
+    pathRaw,
+    authRaw,
+    cipherRaw,
+    realityRaw,
+    pluginRaw,
+    pluginHostRaw,
+  ]
+    .map((val) => String(val).trim().toLowerCase())
+    .filter((part) => part.length > 0);
 
   if (extraParts.length > 0) {
     return `${type}|${server}:${port}|${extraParts.join("|")}`;

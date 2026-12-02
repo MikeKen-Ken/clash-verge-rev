@@ -23,29 +23,76 @@ export const rejectDedupeKey = (conn: IConnectionsItem): string | null => {
   return `${target}|${conn.rule ?? ""}|${conn.rulePayload ?? ""}|${conn.ruleDetail ?? ""}`;
 };
 
+const closedItemTime = (conn: IConnectionsItem): number =>
+  conn.closedAt ?? new Date(conn.start || 0).getTime();
+
 export const upsertRejectClosed = (
   list: IConnectionsItem[],
   incoming: IConnectionsItem,
+): IConnectionsItem[] => upsertRejectClosedBatch(list, [incoming]);
+
+/** Batch upsert into an existing closed list in O(N + K) with at most one copy. */
+export const upsertRejectClosedBatch = (
+  list: IConnectionsItem[],
+  incoming: IConnectionsItem[],
 ): IConnectionsItem[] => {
-  const key = rejectDedupeKey(incoming);
-  if (!key) return [...list, incoming];
-  const idx = list.findIndex((item) => rejectDedupeKey(item) === key);
-  if (idx < 0) return [...list, incoming];
-  const existing = list[idx]!;
-  const inAt = incoming.closedAt ?? new Date(incoming.start || 0).getTime();
-  const exAt = existing.closedAt ?? new Date(existing.start || 0).getTime();
-  if (inAt < exAt) return list;
-  const next = [...list];
-  next[idx] = incoming;
-  return next;
+  if (incoming.length === 0) return list;
+  const keyIndex = new Map<string, number>();
+  for (let i = 0; i < list.length; i++) {
+    const key = rejectDedupeKey(list[i]!);
+    if (key && !keyIndex.has(key)) {
+      keyIndex.set(key, i);
+    }
+  }
+
+  let next: IConnectionsItem[] | null = null;
+  const ensureNext = () => {
+    if (!next) next = list.slice();
+    return next;
+  };
+
+  for (const item of incoming) {
+    const key = rejectDedupeKey(item);
+    if (!key) {
+      ensureNext().push(item);
+      continue;
+    }
+    const idx = keyIndex.get(key);
+    if (idx === undefined) {
+      const out = ensureNext();
+      keyIndex.set(key, out.length);
+      out.push(item);
+      continue;
+    }
+    const current = next ?? list;
+    if (closedItemTime(item) >= closedItemTime(current[idx]!)) {
+      ensureNext()[idx] = item;
+    }
+  }
+
+  return next ?? list;
 };
 
 export const compactRejectClosed = (
   list: IConnectionsItem[],
 ): IConnectionsItem[] => {
-  let out: IConnectionsItem[] = [];
+  const out: IConnectionsItem[] = [];
+  const keyIndex = new Map<string, number>();
   for (const item of list) {
-    out = upsertRejectClosed(out, item);
+    const key = rejectDedupeKey(item);
+    if (!key) {
+      out.push(item);
+      continue;
+    }
+    const idx = keyIndex.get(key);
+    if (idx === undefined) {
+      keyIndex.set(key, out.length);
+      out.push(item);
+      continue;
+    }
+    if (closedItemTime(item) >= closedItemTime(out[idx]!)) {
+      out[idx] = item;
+    }
   }
   return out;
 };

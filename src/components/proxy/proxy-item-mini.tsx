@@ -65,7 +65,10 @@ function ProxyItemMiniInner(props: Props) {
 
   const isPreset = PRESET_NAMES.has(proxy.name);
   const [delayState, setDelayState] = useReducer(
-    (_: DelayUpdate, next: DelayUpdate) => next,
+    (prev: DelayUpdate, next: DelayUpdate) =>
+      prev.delay === next.delay && prev.updatedAt === next.updatedAt
+        ? prev
+        : next,
     { delay: -1, updatedAt: 0 },
   );
   const timeout = getGroupDelayTimeout(group, showManualIcon);
@@ -234,8 +237,10 @@ function miniPropsEqual(prev: Props, next: Props) {
     prev.showManualIcon === next.showManualIcon &&
     prev.showType === next.showType &&
     prev.itemDisplayName === next.itemDisplayName &&
+    prev.onClick === next.onClick &&
     prev.group.name === next.group.name &&
     prev.group.type === next.group.type &&
+    prev.group.fixed === next.group.fixed &&
     prev.group.timeout === next.group.timeout &&
     prev.group.selectedTimeout === next.group.selectedTimeout &&
     a.name === b.name &&

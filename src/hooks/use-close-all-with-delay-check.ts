@@ -7,7 +7,7 @@ import { healthcheckProxyProvider } from "tauri-plugin-mihomo-api";
 import { markCloseConnectionsStarted } from "@/hooks/use-fallback-switch-notify";
 import { useAppData } from "@/providers/app-data-context";
 import delayManager, {
-  DEFAULT_GROUP_TIMEOUT_MS,
+  getGroupDelayTimeout,
   type DelayUpdate,
 } from "@/services/delay";
 import {
@@ -48,8 +48,11 @@ export const useCloseAllWithDelayCheck = () => {
   proxiesDataRef.current = proxiesData;
   const { t } = useTranslation();
   const delayCheckingNoticeIdRef = useRef<number | null>(null);
+  const inFlightRef = useRef(false);
 
   const handleCloseAllWithDelayCheck = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     // 标记关闭连接开始，在此后 10 秒内禁用 fallback 切换通知
     markCloseConnectionsStarted();
     const endManualOverrideTracking = beginDelayCheckManualOverrideTracking();
@@ -199,7 +202,7 @@ export const useCloseAllWithDelayCheck = () => {
               ? `第 ${groupPhase}/${plannedGroupCount} 组`
               : `组「${group.name}」`;
 
-          const timeout = group?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS;
+          const timeout = getGroupDelayTimeout(group, false);
           const testableProxyNames = groupProxyNames.filter(
             (n) => n && n !== "DIRECT" && n !== "REJECT",
           );
@@ -348,15 +351,11 @@ export const useCloseAllWithDelayCheck = () => {
       );
     } catch (error) {
       console.error("[CloseAll] Error during close all connections:", error);
-      const nid = delayCheckingNoticeIdRef.current;
-      if (nid != null) {
-        updateNotice(
-          nid,
-          `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
-          0,
-        );
-      }
+      showNotice.error(
+        `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
+      );
     } finally {
+      inFlightRef.current = false;
       endManualOverrideTracking();
       const noticeId = delayCheckingNoticeIdRef.current;
       if (noticeId != null) {

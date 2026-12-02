@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const createLoader = require("./helpers/load-typescript.cjs");
 const {
   loadConnectionMerge,
   connection,
@@ -41,4 +42,75 @@ test("churn moves missing rows into bounded history while keeping surviving orde
     );
     assert.ok(previous.closedConnections.length <= 5000);
   }
+});
+
+test("compactRejectClosed deduplicates REJECT entries in O(N) keeping newest timestamp", () => {
+  const dedupe = createLoader({})("src/utils/reject-closed-dedupe.ts");
+  const makeReject = (id, host, closedAt, chain = "REJECT") => ({
+    ...connection(id),
+    chains: [chain],
+    rule: "DOMAIN-SUFFIX",
+    rulePayload: "ads.example",
+    closedAt,
+    metadata: {
+      ...connection(id).metadata,
+      host,
+    },
+  });
+
+  const compacted = dedupe.compactRejectClosed([
+    makeReject(1, "ad.test", 1000),
+    makeReject(2, "ad.test", 3000),
+    makeReject(3, "ad.test", 2000),
+    { ...connection(4), closedAt: 1500 },
+    makeReject(5, "drop.test", 2500, "REJECT-DROP"),
+    makeReject(6, "", 1800, "PASS"), // no target -> kept separately
+  ]);
+
+  assert.deepEqual(
+    Array.from(compacted, (c) => c.id),
+    ["2", "4", "5", "6"],
+  );
+  assert.equal(compacted[0].closedAt, 3000);
+});
+
+test("mergeConnectionSnapshot batch-inserts REJECT and non-REJECT closed items without dropping updates", () => {
+  const merge = loadConnectionMerge();
+  const makeReject = (id, host) => ({
+    ...connection(id),
+    chains: ["REJECT"],
+    rule: "MATCH",
+    rulePayload: "",
+    metadata: {
+      ...connection(id).metadata,
+      host,
+    },
+  });
+
+  const first = merge({
+    connections: [
+      makeReject(1, "tracker.test"),
+      makeReject(2, "banner.test"),
+      connection(3),
+    ],
+  });
+
+  // All 3 close in one snapshot
+  const closedAll = merge({ connections: [] }, first);
+  assert.equal(closedAll.closedConnections.length, 3);
+
+  // New reject hits for same hosts + another normal connection close in batch
+  const second = merge(
+    {
+      connections: [
+        makeReject(4, "tracker.test"),
+        makeReject(5, "banner.test"),
+        connection(6),
+      ],
+    },
+    closedAll,
+  );
+  const batchClosed = merge({ connections: [] }, second);
+  const ids = Array.from(batchClosed.closedConnections, (c) => c.id).sort();
+  assert.deepEqual(ids, ["3", "4", "5", "6"]);
 });

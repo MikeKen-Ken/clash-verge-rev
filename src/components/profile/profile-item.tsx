@@ -32,6 +32,7 @@ import {
   getNextUpdateTime,
   openWebUrl,
 } from "@/services/cmds";
+import { syncCompanionTemplateEditsToPrimary } from "@/services/profile-merge";
 import { showNotice } from "@/services/notice-service";
 import { useLoadingCache, useSetLoadingCache } from "@/services/states";
 import { debugLog } from "@/utils/debug";
@@ -918,6 +919,9 @@ export const ProfileItem = (props: Props) => {
               language="yaml"
               onSave={async (prev, curr) => {
                 await saveProfileFile(fileUid, curr ?? "");
+                if (fileUid !== uid && itemData.type === "local") {
+                  await syncCompanionTemplateEditsToPrimary(uid, curr ?? "");
+                }
                 onSave?.(prev, curr);
               }}
               onClose={() => setFileOpen(false)}

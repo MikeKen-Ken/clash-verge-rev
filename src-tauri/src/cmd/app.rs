@@ -4,7 +4,10 @@ use crate::utils::resolve::ui::{self, UiReadyStage};
 use crate::{
     cmd::StringifyErr as _,
     feat,
-    utils::dirs::{self, PathBufExec as _},
+    utils::{
+        dirs::{self, PathBufExec as _},
+        help,
+    },
 };
 use clash_verge_logging::{Type, logging};
 use smartstring::alias::String;
@@ -156,6 +159,7 @@ pub fn get_auto_launch_status() -> CmdResult<bool> {
 /// 下载图标缓存
 #[tauri::command]
 pub async fn download_icon_cache(url: String, name: String) -> CmdResult<String> {
+    help::validate_single_filename(name.as_str()).stringify_err()?;
     let icon_cache_dir = dirs::app_home_dir().stringify_err()?.join("icons").join("cache");
     let icon_path = icon_cache_dir.join(name.as_str());
 
@@ -230,6 +234,11 @@ pub struct IconInfo {
 /// 复制图标文件
 #[tauri::command]
 pub async fn copy_icon_file(path: String, icon_info: IconInfo) -> CmdResult<String> {
+    help::validate_single_filename(icon_info.name.as_str()).stringify_err()?;
+    help::validate_single_filename(icon_info.current_t.as_str()).stringify_err()?;
+    if !icon_info.previous_t.trim().is_empty() {
+        help::validate_single_filename(icon_info.previous_t.as_str()).stringify_err()?;
+    }
     let file_path = Path::new(path.as_str());
 
     let icon_dir = dirs::app_home_dir().stringify_err()?.join("icons");

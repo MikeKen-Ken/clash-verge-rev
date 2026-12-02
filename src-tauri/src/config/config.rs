@@ -183,9 +183,7 @@ impl Config {
     }
 
     pub async fn generate() -> Result<()> {
-        let (mut config, exists_keys, logs) = enhance::enhance().await;
-
-        sanitize_tunnels_proxy(&mut config);
+        let (config, exists_keys, logs) = enhance::enhance().await;
 
         Self::runtime().await.edit_draft(|d| {
             *d = IRuntime {
@@ -247,7 +245,7 @@ impl Config {
     }
 }
 
-fn sanitize_tunnels_proxy(config: &mut Mapping) {
+pub(crate) fn sanitize_tunnels_proxy(config: &mut Mapping) {
     // 检查是否存在 tunnels
     if !config
         .get("tunnels")

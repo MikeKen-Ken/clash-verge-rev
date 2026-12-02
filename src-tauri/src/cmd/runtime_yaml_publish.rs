@@ -35,7 +35,7 @@ async fn runtime_webdav_configured() -> bool {
     )
 }
 
-fn is_local_merge_backup(item: &PrfItem) -> bool {
+pub(crate) fn is_local_merge_backup(item: &PrfItem) -> bool {
     if item.itype.as_deref() != Some("local") {
         return false;
     }
@@ -48,17 +48,21 @@ fn is_local_merge_backup(item: &PrfItem) -> bool {
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_local_all_merge_profile(item: &PrfItem) -> bool {
+pub(crate) fn is_local_all_merge_profile(item: &PrfItem) -> bool {
     item.itype.as_deref() == Some("local")
         && (item.desc.as_deref() == Some(LOCAL_ALL_MERGE_DESC) || item.name.as_deref() == Some("Local-All"))
 }
 
-fn is_primary_merge_target(item: &PrfItem) -> bool {
+pub(crate) fn is_primary_merge_target(item: &PrfItem) -> bool {
     item.itype.as_deref() == Some("local")
         && !is_local_merge_backup(item)
         && !is_local_runtime_yaml_slot(item)
         && !is_local_runtime_yaml_all_slot(item)
         && !is_local_all_merge_profile(item)
+}
+
+pub(crate) fn is_hidden_companion_or_backup(item: &PrfItem) -> bool {
+    is_local_merge_backup(item) || is_local_all_merge_profile(item) || is_local_runtime_yaml_all_slot(item)
 }
 
 async fn find_merged_local_pair() -> Option<(String, String, Option<String>)> {

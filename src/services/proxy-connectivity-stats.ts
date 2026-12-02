@@ -59,6 +59,26 @@ export const CONNECTIVITY_DISPLAY_SCORE_WORST_DELAY_MS = 5000;
 
 const RETENTION_DAYS = CONNECTIVITY_RETENTION_DAYS;
 const MS_PER_DAY = 86_400_000;
+const MAX_FUTURE_TIMESTAMP_SKEW_SECS = 300;
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function clampSafeCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+}
+
+function clampTimestampSecs(value: unknown, nowSec: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const ts = Math.floor(value);
+  if (nowSec > 0 && ts > nowSec + MAX_FUTURE_TIMESTAMP_SKEW_SECS) {
+    return nowSec;
+  }
+  return ts;
+}
 
 interface DayCounts {
   s: number;
@@ -151,11 +171,56 @@ function cutoffDayKey(now: Date): string {
   return formatDayKey(cutoff);
 }
 
+function maxAllowedDayKey(now: Date): string {
+  const maxDay = new Date(now);
+  maxDay.setDate(maxDay.getDate() + 1);
+  return formatDayKey(maxDay);
+}
+
+function isValidDayKey(dayKey: string): boolean {
+  if (!DAY_KEY_RE.test(dayKey)) return false;
+  const [y, m, d] = dayKey.split("-").map(Number);
+  const parsed = new Date(y, m - 1, d);
+  return (
+    parsed.getFullYear() === y &&
+    parsed.getMonth() === m - 1 &&
+    parsed.getDate() === d
+  );
+}
+
 function pruneDays(days: Record<string, DayCounts>, now: Date): void {
   const cutoff = cutoffDayKey(now);
-  for (const key of Object.keys(days)) {
-    if (key < cutoff) {
+  const maxDay = maxAllowedDayKey(now);
+  for (const [key, counts] of Object.entries(days)) {
+    if (!isValidDayKey(key) || key < cutoff || key > maxDay || !counts) {
       delete days[key];
+      continue;
+    }
+    const s = clampSafeCount(counts.s);
+    const f = clampSafeCount(counts.f);
+    const ds = clampSafeCount(counts.ds);
+    const js = clampSafeCount(counts.js);
+    const jd = clampSafeCount(counts.jd);
+    const jd2 = clampSafeCount(counts.jd2);
+    if (s === 0 && f === 0 && ds === 0 && js === 0 && jd === 0 && jd2 === 0) {
+      delete days[key];
+      continue;
+    }
+    if (
+      s !== counts.s ||
+      f !== counts.f ||
+      (ds > 0 && ds !== counts.ds) ||
+      (counts.ds !== undefined && ds !== counts.ds) ||
+      (counts.js !== undefined && js !== counts.js) ||
+      (counts.jd !== undefined && jd !== counts.jd) ||
+      (counts.jd2 !== undefined && jd2 !== counts.jd2)
+    ) {
+      const clean: DayCounts = { s, f };
+      if (ds > 0) clean.ds = ds;
+      if (js > 0) clean.js = js;
+      if (jd > 0) clean.jd = jd;
+      if (jd2 > 0) clean.jd2 = jd2;
+      days[key] = clean;
     }
   }
 }
@@ -194,15 +259,22 @@ function sumWeightedDays(
   let jitterDelaySum = 0;
   let jitterDelaySqSum = 0;
   for (const [day, counts] of Object.entries(days)) {
+    if (!counts) continue;
     const weight = connectivityDecayWeight(dayAgeInDays(day, now));
     if (weight <= 0) continue;
-    success += (counts.s ?? 0) * weight;
-    failure += (counts.f ?? 0) * weight;
-    delaySum += (counts.ds ?? 0) * weight;
-    if ((counts.js ?? 0) > 0 && (counts.jd2 ?? 0) > 0) {
-      jitterCount += (counts.js ?? 0) * weight;
-      jitterDelaySum += (counts.jd ?? 0) * weight;
-      jitterDelaySqSum += (counts.jd2 ?? 0) * weight;
+    const s = clampSafeCount(counts.s);
+    const f = clampSafeCount(counts.f);
+    const ds = clampSafeCount(counts.ds);
+    const js = clampSafeCount(counts.js);
+    const jd = clampSafeCount(counts.jd);
+    const jd2 = clampSafeCount(counts.jd2);
+    success += s * weight;
+    failure += f * weight;
+    delaySum += ds * weight;
+    if (js > 0 && jd2 > 0) {
+      jitterCount += js * weight;
+      jitterDelaySum += jd * weight;
+      jitterDelaySqSum += jd2 * weight;
     }
   }
   return {
@@ -225,8 +297,8 @@ function migrateLegacyStore(
   const today = formatDayKey(new Date());
   const next: Record<string, ProxyConnectivityEntry> = {};
   for (const [name, entry] of Object.entries(legacy)) {
-    const success = Math.max(0, entry?.success ?? 0);
-    const failure = Math.max(0, entry?.failure ?? 0);
+    const success = clampSafeCount(entry?.success);
+    const failure = clampSafeCount(entry?.failure);
     if (success === 0 && failure === 0) continue;
     next[name] = { days: { [today]: { s: success, f: failure } } };
   }
@@ -238,21 +310,36 @@ function pruneEmptyProxyEntries(
   now = new Date(),
 ): { store: Record<string, ProxyConnectivityEntry>; changed: boolean } {
   let changed = false;
+  const nowSec = Math.floor(now.getTime() / 1000);
   const next: Record<string, ProxyConnectivityEntry> = {};
   for (const [name, entry] of Object.entries(store)) {
-    if (!entry?.days) {
+    if (!entry || typeof entry !== "object") {
       changed = true;
       continue;
     }
-    const days = { ...entry.days };
+    const rawDays =
+      entry.days && typeof entry.days === "object" ? entry.days : {};
+    const days = { ...rawDays };
     pruneDays(days, now);
-    if (Object.keys(days).length === 0) {
+    const sanitized = retainEntryMetadata({ days }, entry, nowSec);
+    if (Object.keys(days).length === 0 && (sanitized.tp ?? 0) <= 0) {
       changed = true;
       continue;
     }
-    if (Object.keys(days).length !== Object.keys(entry.days).length) {
+    const daysChanged =
+      !entry.days ||
+      Object.keys(days).length !== Object.keys(entry.days).length ||
+      Object.keys(days).some((k) => days[k] !== entry.days[k]);
+    const metaChanged =
+      sanitized.ls !== entry.ls ||
+      sanitized.lf !== entry.lf ||
+      sanitized.cf !== entry.cf ||
+      sanitized.tp !== entry.tp ||
+      sanitized.tpn !== entry.tpn ||
+      sanitized.tpt !== entry.tpt;
+    if (daysChanged || metaChanged) {
       changed = true;
-      next[name] = retainEntryMetadata({ days }, entry);
+      next[name] = sanitized;
     } else {
       next[name] = entry;
     }
@@ -263,28 +350,33 @@ function pruneEmptyProxyEntries(
 function retainEntryMetadata(
   entry: ProxyConnectivityEntry,
   source: ProxyConnectivityEntry,
+  nowSec = Math.floor(Date.now() / 1000),
 ): ProxyConnectivityEntry {
   const next: ProxyConnectivityEntry = { ...entry };
-  if (source.ls && source.ls > 0) {
-    next.ls = source.ls;
+  const ls = clampTimestampSecs(source.ls, nowSec);
+  const lf = clampTimestampSecs(source.lf, nowSec);
+  if (ls > 0) {
+    next.ls = ls;
   }
-  if (source.lf && source.lf > 0) {
-    next.lf = source.lf;
+  if (lf > 0) {
+    next.lf = lf;
   }
-  if (source.cf && source.cf > 0 && (source.ls ?? 0) <= (source.lf ?? 0)) {
-    next.cf = Math.min(source.cf, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES);
+  const cf = clampSafeCount(source.cf);
+  if (cf > 0 && ls <= lf) {
+    next.cf = Math.min(cf, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES);
   }
+  const tp = clampSafeCount(source.tp);
+  const tpn = clampSafeCount(source.tpn);
+  const tpt = clampTimestampSecs(source.tpt, nowSec);
   if (
-    source.tp &&
-    source.tp > 0 &&
-    source.tpn &&
-    source.tpn > 0 &&
-    source.tpt &&
-    source.tpt > 0
+    tp > 0 &&
+    tpn > 0 &&
+    tpt > 0 &&
+    nowSec - tpt < CONNECTIVITY_THROUGHPUT_RETENTION_SECS
   ) {
-    next.tp = Math.min(source.tp, CONNECTIVITY_THROUGHPUT_MAX_KBPS);
-    next.tpn = Math.min(source.tpn, CONNECTIVITY_THROUGHPUT_MAX_SAMPLES);
-    next.tpt = source.tpt;
+    next.tp = Math.min(tp, CONNECTIVITY_THROUGHPUT_MAX_KBPS);
+    next.tpn = Math.min(tpn, CONNECTIVITY_THROUGHPUT_MAX_SAMPLES);
+    next.tpt = tpt;
   }
   return next;
 }
@@ -342,37 +434,53 @@ export function hasStoredConnectivityStats(): boolean {
   return Object.keys(loadStore()).length > 0;
 }
 
+let hydrateInFlight: Promise<void> | null = null;
+let hydratePending = false;
+
 /**
  * 从数据目录拉取内核写入的联通统计，覆盖 localStorage 缓存。
  * 若磁盘尚无数据而 localStorage 仍有旧账，先把 LS 推到磁盘，避免升级后丢历史。
  */
 export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
   if (typeof window === "undefined") return;
-  try {
-    const raw = await invoke<string>("read_connectivity_stats_file");
-    const diskStoreRaw = parseStatsPayload(raw);
-    const { store: diskStore } = pruneEmptyProxyEntries(diskStoreRaw);
-    const diskHasData = Object.keys(diskStore).length > 0;
-
-    if (!diskHasData) {
-      const existing = loadStore();
-      // An empty file that already has sync metadata is a finished clear-all.
-      // Copying localStorage back would restore the counters the wipe removed.
-      if (Object.keys(existing).length > 0 && !diskCarriesSyncMetadata(raw)) {
-        persistStore(existing);
-        scheduleConnectivityPersistenceSync();
-        return;
-      }
-    }
-
-    cachedStore = diskStore;
-    const payload: StatsFileV2 = { v: STORE_VERSION, data: diskStore };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore hydrate failure
-  } finally {
-    notifyConnectivityStats();
+  if (hydrateInFlight) {
+    hydratePending = true;
+    return hydrateInFlight;
   }
+  const run = (async () => {
+    do {
+      hydratePending = false;
+      try {
+        const raw = await invoke<string>("read_connectivity_stats_file");
+        const diskStoreRaw = parseStatsPayload(raw);
+        const { store: diskStore } = pruneEmptyProxyEntries(diskStoreRaw);
+        const diskHasData = Object.keys(diskStore).length > 0;
+
+        if (!diskHasData) {
+          const existing = loadStore();
+          // An empty file that already has sync metadata is a finished clear-all.
+          // Copying localStorage back would restore the counters the wipe removed.
+          if (Object.keys(existing).length > 0 && !diskCarriesSyncMetadata(raw)) {
+            persistStore(existing);
+            scheduleConnectivityPersistenceSync();
+            continue;
+          }
+        }
+
+        cachedStore = diskStore;
+        const payload: StatsFileV2 = { v: STORE_VERSION, data: diskStore };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore hydrate failure
+      } finally {
+        notifyConnectivityStats();
+      }
+    } while (hydratePending);
+  })().finally(() => {
+    hydrateInFlight = null;
+  });
+  hydrateInFlight = run;
+  return run;
 }
 
 function diskCarriesSyncMetadata(raw: string): boolean {
@@ -415,9 +523,9 @@ function sanitizeThroughputMeta(
   throughputSamples: number;
   throughputUpdatedAt: number;
 } {
-  const tp = entry.tp ?? 0;
-  const tpn = entry.tpn ?? 0;
-  const tpt = entry.tpt ?? 0;
+  const tp = clampSafeCount(entry.tp);
+  const tpn = clampSafeCount(entry.tpn);
+  const tpt = clampTimestampSecs(entry.tpt, nowSec);
   if (
     tp <= 0 ||
     tpn <= 0 ||
@@ -443,19 +551,22 @@ export function getConnectivityStats(
   if (!proxyName) return { success: 0, failure: 0, delaySum: 0 };
   const store = loadStore();
   const entry = store[proxyName];
-  if (!entry?.days) return { success: 0, failure: 0, delaySum: 0 };
+  if (!entry) return { success: 0, failure: 0, delaySum: 0 };
   const now = new Date();
-  const weighted = sumWeightedDays(entry.days, now);
-  const ls = entry.ls && entry.ls > 0 ? entry.ls : 0;
-  const lf = entry.lf && entry.lf > 0 ? entry.lf : 0;
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const weighted = entry.days
+    ? sumWeightedDays(entry.days, now)
+    : { success: 0, failure: 0, delaySum: 0 };
+  const ls = clampTimestampSecs(entry.ls, nowSec);
+  const lf = clampTimestampSecs(entry.lf, nowSec);
   const cf =
     ls > lf
       ? 0
-      : Math.max(
-          0,
-          Math.min(entry.cf ?? 0, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES),
+      : Math.min(
+          clampSafeCount(entry.cf),
+          CONNECTIVITY_MAX_CONSECUTIVE_FAILURES,
         );
-  const tpMeta = sanitizeThroughputMeta(entry, Math.floor(now.getTime() / 1000));
+  const tpMeta = sanitizeThroughputMeta(entry, nowSec);
   return {
     ...weighted,
     lastSuccessAt: ls,
@@ -482,20 +593,28 @@ function collectWeightedStatsFromStore(
   const nowSec = Math.floor(now.getTime() / 1000);
 
   for (const [name, entry] of Object.entries(store)) {
-    if (!entry?.days) continue;
+    if (!entry) continue;
     if (allowedNames && !allowedNames.has(name)) continue;
-    const weighted = sumWeightedDays(entry.days, now);
-    if (weighted.success <= 0 && weighted.failure <= 0) continue;
-    const ls = entry.ls && entry.ls > 0 ? entry.ls : 0;
-    const lf = entry.lf && entry.lf > 0 ? entry.lf : 0;
+    const weighted = entry.days
+      ? sumWeightedDays(entry.days, now)
+      : { success: 0, failure: 0, delaySum: 0 };
+    const tpMeta = sanitizeThroughputMeta(entry, nowSec);
+    if (
+      weighted.success <= 0 &&
+      weighted.failure <= 0 &&
+      tpMeta.throughputKbps <= 0
+    ) {
+      continue;
+    }
+    const ls = clampTimestampSecs(entry.ls, nowSec);
+    const lf = clampTimestampSecs(entry.lf, nowSec);
     const cf =
       ls > lf
         ? 0
-        : Math.max(
-            0,
-            Math.min(entry.cf ?? 0, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES),
+        : Math.min(
+            clampSafeCount(entry.cf),
+            CONNECTIVITY_MAX_CONSECUTIVE_FAILURES,
           );
-    const tpMeta = sanitizeThroughputMeta(entry, nowSec);
     byProxy[name] = {
       ...weighted,
       lastSuccessAt: ls,
@@ -797,21 +916,27 @@ export async function clearConnectivityStatsForProxy(
   proxyName: string,
 ): Promise<void> {
   if (!proxyName) return;
-  const store = { ...loadStore() };
-  if (!(proxyName in store)) return;
   if (typeof window === "undefined") return;
+  let removed = false;
   await runConnectivityPersistenceTransaction(async () => {
+    const current = loadStore();
+    if (!(proxyName in current)) return;
     await publishConnectivityReset(proxyName);
-    delete store[proxyName];
-    cachedStore = store;
+    // Re-read after awaiting async IPC so concurrent hydrate updates are preserved.
+    const latest = { ...loadStore() };
+    delete latest[proxyName];
+    cachedStore = latest;
+    removed = true;
     try {
-      const payload: StatsFileV2 = { v: STORE_VERSION, data: store };
+      const payload: StatsFileV2 = { v: STORE_VERSION, data: latest };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // The native reset is authoritative even if the UI cache cannot persist.
     }
   });
-  notifyConnectivityStats();
+  if (removed) {
+    notifyConnectivityStats();
+  }
 }
 
 /** 面板列表行：分数 + 加权成功/失败 + 平滑有效延迟 */
@@ -835,10 +960,10 @@ export function listConnectivityScoreRows(
   if (proxyNames.length === 0) return [];
 
   const store = loadStore();
-  const allowed = new Set(proxyNames);
   const now = new Date();
   const nowSec = Math.floor(now.getTime() / 1000);
-  const { byProxy } = collectWeightedStatsFromStore(store, now, allowed);
+  // Compute prior across the entire store to match effectiveDelayMsFor & buildConnectivityScoreContext.
+  const { byProxy } = collectWeightedStatsFromStore(store, now);
   const priorDelayMs = computePriorEffectiveDelayMsFromProxies(byProxy);
 
   const keyed = proxyNames.map((name, index) => {

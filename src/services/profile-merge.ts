@@ -598,6 +598,123 @@ export function resolveActiveProfileVariantUid(
   return item.uid;
 }
 
+export const resolvePrimaryProfileUid = (
+  uid: string | undefined,
+  items: IProfileItem[] | undefined,
+): string => {
+  if (!uid || !items?.length) return uid || "";
+  const currentItem = items.find((item) => item.uid === uid);
+  if (!currentItem) return uid;
+  if (isLocalAllMergeProfile(currentItem)) {
+    return items.find(isPrimaryMergeTarget)?.uid || uid;
+  }
+  if (isManagedAllRuntimeSlot(currentItem)) {
+    return items.find(isManagedPrimaryRuntimeSlot)?.uid || uid;
+  }
+  return uid;
+};
+
+const BUILTIN_PROXY_TARGETS = new Set([
+  "DIRECT",
+  "REJECT",
+  "REJECT-DROP",
+  "PASS",
+  "COMPATIBLE",
+]);
+
+export async function syncCompanionTemplateEditsToPrimary(
+  primaryUid: string,
+  editedCompanionYaml: string,
+): Promise<boolean> {
+  if (!primaryUid || !editedCompanionYaml.trim()) return false;
+  try {
+    const editedDoc = YAML.load(editedCompanionYaml) as Record<
+      string,
+      any
+    > | null;
+    if (!editedDoc || typeof editedDoc !== "object" || Array.isArray(editedDoc)) {
+      return false;
+    }
+    const primaryRaw = await readProfileFile(primaryUid);
+    const primaryDoc = YAML.load(primaryRaw) as Record<string, any> | null;
+    if (
+      !primaryDoc ||
+      typeof primaryDoc !== "object" ||
+      Array.isArray(primaryDoc)
+    ) {
+      return false;
+    }
+
+    const nextPrimary: Record<string, any> = {};
+    for (const [key, value] of Object.entries(editedDoc)) {
+      if (key === "proxies") continue;
+      nextPrimary[key] = value;
+    }
+    if (primaryDoc.proxies !== undefined) {
+      nextPrimary.proxies = primaryDoc.proxies;
+    }
+
+    if (Array.isArray(nextPrimary["proxy-groups"])) {
+      const validTargets = new Set<string>(BUILTIN_PROXY_TARGETS);
+      if (Array.isArray(primaryDoc.proxies)) {
+        for (const proxy of primaryDoc.proxies) {
+          if (
+            proxy &&
+            typeof proxy === "object" &&
+            typeof proxy.name === "string" &&
+            proxy.name
+          ) {
+            validTargets.add(proxy.name);
+          }
+        }
+      }
+      for (const group of nextPrimary["proxy-groups"]) {
+        if (
+          group &&
+          typeof group === "object" &&
+          typeof group.name === "string" &&
+          group.name
+        ) {
+          validTargets.add(group.name);
+        }
+      }
+
+      nextPrimary["proxy-groups"] = nextPrimary["proxy-groups"].map(
+        (group: any) => {
+          if (
+            !group ||
+            typeof group !== "object" ||
+            !Array.isArray(group.proxies)
+          ) {
+            return group;
+          }
+          const filtered = group.proxies.filter(
+            (name: unknown): name is string =>
+              typeof name === "string" &&
+              name !== group.name &&
+              validTargets.has(name),
+          );
+          if (filtered.length > 0) {
+            return { ...group, proxies: filtered };
+          }
+          if (Array.isArray(group.use) && group.use.length > 0) {
+            const rest = { ...group };
+            delete rest.proxies;
+            return rest;
+          }
+          return { ...group, proxies: ["DIRECT"] };
+        },
+      );
+    }
+
+    const dumped = YAML.dump(nextPrimary, { lineWidth: -1, noRefs: true });
+    await saveProfileFile(primaryUid, dumped);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const isPrimaryMergeTarget = (item: IProfileItem) =>
   item.type === "local" &&
   !isLocalMergeBackup(item) &&

@@ -65,10 +65,7 @@ impl<T: Clone> Draft<T> {
         guard.1 = None;
     }
 
-    /// 异步地以拥有 Box<T> 的方式修改已提交数据：将克隆一次已提交数据到本地，
-    /// 异步闭包返回新的 Box<T>（替换已提交数据）和业务返回值 R。
-    #[inline]
-    pub async fn with_data_modify<F, Fut, R>(&self, f: F) -> Result<R, anyhow::Error>
+    async fn with_data_modify_inner<F, Fut, R>(&self, f: F, discard_draft: bool) -> Result<R, anyhow::Error>
     where
         T: Send + Sync + 'static,
         F: FnOnce(T) -> Fut + Send,
@@ -87,7 +84,33 @@ impl<T: Clone> Draft<T> {
             ));
         }
         guard.0 = Arc::from(new_local);
+        if discard_draft {
+            guard.1 = None;
+        }
         Ok(res)
+    }
+
+    /// 异步地以拥有 Box<T> 的方式修改已提交数据：将克隆一次已提交数据到本地，
+    /// 异步闭包返回新的 Box<T>（替换已提交数据）和业务返回值 R。
+    #[inline]
+    pub async fn with_data_modify<F, Fut, R>(&self, f: F) -> Result<R, anyhow::Error>
+    where
+        T: Send + Sync + 'static,
+        F: FnOnce(T) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(T, R), anyhow::Error>> + Send,
+    {
+        self.with_data_modify_inner(f, false).await
+    }
+
+    /// 异步修改已提交数据，并在提交成功时原子清除草稿。
+    #[inline]
+    pub async fn with_data_modify_discard<F, Fut, R>(&self, f: F) -> Result<R, anyhow::Error>
+    where
+        T: Send + Sync + 'static,
+        F: FnOnce(T) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(T, R), anyhow::Error>> + Send,
+    {
+        self.with_data_modify_inner(f, true).await
     }
 }
 

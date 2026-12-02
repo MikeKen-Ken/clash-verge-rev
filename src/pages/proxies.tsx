@@ -134,9 +134,25 @@ const ProxyPage = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [regionSelectOpen, setRegionSelectOpen] = useState(false);
 
+  const regionGroupsSignature = useMemo(() => {
+    const groups: Array<{
+      type?: string;
+      name?: string;
+      all?: Array<string | { name?: string }>;
+    }> = proxiesData?.groups ?? [];
+    return groups
+      .filter((g) => g.type !== "Selector" && Array.isArray(g.all))
+      .map(
+        (g) =>
+          `${g.name ?? ""}:${(g.all ?? []).map((p) => (typeof p === "string" ? p : (p.name ?? ""))).join(",")}`,
+      )
+      .join("|");
+  }, [proxiesData?.groups]);
+
   const availableRegions = useMemo(
     () => listAvailableRegionsFromProxyGroups(proxiesData?.groups ?? []),
-    [proxiesData?.groups],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [regionGroupsSignature],
   );
 
   useEffect(() => {

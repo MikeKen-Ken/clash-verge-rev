@@ -122,6 +122,10 @@ impl CoreManager {
         self.last_update.store(Some(Arc::new(time)));
     }
 
+    pub async fn lock_update(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.update_lock.lock().await
+    }
+
     pub async fn init(&self) -> Result<()> {
         self.start_core().await?;
         Ok(())

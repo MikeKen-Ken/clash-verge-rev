@@ -164,7 +164,7 @@ impl IProfiles {
             items.push(item.to_owned());
         }
 
-        Ok(())
+        self.save_file().await
     }
 
     /// reorder items
@@ -194,6 +194,9 @@ impl IProfiles {
 
     /// update the item value
     pub async fn patch_item(&mut self, uid: &String, item: &PrfItem) -> Result<()> {
+        if let Some(file) = item.file.as_ref() {
+            help::validate_single_filename(file.as_str())?;
+        }
         let mut items = self.items.take().unwrap_or_default();
 
         for each in items.iter_mut() {
@@ -305,11 +308,17 @@ impl IProfiles {
         // delete the original uid
         if current == *uid {
             self.current = None;
-            for item in items.iter() {
-                if item.itype == Some("remote".into()) || item.itype == Some("local".into()) {
-                    self.current = item.uid.clone();
-                    break;
-                }
+            let fallback_visible = items.iter().find(|item| {
+                (item.itype == Some("remote".into()) || item.itype == Some("local".into()))
+                    && !crate::cmd::runtime_yaml_publish::is_hidden_companion_or_backup(item)
+            });
+            let fallback_any = fallback_visible.or_else(|| {
+                items
+                    .iter()
+                    .find(|item| item.itype == Some("remote".into()) || item.itype == Some("local".into()))
+            });
+            if let Some(item) = fallback_any {
+                self.current = item.uid.clone();
             }
         }
 
@@ -349,11 +358,32 @@ impl IProfiles {
     /// 获取所有的profiles(uid，名称, 是否为 current)
     pub fn profiles_preview(&self) -> Option<Vec<IProfilePreview<'_>>> {
         self.items.as_ref().map(|items| {
+            let current_item = self
+                .current
+                .as_ref()
+                .and_then(|cur| items.iter().find(|item| item.uid.as_ref() == Some(cur)));
+            let effective_current_uid = current_item.and_then(|cur| {
+                if crate::cmd::runtime_yaml_publish::is_local_all_merge_profile(cur) {
+                    items
+                        .iter()
+                        .find(|item| crate::cmd::runtime_yaml_publish::is_primary_merge_target(item))
+                        .and_then(|item| item.uid.as_ref())
+                } else if crate::cmd::runtime_yaml_transfer::is_local_runtime_yaml_all_slot(cur) {
+                    items
+                        .iter()
+                        .find(|item| crate::cmd::runtime_yaml_transfer::is_local_runtime_yaml_slot(item))
+                        .and_then(|item| item.uid.as_ref())
+                } else {
+                    cur.uid.as_ref()
+                }
+            });
+
             items
                 .iter()
+                .filter(|e| !crate::cmd::runtime_yaml_publish::is_hidden_companion_or_backup(e))
                 .filter_map(|e| {
                     if let (Some(uid), Some(name)) = (e.uid.as_ref(), e.name.as_ref()) {
-                        let is_current = self.is_current_profile_index(uid);
+                        let is_current = effective_current_uid == Some(uid) || self.is_current_profile_index(uid);
                         let preview = IProfilePreview { uid, name, is_current };
                         Some(preview)
                     } else {
@@ -380,12 +410,18 @@ impl IProfiles {
 // 特殊的Send-safe helper函数，完全避免跨await持有guard
 use crate::config::Config;
 
+pub(super) fn profiles_write_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 pub async fn profiles_append_item_with_filedata_safe(item: &PrfItem, file_data: Option<String>) -> Result<()> {
     let item = &mut PrfItem::from(item, file_data).await?;
     profiles_append_item_safe(item).await
 }
 
 pub async fn profiles_append_item_safe(item: &mut PrfItem) -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {
@@ -396,6 +432,7 @@ pub async fn profiles_append_item_safe(item: &mut PrfItem) -> Result<()> {
 }
 
 pub async fn profiles_patch_item_safe(index: &String, item: &PrfItem) -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {
@@ -406,6 +443,7 @@ pub async fn profiles_patch_item_safe(index: &String, item: &PrfItem) -> Result<
 }
 
 pub async fn profiles_delete_item_safe(index: &String) -> Result<bool> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {
@@ -416,6 +454,7 @@ pub async fn profiles_delete_item_safe(index: &String) -> Result<bool> {
 }
 
 pub async fn profiles_reorder_safe(active_id: &String, over_id: &String) -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {
@@ -425,7 +464,19 @@ pub async fn profiles_reorder_safe(active_id: &String, over_id: &String) -> Resu
         .await
 }
 
+pub async fn profiles_patch_config_safe(patch: &IProfiles) -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
+    Config::profiles()
+        .await
+        .with_data_modify_discard(|mut profiles| async move {
+            profiles.patch_config(patch);
+            Ok((profiles, ()))
+        })
+        .await
+}
+
 pub async fn profiles_save_file_safe() -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|profiles| async move {
@@ -436,6 +487,7 @@ pub async fn profiles_save_file_safe() -> Result<()> {
 }
 
 pub async fn profiles_draft_update_item_safe(index: &String, item: &mut PrfItem) -> Result<()> {
+    let _guard = profiles_write_lock().lock().await;
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {

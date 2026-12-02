@@ -7,7 +7,7 @@ fn deep_merge(a: &mut Value, b: Value) {
     match (a, b) {
         (&mut Value::Mapping(ref mut a), Value::Mapping(b)) => {
             for (k, v) in b {
-                deep_merge(a.entry(k.clone()).or_insert(Value::Null), v);
+                deep_merge(a.entry(k).or_insert(Value::Null), v);
             }
         }
         (a, b) => *a = b,
@@ -15,19 +15,22 @@ fn deep_merge(a: &mut Value, b: Value) {
 }
 
 pub fn use_merge(merge: &Mapping, config: Mapping) -> Mapping {
-    let mut config = Value::from(config);
+    let mut config = Value::Mapping(config);
     let merge = use_lowercase(merge);
 
-    deep_merge(&mut config, Value::from(merge));
+    deep_merge(&mut config, Value::Mapping(merge));
 
-    config.as_mapping().cloned().unwrap_or_else(|| {
-        logging!(
-            error,
-            Type::Core,
-            "Failed to convert merged config to mapping, using empty mapping"
-        );
-        Mapping::new()
-    })
+    match config {
+        Value::Mapping(map) => map,
+        _ => {
+            logging!(
+                error,
+                Type::Core,
+                "Failed to convert merged config to mapping, using empty mapping"
+            );
+            Mapping::new()
+        }
+    }
 }
 
 #[test]

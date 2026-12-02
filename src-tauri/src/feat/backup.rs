@@ -101,23 +101,35 @@ pub async fn list_wevdav_backup() -> Result<Vec<ListFile>> {
 
 /// Delete WebDAV backup
 pub async fn delete_webdav_backup(filename: String) -> Result<()> {
+    help::validate_single_filename(filename.as_str())?;
     backup::WebDavClient::global().delete(filename).await.map_err(|err| {
         logging!(error, Type::Backup, "Failed to delete WebDAV backup file: {err:#?}");
         err
     })
 }
 
+async fn extract_backup_zip(zip_path: PathBuf, dest_dir: PathBuf) -> Result<()> {
+    AsyncHandler::spawn_blocking(move || -> Result<()> {
+        let file = std::fs::File::open(&zip_path)?;
+        let mut zip = zip::ZipArchive::new(file)?;
+        zip.extract(dest_dir)?;
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
 /// Restore WebDAV backup
 pub async fn restore_webdav_backup(filename: String) -> Result<()> {
+    help::validate_single_filename(filename.as_str())?;
     let verge = Config::verge().await;
     let verge_data = verge.latest_arc();
     let webdav_url = verge_data.webdav_url.clone();
     let webdav_username = verge_data.webdav_username.clone();
     let webdav_password = verge_data.webdav_password.clone();
 
-    let backup_storage_path = app_home_dir()
-        .map_err(|e| anyhow::anyhow!("Failed to get app home dir: {e}"))?
-        .join(filename.as_str());
+    let app_dir = app_home_dir().map_err(|e| anyhow::anyhow!("Failed to get app home dir: {e}"))?;
+    let backup_storage_path = app_dir.join(filename.as_str());
     backup::WebDavClient::global()
         .download(filename, backup_storage_path.clone())
         .await
@@ -127,12 +139,12 @@ pub async fn restore_webdav_backup(filename: String) -> Result<()> {
         })?;
 
     // extract zip file
-    let value = backup_storage_path.clone();
-    let file = AsyncHandler::spawn_blocking(move || std::fs::File::open(&value)).await??;
-    let mut zip = zip::ZipArchive::new(file)?;
-    zip.extract(app_home_dir()?)?;
-    let res = finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await;
-    // Finally remove the temp file (attempt cleanup even if finalize fails)
+    let extract_result = extract_backup_zip(backup_storage_path.clone(), app_dir).await;
+    let res = match extract_result {
+        Ok(()) => finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await,
+        Err(err) => Err(err),
+    };
+    // Finally remove the temp file (attempt cleanup even if extract/finalize fails)
     let _ = backup_storage_path.remove_if_exists().await;
     res
 }
@@ -283,6 +295,7 @@ pub async fn list_local_backup() -> Result<Vec<LocalBackupFile>> {
 
 /// Delete local backup
 pub async fn delete_local_backup(filename: String) -> Result<()> {
+    help::validate_single_filename(filename.as_str())?;
     let backup_dir = local_backup_dir()?;
     let target_path = backup_dir.join(filename.as_str());
     if !target_path.exists() {
@@ -295,6 +308,7 @@ pub async fn delete_local_backup(filename: String) -> Result<()> {
 
 /// Restore local backup
 pub async fn restore_local_backup(filename: String) -> Result<()> {
+    help::validate_single_filename(filename.as_str())?;
     let backup_dir = local_backup_dir()?;
     let target_path = backup_dir.join(filename.as_str());
     if !target_path.exists() {
@@ -311,15 +325,14 @@ pub async fn restore_local_backup(filename: String) -> Result<()> {
         )
     };
 
-    let file = AsyncHandler::spawn_blocking(move || std::fs::File::open(&target_path)).await??;
-    let mut zip = zip::ZipArchive::new(file)?;
-    zip.extract(app_home_dir()?)?;
+    extract_backup_zip(target_path, app_home_dir()?).await?;
     finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await?;
     Ok(())
 }
 
 /// Export local backup file to user selected destination
 pub async fn export_local_backup(filename: String, destination: String) -> Result<()> {
+    help::validate_single_filename(filename.as_str())?;
     let backup_dir = local_backup_dir()?;
     let source_path = backup_dir.join(filename.as_str());
     if !source_path.exists() {

@@ -983,3 +983,197 @@ test("Download-Auto bypasses UDP filter and keeps non-UDP nodes while Auto and G
   assert.equal(byName["🇭🇰 ✅ 01"].udp, false);
   assert.ok(byName["🇺🇸 ✅ 02"]);
 });
+
+test("syncCompanionTemplateEditsToPrimary syncs non-proxies template edits from Local-All back to primary Local", async () => {
+  const files = {
+    local_primary: `mode: rule
+rules:
+  - MATCH,Auto
+proxies:
+  - name: "🇯🇵 UDP"
+    type: ss
+    server: 192.0.2.1
+    port: 443
+    udp: true
+`,
+  };
+  const saved = {};
+  const mod = createLoader(
+    {
+      "js-yaml": { default: jsYaml, ...jsYaml },
+      "@/services/cmds": {
+        readProfileFile: async (uid) => files[uid],
+        saveProfileFile: async (uid, content) => {
+          saved[uid] = content;
+        },
+        getProfiles: async () => ({ items: [] }),
+        createProfile: async () => {},
+        deleteProfile: async () => {},
+        enhanceProfiles: async () => {},
+        exportRuntimeYamlWebdav: async () => {},
+        getVergeConfig: async () => ({}),
+        patchProfile: async () => {},
+        patchProfilesConfig: async () => {},
+      },
+      "@/services/notice-service": {
+        showNotice: { info: () => {}, success: () => {}, error: () => {} },
+      },
+      "@/services/proxy-connectivity-stats": {
+        buildConnectivityScoreContext: () => ({ priorDelayMs: 400, scoreFor: () => 0.5 }),
+      },
+      "@/utils/debug": { debugLog: () => {} },
+      swr: { mutate: async () => {} },
+      "@tauri-apps/api/core": { invoke: async () => null },
+    },
+    { window: {}, localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } },
+  )("src/services/profile-merge.ts");
+
+  const editedAll = `mode: rule
+rules:
+  - DOMAIN-SUFFIX,example.com,Direct
+  - MATCH,Auto
+proxies:
+  - name: "🇺🇸 TCP-Only"
+    type: http
+    server: 192.0.2.2
+    port: 8080
+`;
+  const ok = await mod.syncCompanionTemplateEditsToPrimary(
+    "local_primary",
+    editedAll,
+  );
+  assert.equal(ok, true);
+  const parsedPrimary = jsYaml.load(saved.local_primary);
+  assert.deepEqual(parsedPrimary.rules, [
+    "DOMAIN-SUFFIX,example.com,Direct",
+    "MATCH,Auto",
+  ]);
+  assert.deepEqual(
+    parsedPrimary.proxies.map((p) => p.name),
+    ["🇯🇵 UDP"],
+  );
+});
+
+test("syncCompanionTemplateEditsToPrimary strips dangling non-UDP proxy references from proxy-groups", async () => {
+  const files = {
+    local_primary: `mode: rule
+proxies:
+  - name: "🇯🇵 UDP"
+    type: ss
+    server: 192.0.2.1
+    port: 443
+    udp: true
+proxy-groups:
+  - name: Auto
+    type: fallback
+    proxies:
+      - "🇯🇵 UDP"
+rules:
+  - MATCH,Auto
+`,
+  };
+  const saved = {};
+  const mod = createLoader(
+    {
+      "js-yaml": { default: jsYaml, ...jsYaml },
+      "@/services/cmds": {
+        readProfileFile: async (uid) => files[uid],
+        saveProfileFile: async (uid, content) => {
+          saved[uid] = content;
+        },
+        getProfiles: async () => ({ items: [] }),
+        createProfile: async () => {},
+        deleteProfile: async () => {},
+        enhanceProfiles: async () => {},
+        exportRuntimeYamlWebdav: async () => {},
+        getVergeConfig: async () => ({}),
+        patchProfile: async () => {},
+        patchProfilesConfig: async () => {},
+      },
+      "@/services/notice-service": {
+        showNotice: { info: () => {}, success: () => {}, error: () => {} },
+      },
+      "@/services/proxy-connectivity-stats": {
+        buildConnectivityScoreContext: () => ({ priorDelayMs: 400, scoreFor: () => 0.5 }),
+      },
+      "@/utils/debug": { debugLog: () => {} },
+      swr: { mutate: async () => {} },
+      "@tauri-apps/api/core": { invoke: async () => null },
+    },
+    { window: {}, localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } },
+  )("src/services/profile-merge.ts");
+
+  const editedAll = `mode: rule
+proxies:
+  - name: "🇯🇵 UDP"
+    type: ss
+    server: 192.0.2.1
+    port: 443
+    udp: true
+  - name: "🇺🇸 TCP-Only"
+    type: http
+    server: 192.0.2.2
+    port: 8080
+proxy-groups:
+  - name: CustomUserOrder
+    type: select
+    proxies:
+      - Auto
+      - "🇺🇸 TCP-Only"
+      - DIRECT
+  - name: Auto
+    type: fallback
+    proxies:
+      - "🇯🇵 UDP"
+      - "🇺🇸 TCP-Only"
+  - name: OnlyNonUdp
+    type: select
+    proxies:
+      - "🇺🇸 TCP-Only"
+rules:
+  - DOMAIN-SUFFIX,example.com,CustomUserOrder
+  - MATCH,Auto
+`;
+
+  const ok = await mod.syncCompanionTemplateEditsToPrimary(
+    "local_primary",
+    editedAll,
+  );
+  assert.equal(ok, true);
+
+  const parsedPrimary = jsYaml.load(saved.local_primary);
+  const validNames = new Set([
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    ...parsedPrimary.proxies.map((p) => p.name),
+    ...parsedPrimary["proxy-groups"].map((g) => g.name),
+  ]);
+
+  for (const group of parsedPrimary["proxy-groups"]) {
+    assert.ok(Array.isArray(group.proxies) && group.proxies.length > 0);
+    for (const refName of group.proxies) {
+      assert.ok(
+        validNames.has(refName),
+        `Dangling proxy reference ${refName} in group ${group.name}`,
+      );
+    }
+  }
+
+  assert.deepEqual(
+    parsedPrimary["proxy-groups"].map((g) => g.name),
+    ["CustomUserOrder", "Auto", "OnlyNonUdp"],
+  );
+  assert.deepEqual(Array.from(parsedPrimary["proxy-groups"][0].proxies), [
+    "Auto",
+    "DIRECT",
+  ]);
+  assert.deepEqual(Array.from(parsedPrimary["proxy-groups"][1].proxies), [
+    "🇯🇵 UDP",
+  ]);
+  assert.deepEqual(Array.from(parsedPrimary["proxy-groups"][2].proxies), [
+    "DIRECT",
+  ]);
+});

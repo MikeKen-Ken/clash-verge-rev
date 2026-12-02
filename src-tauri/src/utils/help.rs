@@ -109,6 +109,24 @@ pub fn get_last_part_and_decode(url: &str) -> Option<String> {
     )
 }
 
+/// Reject empty names, separators, null bytes, `.`, `..`, or any path with prefixes/subcomponents.
+pub(crate) fn validate_single_filename(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        bail!("invalid filename: {name:?}");
+    }
+    let mut components = std::path::Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(()),
+        _ => bail!("invalid filename: {name:?}"),
+    }
+}
+
 /// open file
 pub fn open_file(path: PathBuf) -> Result<()> {
     open::that_detached(path.as_os_str())?;

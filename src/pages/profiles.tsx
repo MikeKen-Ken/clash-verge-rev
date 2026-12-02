@@ -270,18 +270,25 @@ const ProfilePage = () => {
   }, [addListener, mutateProfiles, t]);
 
   const disablePerProfileAutoUpdate = useLockFn(async () => {
-    const remoteItems = (profiles.items || []).filter((item) => item?.type === "remote");
-    await Promise.allSettled(
-      remoteItems.map((item) =>
-        patchProfile(item.uid, {
+    const remoteItems = (profiles.items || []).filter(
+      (item) =>
+        item?.type === "remote" &&
+        (item.option?.allow_auto_update !== false ||
+          item.option?.update_interval != null),
+    );
+    for (const item of remoteItems) {
+      try {
+        await patchProfile(item.uid, {
           option: {
             ...(item.option || {}),
             allow_auto_update: false,
             update_interval: undefined,
           },
-        }),
-      ),
-    );
+        });
+      } catch {
+        // ignore individual patch failures
+      }
+    }
   });
 
   const onGenerateMergedProfile = useCallback(
@@ -603,7 +610,6 @@ const ProfilePage = () => {
       try {
         if (
           sequence === requestSequenceRef.current &&
-          switchingProfileRef.current === profile &&
           !abortController.signal.aborted
         ) {
           await activateSelected();
@@ -839,11 +845,28 @@ const ProfilePage = () => {
             isProfileIncludedInMerge(item, mergeInclusion),
         );
     try {
-      setActivatings([...(wasCurrent ? currentActivatings() : []), uid]);
-      await deleteProfile(uid);
+      setActivatings([
+        ...(wasCurrent ? currentActivatings() : []),
+        uid,
+        ...(companionUidToDelete ? [companionUidToDelete] : []),
+      ]);
+      if (wasCurrent) {
+        const fallbackVisible = visibleProfileItems.find(
+          (item) =>
+            item.uid !== uid &&
+            item.uid !== companionUidToDelete &&
+            (item.type === "remote" || item.type === "local"),
+        );
+        if (fallbackVisible) {
+          await activateProfile(fallbackVisible.uid, false);
+        }
+      }
+      // Delete hidden companion BEFORE primary so shared option files and active
+      // pointers don't fall back to a hidden backup or dangling chain item.
       if (companionUidToDelete) {
         await deleteProfile(companionUidToDelete).catch(() => {});
       }
+      await deleteProfile(uid);
       if (mergeInclusion[uid] !== undefined) {
         setMergeInclusion((prev) => {
           const next = { ...prev };

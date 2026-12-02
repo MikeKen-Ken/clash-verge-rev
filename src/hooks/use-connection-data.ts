@@ -11,7 +11,7 @@ import {
 import {
   compactRejectClosed,
   isRejectOutbound,
-  upsertRejectClosed,
+  upsertRejectClosedBatch,
 } from "@/utils/reject-closed-dedupe";
 
 import { registerProcessPath } from "./use-process-icon";
@@ -103,9 +103,10 @@ const chainsShallowEqual = (left: string[] | undefined, right: string[] | undefi
 const reuseOrUpdateActive = (
   prev: IConnectionsItem,
   next: IConnectionsItem,
+  staleSpeedDelta = false,
 ): IConnectionsItem => {
-  const curUpload = next.upload - prev.upload;
-  const curDownload = next.download - prev.download;
+  const curUpload = staleSpeedDelta ? 0 : next.upload - prev.upload;
+  const curDownload = staleSpeedDelta ? 0 : next.download - prev.download;
   const sameMeta =
     prev.start === next.start &&
     prev.rule === next.rule &&
@@ -190,14 +191,20 @@ export const trimClosedConnectionsByMaxCount = (
     .slice(0, max);
 };
 
+export interface MergeConnectionSnapshotOptions {
+  staleSpeedDelta?: boolean;
+}
+
 export const mergeConnectionSnapshot = (
   payload: IConnections,
   previous: ConnectionMonitorData = initConnData,
+  options?: MergeConnectionSnapshotOptions,
 ): ConnectionMonitorData => {
   const nextConnections = payload.connections ?? [];
   const previousActive = previous.activeConnections ?? [];
   const nextById = new Map(nextConnections.map((conn) => [conn.id, conn]));
   const now = Date.now();
+  const staleSpeedDelta = options?.staleSpeedDelta ?? false;
 
   // Register process name to path mappings for log icon display
   nextConnections.forEach((conn) => {
@@ -216,7 +223,7 @@ export const mergeConnectionSnapshot = (
       if (!next) return null;
 
       nextById.delete(prev.id);
-      return reuseOrUpdateActive(prev, next);
+      return reuseOrUpdateActive(prev, next, staleSpeedDelta);
     })
     .filter(Boolean) as IConnectionsItem[];
 
@@ -241,21 +248,20 @@ export const mergeConnectionSnapshot = (
     .map((conn) => ({ ...conn, closedAt: now } as IConnectionsItem));
 
   const previousClosed = previous.closedConnections ?? [];
-  const knownClosedIds = new Set(previousClosed.map((conn) => conn.id));
-  const fromRecentClosed = normalizeRecentClosedFromPayload(
-    payload,
-    newIds,
-    knownClosedIds,
-  );
+  const fromRecentClosed =
+    (payload.recentClosed?.length ?? 0) === 0
+      ? []
+      : normalizeRecentClosedFromPayload(
+          payload,
+          newIds,
+          new Set(previousClosed.map((conn) => conn.id)),
+        );
 
   const incomingClosed = [...newlyClosed, ...fromRecentClosed];
   let closedConnections = previousClosed;
   if (incomingClosed.length > 0) {
     const closedAcc = incomingClosed.some(isRejectOutbound)
-      ? incomingClosed.reduce(
-          (list, conn) => upsertRejectClosed(list, conn),
-          previousClosed,
-        )
+      ? upsertRejectClosedBatch(previousClosed, incomingClosed)
       : previousClosed.concat(incomingClosed);
     closedConnections = trimClosedConnectionsByMaxCount(
       dedupeClosedConnectionsById(closedAcc),
@@ -336,7 +342,11 @@ export const useConnectionData = () => {
    */
   const normalizeTotals = (data: ConnectionMonitorData): ConnectionMonitorData => {
     const baseline = globalTrafficBaseline;
-    if (!baseline) {
+    if (
+      !baseline ||
+      data.uploadTotal < baseline.uploadTotal ||
+      data.downloadTotal < baseline.downloadTotal
+    ) {
       globalTrafficBaseline = {
         uploadTotal: data.uploadTotal,
         downloadTotal: data.downloadTotal,
@@ -360,6 +370,7 @@ export const useConnectionData = () => {
       setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
         let pendingRaw: string | null = null;
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
+        let lastSnapshotAtMs: number | null = null;
 
         const clearFlushTimer = () => {
           if (flushTimer) {
@@ -373,13 +384,13 @@ export const useConnectionData = () => {
             const parsed = JSON.parse(raw) as IConnections;
             const nextConnections = parsed.connections ?? [];
             next(null, (old = initConnData) => {
+              const now = Date.now();
               // 部分环境下重连后会短暂收到空 connections 快照，容易导致连接页闪空。
               // 这里给一个短暂宽限期，连续空快照超过阈值才认定为真实空列表。
               if (
                 nextConnections.length === 0 &&
                 (old.activeConnections?.length ?? 0) > 0
               ) {
-                const now = Date.now();
                 if (emptySnapshotStartedAtRef.current == null) {
                   emptySnapshotStartedAtRef.current = now;
                   return old;
@@ -394,8 +405,12 @@ export const useConnectionData = () => {
                 emptySnapshotStartedAtRef.current = null;
               }
 
+              const staleSpeedDelta =
+                lastSnapshotAtMs !== null && now - lastSnapshotAtMs > 2_000;
+              lastSnapshotAtMs = now;
+
               const merged = normalizeTotals(
-                mergeConnectionSnapshot(parsed, old),
+                mergeConnectionSnapshot(parsed, old, { staleSpeedDelta }),
               );
               if (
                 merged.activeConnections === old.activeConnections &&

@@ -179,7 +179,9 @@ export const useRenderList = (
       // 使用正常的规则模式代理组
       const allGroups = proxiesData.groups.length
         ? proxiesData.groups
-        : [proxiesData.global!];
+        : proxiesData.global
+          ? [proxiesData.global]
+          : [];
 
       // 如果选择了特定代理组，只显示该组的节点
       if (selectedGroup) {
@@ -381,7 +383,9 @@ export const useRenderList = (
     const renderGroups =
       useRule && proxiesData.groups.length
         ? proxiesData.groups
-        : [proxiesData.global!];
+        : proxiesData.global
+          ? [proxiesData.global]
+          : [];
     const sharedScoreContext = buildConnectivityScoreContext();
     const trimmedSearch = (searchQuery ?? "").trim();
     const hasGlobalSearch = trimmedSearch.length > 0;
@@ -430,6 +434,10 @@ export const useRenderList = (
               useRegularExpression: headState.filterUseRegularExpression,
             },
             group.type,
+            "",
+            false,
+            undefined,
+            sharedScoreContext,
           );
         }
       }

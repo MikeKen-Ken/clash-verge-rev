@@ -1,7 +1,5 @@
 use anyhow::Result;
-use scopeguard::defer;
 use smartstring::alias::String;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri_plugin_shell::ShellExt as _;
 use tokio::fs;
 
@@ -12,22 +10,14 @@ use crate::utils::dirs;
 use clash_verge_logging::{Type, logging};
 
 pub struct CoreConfigValidator {
-    is_processing: AtomicBool,
+    lock: tokio::sync::Mutex<()>,
 }
 
 impl CoreConfigValidator {
     pub const fn new() -> Self {
         Self {
-            is_processing: AtomicBool::new(false),
+            lock: tokio::sync::Mutex::const_new(()),
         }
-    }
-
-    pub fn try_start(&self) -> bool {
-        !self.is_processing.swap(true, Ordering::AcqRel)
-    }
-
-    pub fn finish(&self) {
-        self.is_processing.store(false, Ordering::Release)
     }
 }
 
@@ -286,13 +276,7 @@ impl CoreConfigValidator {
 
     /// 验证运行时配置
     pub async fn validate_config(&self) -> Result<(bool, String)> {
-        if !self.try_start() {
-            logging!(info, Type::Validate, "验证已在进行中，跳过新的验证请求");
-            return Ok((true, String::new()));
-        }
-        defer! {
-            self.finish();
-        }
+        let _guard = self.lock.lock().await;
         logging!(info, Type::Validate, "生成临时配置文件用于验证");
 
         let config_path = Config::generate_file(ConfigType::Check).await?;

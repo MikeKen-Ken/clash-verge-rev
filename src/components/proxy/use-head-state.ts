@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer } from "react";
 
 import { useProfiles } from "@/hooks/use-profiles";
+import { resolvePrimaryProfileUid } from "@/services/profile-merge";
 
 import { ProxySortType } from "./use-filter-sort";
 
@@ -16,7 +17,13 @@ export interface HeadState {
   testUrl: string;
 }
 
-type HeadStateStorage = Record<string, Record<string, HeadState>>;
+type HeadStateMap = Record<string, HeadState>;
+type HeadStateStorage = Record<string, HeadStateMap>;
+
+interface HeadStateStore {
+  profileUid: string;
+  data: HeadStateMap;
+}
 
 const HEAD_STATE_KEY = "proxy-head-state";
 export const DEFAULT_STATE: HeadState = {
@@ -32,22 +39,36 @@ export const DEFAULT_STATE: HeadState = {
 };
 
 type HeadStateAction =
-  | { type: "reset" }
-  | { type: "replace"; payload: Record<string, HeadState> }
-  | { type: "update"; groupName: string; patch: Partial<HeadState> };
+  | { type: "reset"; profileUid: string }
+  | { type: "replace"; profileUid: string; payload: HeadStateMap }
+  | {
+      type: "update";
+      profileUid: string;
+      groupName: string;
+      patch: Partial<HeadState>;
+    };
 
 function headStateReducer(
-  state: Record<string, HeadState>,
+  state: HeadStateStore,
   action: HeadStateAction,
-): Record<string, HeadState> {
+): HeadStateStore {
   switch (action.type) {
     case "reset":
-      return {};
+      return { profileUid: action.profileUid, data: {} };
     case "replace":
-      return action.payload;
+      return { profileUid: action.profileUid, data: action.payload };
     case "update": {
-      const prev = state[action.groupName] || DEFAULT_STATE;
-      return { ...state, [action.groupName]: { ...prev, ...action.patch } };
+      if (!action.profileUid || state.profileUid !== action.profileUid) {
+        return state;
+      }
+      const prev = state.data[action.groupName] || DEFAULT_STATE;
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          [action.groupName]: { ...prev, ...action.patch },
+        },
+      };
     }
     default:
       return state;
@@ -56,29 +77,34 @@ function headStateReducer(
 
 export function useHeadStateNew() {
   const { profiles } = useProfiles();
-  const current = profiles?.current || "";
+  const current = resolvePrimaryProfileUid(profiles?.current, profiles?.items);
 
-  const [state, dispatch] = useReducer(headStateReducer, {});
+  const [state, dispatch] = useReducer(headStateReducer, {
+    profileUid: "",
+    data: {},
+  });
 
   useEffect(() => {
+    if (!current) return;
     try {
-      const data = JSON.parse(
-        localStorage.getItem(HEAD_STATE_KEY)!,
-      ) as HeadStateStorage;
+      const raw = localStorage.getItem(HEAD_STATE_KEY);
+      const data = (raw ? JSON.parse(raw) : {}) as HeadStateStorage;
 
-      const value = data[current] || {};
+      const value = data?.[current] || {};
 
-      if (value && typeof value === "object") {
-        dispatch({ type: "replace", payload: value });
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        dispatch({ type: "replace", profileUid: current, payload: value });
       } else {
-        dispatch({ type: "reset" });
+        dispatch({ type: "reset", profileUid: current });
       }
     } catch {
-      dispatch({ type: "reset" });
+      dispatch({ type: "reset", profileUid: current });
     }
   }, [current]);
 
   useEffect(() => {
+    // Skip persisting when profileUid isn't ready or state still belongs to a previous profile.
+    if (!current || state.profileUid !== current) return;
     const timer = setTimeout(() => {
       try {
         const item = localStorage.getItem(HEAD_STATE_KEY);
@@ -87,7 +113,7 @@ export function useHeadStateNew() {
 
         if (!data || typeof data !== "object") data = {};
 
-        data[current] = state;
+        data[current] = state.data;
 
         localStorage.setItem(HEAD_STATE_KEY, JSON.stringify(data));
       } catch {}
@@ -98,10 +124,11 @@ export function useHeadStateNew() {
 
   const setHeadState = useCallback(
     (groupName: string, obj: Partial<HeadState>) => {
-      dispatch({ type: "update", groupName, patch: obj });
+      if (!current) return;
+      dispatch({ type: "update", profileUid: current, groupName, patch: obj });
     },
-    [],
+    [current],
   );
 
-  return [state, setHeadState] as const;
+  return [state.data, setHeadState] as const;
 }

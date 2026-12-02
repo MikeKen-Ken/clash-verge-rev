@@ -185,18 +185,59 @@ export const getConnectionCellValue = (
   }
 };
 
+export const getConnectionSortKey = (
+  field: ConnectionTableField,
+  row: IConnectionsItem,
+): string | number => {
+  switch (field) {
+    case "host":
+      return getConnectionHost(row);
+    case "download":
+      return row.download ?? 0;
+    case "upload":
+      return row.upload ?? 0;
+    case "dlSpeed":
+      return row.curDownload ?? 0;
+    case "ulSpeed":
+      return row.curUpload ?? 0;
+    case "chains":
+      return formatConnectionChains(row.chains);
+    case "rule":
+      return getConnectionRule(row);
+    case "process":
+      return getConnectionProcess(row);
+    case "time":
+      return getConnectionStartTime(row);
+    case "source":
+      return getConnectionSource(row);
+    case "remoteDestination":
+      return getConnectionDestination(row);
+    case "type":
+      return getConnectionTypeLabel(row);
+    default:
+      return "";
+  }
+};
+
+export const compareConnectionSortKeys = (
+  left: string | number,
+  right: string | number,
+): number => {
+  if (typeof left === "number" || typeof right === "number") {
+    return (Number(left) || 0) - (Number(right) || 0);
+  }
+  return String(left ?? "").localeCompare(String(right ?? ""));
+};
+
 export const compareConnectionField = (
   field: ConnectionTableField,
   left: ConnectionTableRowSnapshot,
   right: ConnectionTableRowSnapshot,
-) => {
-  const leftValue = getConnectionCellValue(field, left);
-  const rightValue = getConnectionCellValue(field, right);
-  if (typeof leftValue === "number" || typeof rightValue === "number") {
-    return (Number(leftValue) || 0) - (Number(rightValue) || 0);
-  }
-  return String(leftValue ?? "").localeCompare(String(rightValue ?? ""));
-};
+) =>
+  compareConnectionSortKeys(
+    getConnectionCellValue(field, left),
+    getConnectionCellValue(field, right),
+  );
 
 /** 可见行快照缓存：超出上限时删最旧条目，避免按全表规模堆积字符串 */
 export const rememberTableRowSnapshot = (

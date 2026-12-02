@@ -88,8 +88,6 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
     let uid = item.uid.clone().unwrap_or_default();
     match profiles::profiles_append_item_safe(&mut item).await {
         Ok(_) => {
-            Config::profiles().await.apply();
-            let _ = Config::profiles().await.data_arc().save_file().await;
             handle::Handle::notice_message(
                 "import_sub_url::ok",
                 "", // 空 msg 传入，我们不希望导致 后端-前端-后端 死循环，这里只做提醒。
@@ -101,7 +99,6 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
         }
         Err(e) => {
             logging!(error, Type::Config, "failed to import subscription url: {:?}", e);
-            Config::profiles().await.discard();
             handle::Handle::notice_message("import_sub_url::error", e.to_string());
             return Ok(());
         }

@@ -65,7 +65,7 @@ pub use platform::register;
 
 #[cfg(not(windows))]
 pub fn register() -> Result<(), u32> {
-    Ok(())
+    Err(0)
 }
 
 #[cfg(test)]

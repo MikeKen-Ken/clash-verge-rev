@@ -340,12 +340,7 @@ pub async fn create_backup() -> Result<(String, PathBuf), Error> {
     let zip_file_name: String = format!("{OS}-backup-{now}.zip").into();
     let zip_path = temp_dir().join(zip_file_name.as_str());
 
-    let value = zip_path.clone();
-    let file = AsyncHandler::spawn_blocking(move || std::fs::File::create(&value)).await??;
-    let mut zip = zip::ZipWriter::new(file);
-    zip.add_directory("profiles/", SimpleFileOptions::default())?;
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-
+    let mut backup_entries: Vec<(std::string::String, Vec<u8>)> = Vec::new();
     if let Ok(mut entries) = fs::read_dir(dirs::app_profiles_dir()?).await {
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
@@ -354,15 +349,16 @@ pub async fn create_backup() -> Result<(String, PathBuf), Error> {
                 let file_name = file_name_os
                     .to_str()
                     .ok_or_else(|| anyhow::Error::msg("Invalid file name encoding"))?;
-                let backup_path = format!("profiles/{}", file_name);
-                zip.start_file(backup_path, options)?;
+                let backup_path = format!("profiles/{file_name}");
                 let file_content = fs::read(&path).await?;
-                zip.write_all(&file_content)?;
+                backup_entries.push((backup_path, file_content));
             }
         }
     }
-    zip.start_file(dirs::CLASH_CONFIG, options)?;
-    zip.write_all(fs::read(dirs::clash_path()?).await?.as_slice())?;
+    backup_entries.push((
+        dirs::CLASH_CONFIG.to_string(),
+        fs::read(dirs::clash_path()?).await?,
+    ));
 
     let verge_text = fs::read_to_string(dirs::verge_path()?).await?;
     let mut verge_config: serde_json::Value = serde_yaml_ng::from_str(&verge_text)?;
@@ -371,22 +367,44 @@ pub async fn create_backup() -> Result<(String, PathBuf), Error> {
         obj.remove("webdav_password");
         obj.remove("webdav_url");
     }
-    zip.start_file(dirs::VERGE_CONFIG, options)?;
-    zip.write_all(serde_yaml_ng::to_string(&verge_config)?.as_bytes())?;
+    backup_entries.push((
+        dirs::VERGE_CONFIG.to_string(),
+        serde_yaml_ng::to_string(&verge_config)?.into_bytes(),
+    ));
 
     let dns_config_path = dirs::app_home_dir()?.join(DNS_CONFIG);
     if dns_config_path.exists() {
-        zip.start_file(DNS_CONFIG, options)?;
-        zip.write_all(fs::read(&dns_config_path).await?.as_slice())?;
+        backup_entries.push((DNS_CONFIG.to_string(), fs::read(&dns_config_path).await?));
     }
 
-    zip.start_file(dirs::PROFILE_YAML, options)?;
-    zip.write_all(fs::read(dirs::profiles_path()?).await?.as_slice())?;
+    backup_entries.push((
+        dirs::PROFILE_YAML.to_string(),
+        fs::read(dirs::profiles_path()?).await?,
+    ));
 
-    if let Err(err) = feat::ensure_ui_preferences_in_backup(&mut zip, options).await {
-        logging!(warn, Type::Backup, "跳过 UI 偏好备份: {err:#?}");
+    match feat::ui_preferences_backup_path().await {
+        Ok(Some(path)) => match fs::read(&path).await {
+            Ok(bytes) => backup_entries.push((crate::constants::files::UI_PREFERENCES.to_string(), bytes)),
+            Err(err) => logging!(warn, Type::Backup, "跳过 UI 偏好备份: {err:#?}"),
+        },
+        Ok(None) => {}
+        Err(err) => logging!(warn, Type::Backup, "跳过 UI 偏好备份: {err:#?}"),
     }
 
-    zip.finish()?;
+    let zip_path_for_write = zip_path.clone();
+    AsyncHandler::spawn_blocking(move || -> Result<(), Error> {
+        let file = std::fs::File::create(&zip_path_for_write)?;
+        let mut zip = zip::ZipWriter::new(file);
+        zip.add_directory("profiles/", SimpleFileOptions::default())?;
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in backup_entries {
+            zip.start_file(name, options)?;
+            zip.write_all(&content)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })
+    .await??;
+
     Ok((zip_file_name, zip_path))
 }

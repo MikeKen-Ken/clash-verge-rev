@@ -61,7 +61,7 @@ function loadGoogleRegionModules(options = {}) {
             region: "JP",
             latencyMs: 50,
           })),
-        getProfiles: async () => profilesData,
+        getProfiles: options.getProfiles ?? (async () => profilesData),
         createProfile: async () => {},
         deleteProfile: async () => {},
         enhanceProfiles: async () => {},
@@ -900,4 +900,261 @@ test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, regio
       },
     ],
   );
+});
+
+test("buildGoogleNodeFingerprint distinguishes relay nodes with different uuid/password and allowlist matches names too", () => {
+  const { allowlistMod } = loadGoogleRegionModules();
+  const fpA = allowlistMod.buildGoogleNodeFingerprint({
+    type: "vless",
+    server: "relay.example.com",
+    port: 443,
+    uuid: "11111111-1111-1111-1111-111111111111",
+    "reality-opts": { "short-id": "aaaa" },
+  });
+  const fpB = allowlistMod.buildGoogleNodeFingerprint({
+    type: "vless",
+    server: "relay.example.com",
+    port: 443,
+    uuid: "22222222-2222-2222-2222-222222222222",
+    "reality-opts": { "short-id": "bbbb" },
+  });
+  assert.notEqual(fpA, fpB);
+
+  const allowlist = allowlistMod.normalizeGoogleNodeAllowlist({
+    enabled: true,
+    updatedAt: Date.now(),
+    fingerprints: [fpA],
+    names: ["🇯🇵 NameFallback 01"],
+  });
+  // Strict fingerprint check rejects untested node reusing an allowed name when it has a distinct fingerprint,
+  // while matching nodes without computable fingerprints (e.g. name-only placeholder) by name.
+  assert.equal(
+    allowlistMod.isProxyAllowedByGoogleAllowlist(
+      {
+        name: "🇯🇵 NameFallback 01",
+        type: "ss",
+        server: "198.51.100.99",
+        port: 8388,
+      },
+      allowlist,
+    ),
+    false,
+  );
+  assert.equal(
+    allowlistMod.isProxyAllowedByGoogleAllowlist(
+      { name: "🇯🇵 NameFallback 01" },
+      allowlist,
+    ),
+    true,
+  );
+});
+
+test("superseded runGoogleRegionCheck does not clobber newer run report", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const run1 = checkMod.runGoogleRegionCheck({
+    pacingMs: 0,
+    candidates: [
+      {
+        proxyName: "🇯🇵 Run1 01",
+        fingerprint: "ss|192.0.2.10:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub1",
+        subscriptionName: "Sub1",
+      },
+    ],
+    config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+    probeFn: async () => {
+      await firstGate;
+      return { status: "ok", supported: true, region: "JP", latencyMs: 40 };
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+
+  const run2 = checkMod.runGoogleRegionCheck({
+    pacingMs: 0,
+    candidates: [
+      {
+        proxyName: "🇺🇸 Run2 01",
+        fingerprint: "ss|192.0.2.20:443",
+        flag: "🇺🇸",
+        subscriptionUid: "sub2",
+        subscriptionName: "Sub2",
+      },
+    ],
+    config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+    probeFn: async () => ({
+      status: "ok",
+      supported: true,
+      region: "US",
+      latencyMs: 30,
+    }),
+  });
+
+  const report2 = await run2;
+  assert.equal(report2.nodes[0].proxyName, "🇺🇸 Run2 01");
+
+  releaseFirst();
+  await run1;
+
+  const latest = checkMod.getGoogleCheckReport();
+  assert.equal(latest.nodes[0].proxyName, "🇺🇸 Run2 01");
+  assert.equal(latest.aborted, false);
+});
+
+test("matchLiveProxiesToSubscriptions recognizes multi-flag transit nodes via exit flag", () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const matched = checkMod.matchLiveProxiesToSubscriptions(
+    [{ uid: "sub_a", name: "专线" }],
+    ["🇭🇰➡️🇯🇵 专线 01", "🇯🇵➡️🇭🇰 专线 02"],
+  );
+  assert.deepEqual(
+    Array.from(matched.get("sub_a"), (item) => ({ ...item })),
+    [{ proxyName: "🇭🇰➡️🇯🇵 专线 01", flag: "🇯🇵" }],
+  );
+});
+
+test("early throw in resolveGoogleCandidateNodes or applyMergedProfileFn clears running state without deadlock", async () => {
+  let shouldThrowProfiles = true;
+  const { checkMod } = loadGoogleRegionModules({
+    getProfiles: async () => {
+      if (shouldThrowProfiles) {
+        throw new Error("profiles unavailable");
+      }
+      return { items: [], current: undefined };
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      checkMod.runGoogleRegionCheck({
+        pacingMs: 0,
+        config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+      }),
+    /profiles unavailable/,
+  );
+  assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
+
+  shouldThrowProfiles = false;
+  await assert.rejects(
+    () =>
+      checkMod.runGoogleRegionCheck({
+        pacingMs: 0,
+        autoApply: true,
+        candidates: [
+          {
+            proxyName: "🇯🇵 Clean 01",
+            fingerprint: "ss|192.0.2.30:443",
+            flag: "🇯🇵",
+            subscriptionUid: "sub1",
+            subscriptionName: "Sub1",
+          },
+        ],
+        config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+        probeFn: async () => ({
+          status: "ok",
+          supported: true,
+          region: "JP",
+          latencyMs: 25,
+        }),
+        applyMergedProfileFn: async () => {
+          throw new Error("merge failed");
+        },
+      }),
+    /merge failed/,
+  );
+  assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
+
+  const recoveryReport = await checkMod.runGoogleRegionCheck({
+    pacingMs: 0,
+    candidates: [
+      {
+        proxyName: "🇯🇵 Clean 01",
+        fingerprint: "ss|192.0.2.30:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub1",
+        subscriptionName: "Sub1",
+      },
+    ],
+    config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+    probeFn: async () => ({
+      status: "ok",
+      supported: true,
+      region: "JP",
+      latencyMs: 25,
+    }),
+  });
+  assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
+  assert.equal(recoveryReport.nodes[0].status, "ok");
+});
+
+test("superseded run during applyMergedProfileFn does not set autoApplied or clear newer run", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  let releaseApply;
+  const applyGate = new Promise((resolve) => {
+    releaseApply = resolve;
+  });
+
+  const run1 = checkMod.runGoogleRegionCheck({
+    pacingMs: 0,
+    autoApply: true,
+    candidates: [
+      {
+        proxyName: "🇯🇵 Run1 01",
+        fingerprint: "ss|192.0.2.40:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub1",
+        subscriptionName: "Sub1",
+      },
+    ],
+    config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+    probeFn: async () => ({
+      status: "ok",
+      supported: true,
+      region: "JP",
+      latencyMs: 20,
+    }),
+    applyMergedProfileFn: async () => {
+      await applyGate;
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+
+  let releaseRun2Probe;
+  const run2ProbeGate = new Promise((resolve) => {
+    releaseRun2Probe = resolve;
+  });
+  const run2 = checkMod.runGoogleRegionCheck({
+    pacingMs: 0,
+    candidates: [
+      {
+        proxyName: "🇺🇸 Run2 01",
+        fingerprint: "ss|192.0.2.41:443",
+        flag: "🇺🇸",
+        subscriptionUid: "sub2",
+        subscriptionName: "Sub2",
+      },
+    ],
+    config: { ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG, probesPerNode: 1 },
+    probeFn: async () => {
+      await run2ProbeGate;
+      return { status: "ok", supported: true, region: "US", latencyMs: 30 };
+    },
+  });
+
+  releaseApply();
+  const report1 = await run1;
+  assert.notEqual(report1.autoApplied, true);
+  assert.equal(checkMod.isGoogleRegionCheckRunning(), true);
+
+  releaseRun2Probe();
+  const report2 = await run2;
+  assert.equal(report2.nodes[0].proxyName, "🇺🇸 Run2 01");
+  assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
 });

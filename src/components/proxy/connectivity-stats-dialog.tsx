@@ -26,6 +26,7 @@ import { useLockFn } from "ahooks";
 import { type TFunction } from "i18next";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Virtuoso } from "react-virtuoso";
 
 import { TooltipIcon } from "@/components/base";
 import { ConnectivityMergeStatusText } from "@/components/proxy/connectivity-merge-status";
@@ -403,67 +404,74 @@ export const ConnectivityStatsDialog = ({
               {rows.length === 0 ? t(`${KEY}.noNodes`) : t(`${KEY}.noMatchingNodes`)}
             </Typography>
           ) : (
-            visibleRows.map((row) => (
-              <ListItem
-                key={row.name}
-                sx={[
-                  {
-                    mb: "8px",
-                    borderRadius: 2,
-                    pr: 1,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 1,
-                  },
-                  ({ palette: { mode, primary } }) => ({
-                    backgroundColor:
-                      mode === "light" ? "transparent" : "#24252f",
-                    "&:hover": {
-                      backgroundColor: alpha(primary.main, 0.08),
-                    },
-                  }),
-                ]}
-                secondaryAction={
-                  <Tooltip
-                    title={
-                      row.hasStats
-                        ? t(`${KEY}.clearOneTooltip`)
-                        : t(`${KEY}.noStats`)
+            <Virtuoso
+              style={{ height: Math.min(420, Math.max(250, visibleRows.length * 74)) }}
+              totalCount={visibleRows.length}
+              itemContent={(index) => {
+                const row = visibleRows[index];
+                return (
+                  <ListItem
+                    key={row.name}
+                    sx={[
+                      {
+                        mb: "8px",
+                        borderRadius: 2,
+                        pr: 1,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 1,
+                      },
+                      ({ palette: { mode, primary } }) => ({
+                        backgroundColor:
+                          mode === "light" ? "transparent" : "#24252f",
+                        "&:hover": {
+                          backgroundColor: alpha(primary.main, 0.08),
+                        },
+                      }),
+                    ]}
+                    secondaryAction={
+                      <Tooltip
+                        title={
+                          row.hasStats
+                            ? t(`${KEY}.clearOneTooltip`)
+                            : t(`${KEY}.noStats`)
+                        }
+                      >
+                        <span>
+                          <IconButton
+                            edge="end"
+                            size="small"
+                            color="error"
+                            disabled={!row.hasStats || clearing || syncing}
+                            aria-label={`清空 ${row.name}`}
+                            onClick={() => {
+                              void handleClearOne(row.name);
+                            }}
+                          >
+                            <DeleteOutlineRounded fontSize="small" />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
                     }
                   >
-                    <span>
-                      <IconButton
-                        edge="end"
-                        size="small"
-                        color="error"
-                        disabled={!row.hasStats || clearing || syncing}
-                        aria-label={`清空 ${row.name}`}
-                        onClick={() => {
-                          void handleClearOne(row.name);
-                        }}
-                      >
-                        <DeleteOutlineRounded fontSize="small" />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                }
-              >
-                <ListItemText
-                  primary={
-                    <Typography
-                      variant="subtitle1"
-                      component="div"
-                      noWrap
-                      title={row.name}
-                    >
-                      {row.name}
-                    </Typography>
-                  }
-                  secondary={formatRowSecondary(row, t)}
-                  sx={{ pr: 6 }}
-                />
-              </ListItem>
-            ))
+                    <ListItemText
+                      primary={
+                        <Typography
+                          variant="subtitle1"
+                          component="div"
+                          noWrap
+                          title={row.name}
+                        >
+                          {row.name}
+                        </Typography>
+                      }
+                      secondary={formatRowSecondary(row, t)}
+                      sx={{ pr: 6 }}
+                    />
+                  </ListItem>
+                );
+              }}
+            />
           )}
         </List>
       </DialogContent>

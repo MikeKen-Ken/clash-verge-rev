@@ -1,6 +1,5 @@
 use serde_yaml_ng::{Mapping, Value};
 use smartstring::alias::String;
-use std::collections::HashSet;
 
 pub const HANDLE_FIELDS: [&str; 12] = [
     "mode",
@@ -32,31 +31,30 @@ pub fn use_lowercase(config: &Mapping) -> Mapping {
     ret
 }
 
-pub fn use_sort(config: Mapping) -> Mapping {
+pub fn use_sort(mut config: Mapping) -> Mapping {
     let mut ret = Mapping::new();
-    HANDLE_FIELDS.into_iter().for_each(|key| {
+    for key in HANDLE_FIELDS {
         let key = Value::from(key);
-        if let Some(value) = config.get(&key) {
-            ret.insert(key, value.clone());
+        if let Some(value) = config.remove(&key) {
+            ret.insert(key, value);
         }
-    });
+    }
 
-    let supported_keys: HashSet<&str> = HANDLE_FIELDS.into_iter().chain(DEFAULT_FIELDS).collect();
-
-    let config_keys: HashSet<&str> = config.keys().filter_map(|e| e.as_str()).collect();
-
-    config_keys.difference(&supported_keys).for_each(|&key| {
+    let mut tail = Vec::with_capacity(DEFAULT_FIELDS.len());
+    for key in DEFAULT_FIELDS {
         let key = Value::from(key);
-        if let Some(value) = config.get(&key) {
-            ret.insert(key, value.clone());
+        if let Some(value) = config.remove(&key) {
+            tail.push((key, value));
         }
-    });
-    DEFAULT_FIELDS.into_iter().for_each(|key| {
-        let key = Value::from(key);
-        if let Some(value) = config.get(&key) {
-            ret.insert(key, value.clone());
-        }
-    });
+    }
+
+    for (key, value) in config {
+        ret.insert(key, value);
+    }
+
+    for (key, value) in tail {
+        ret.insert(key, value);
+    }
 
     ret
 }

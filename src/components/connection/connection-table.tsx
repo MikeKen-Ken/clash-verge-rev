@@ -24,7 +24,8 @@ import {
 } from "./connection-column-manager";
 import { ConnectionTableRow } from "./connection-table-row";
 import {
-  compareConnectionField,
+  compareConnectionSortKeys,
+  getConnectionSortKey,
   rememberTableRowSnapshot,
   type ConnectionTableDisplayColumn,
   type ConnectionTableField,
@@ -127,6 +128,11 @@ export const ConnectionTable = (props: Props) => {
     },
   );
   const [sorting, setSorting] = useState<SortingState | null>(null);
+  const [resizingField, setResizingField] =
+    useState<ConnectionTableField | null>(null);
+  const [draftColumnWidths, setDraftColumnWidths] =
+    useState<ColumnSizingState | null>(null);
+  const draftWidthsRef = useRef<ColumnSizingState | null>(null);
   const snapshotCacheRef = useRef(
     new Map<string, ConnectionTableRowSnapshot>(),
   );
@@ -263,15 +269,16 @@ export const ConnectionTable = (props: Props) => {
 
   const displayColumns = useMemo<ConnectionTableDisplayColumn[]>(() => {
     const visibility = columnVisibilityModel ?? {};
+    const activeWidths = draftColumnWidths ?? columnWidths;
     return orderedColumns
       .filter((column) => visibility[column.field] !== false)
       .map((column) => ({
         field: column.field,
-        size: resolveColumnSize(column, columnWidths?.[column.field]),
+        size: resolveColumnSize(column, activeWidths?.[column.field]),
         minWidth: column.minWidth,
         align: column.align,
       }));
-  }, [columnVisibilityModel, columnWidths, orderedColumns]);
+  }, [columnVisibilityModel, columnWidths, draftColumnWidths, orderedColumns]);
 
   const tableWidth = useMemo(
     () => displayColumns.reduce((sum, column) => sum + column.size, 0),
@@ -288,17 +295,17 @@ export const ConnectionTable = (props: Props) => {
 
   const sortedConnections = useMemo(() => {
     if (!sorting) return connections;
-    const next = connections.slice();
-    next.sort((left, right) => {
-      const result = compareConnectionField(
-        sorting.id,
-        getSnapshot(left),
-        getSnapshot(right),
-      );
-      return sorting.desc ? -result : result;
+    const { id: sortField, desc } = sorting;
+    const keyed = connections.map((row) => ({
+      row,
+      key: getConnectionSortKey(sortField, row),
+    }));
+    keyed.sort((left, right) => {
+      const result = compareConnectionSortKeys(left.key, right.key);
+      return desc ? -result : result;
     });
-    return next;
-  }, [connections, getSnapshot, sorting]);
+    return keyed.map((entry) => entry.row);
+  }, [connections, sorting]);
 
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const rowVirtualizer = useVirtualizer({
@@ -374,20 +381,32 @@ export const ConnectionTable = (props: Props) => {
         column,
         resize.startSize + (clientX - resize.startX),
       );
-      setColumnWidths((prev) => ({
-        ...(prev ?? {}),
-        [resize.field]: nextSize,
-      }));
+      setDraftColumnWidths((prev) => {
+        const next = {
+          ...(prev ?? columnWidths ?? {}),
+          [resize.field]: nextSize,
+        };
+        draftWidthsRef.current = next;
+        return next;
+      });
     },
-    [orderedColumns, setColumnWidths],
+    [columnWidths, orderedColumns],
   );
 
   useEffect(() => {
+    if (!resizingField) return;
     const handleMouseMove = (event: globalThis.MouseEvent) => {
       applyColumnResize(event.clientX);
     };
     const handleMouseUp = () => {
       resizeStateRef.current = null;
+      const finalWidths = draftWidthsRef.current;
+      draftWidthsRef.current = null;
+      setDraftColumnWidths(null);
+      setResizingField(null);
+      if (finalWidths) {
+        setColumnWidths(finalWidths);
+      }
     };
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
@@ -395,7 +414,7 @@ export const ConnectionTable = (props: Props) => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [applyColumnResize]);
+  }, [applyColumnResize, resizingField, setColumnWidths]);
 
   return (
     <>
@@ -509,6 +528,7 @@ export const ConnectionTable = (props: Props) => {
                             startX: event.clientX,
                             startSize: column.size,
                           };
+                          setResizingField(column.field);
                         }}
                         sx={{
                           cursor: "col-resize",

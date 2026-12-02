@@ -1,6 +1,6 @@
 import { InboxRounded } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
-import { memo, useMemo } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 
 import { ProxyGroupHeader } from "./proxy-group-header";
 import { ProxyItem } from "./proxy-item";
@@ -55,6 +55,37 @@ const ProxyRenderInner = (props: RenderProps) => {
     [group.name, group.type, group.timeout, group.selectedTimeout, group.fixed],
   );
 
+  const miniClickCtxRef = useRef({
+    group,
+    proxyCol,
+    onChangeProxy,
+    getManualSelectionForGroup,
+  });
+  miniClickCtxRef.current = {
+    group,
+    proxyCol,
+    onChangeProxy,
+    getManualSelectionForGroup,
+  };
+
+  const handleMiniClick = useCallback((proxyName: string) => {
+    const {
+      group: currentGroup,
+      proxyCol: currentProxyCol,
+      onChangeProxy: currentOnChangeProxy,
+      getManualSelectionForGroup: currentGetManualSelection,
+    } = miniClickCtxRef.current;
+    const targetProxy = currentProxyCol?.find(
+      (candidate) => candidate?.name === proxyName,
+    );
+    if (!targetProxy) return;
+    const manualName = currentGetManualSelection?.(currentGroup.name);
+    const fixedName = currentGroup.fixed;
+    currentOnChangeProxy(currentGroup, targetProxy, {
+      isManualSelection: (fixedName ?? manualName) === proxyName,
+    });
+  }, []);
+
   const proxyColItemsMemo = useMemo(() => {
     if (type !== 4 || !proxyCol) return null;
 
@@ -78,11 +109,7 @@ const ProxyRenderInner = (props: RenderProps) => {
           selected={selectedName != null ? selectedName === name : false}
           showManualIcon={(fixedName ?? manualName) === name}
           showType={showProxyDetail}
-          onClick={() =>
-            onChangeProxy(group, proxyItem!, {
-              isManualSelection: (fixedName ?? manualName) === name,
-            })
-          }
+          onClick={handleMiniClick}
         />
       );
     });
@@ -90,10 +117,11 @@ const ProxyRenderInner = (props: RenderProps) => {
     type,
     proxyCol,
     item.key,
-    group,
+    group.name,
+    group.fixed,
     groupInfo,
     showProxyDetail,
-    onChangeProxy,
+    handleMiniClick,
     getSelectedForGroup,
     getDisplayNowForGroup,
     getManualSelectionForGroup,

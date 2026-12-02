@@ -3,7 +3,10 @@ use crate::{
     cmd::profile::{finish_profile_switch, patch_profiles_config_locked, try_begin_profile_switch},
     config::{
         Config, IProfiles, PrfItem, PrfOption,
-        profiles::{profiles_append_item_safe, profiles_delete_item_safe, profiles_draft_update_item_safe},
+        profiles::{
+            profiles_append_item_safe, profiles_delete_item_safe, profiles_draft_update_item_safe,
+            profiles_reorder_safe,
+        },
     },
     core::backup::WebDavClient,
     module::auto_backup::{AutoBackupManager, AutoBackupTrigger},
@@ -265,14 +268,34 @@ async fn rollback_imported_profile(uid: &String, file: &String) {
     }
 }
 
+async fn read_optional_file_string(path: &std::path::Path) -> std::io::Result<Option<std::string::String>> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 async fn restore_runtime_yaml_slot(
     uid: &String,
     previous: &PrfItem,
-    content: std::string::String,
+    content: Option<std::string::String>,
 ) -> anyhow::Result<()> {
     let mut previous = previous.clone();
-    previous.file_data = Some(content.into());
-    profiles_draft_update_item_safe(uid, &mut previous).await
+    let had_content = content.is_some();
+    previous.file_data = content.map(Into::into);
+    profiles_draft_update_item_safe(uid, &mut previous).await?;
+    if !had_content {
+        let file = previous.file.clone().unwrap_or_else(|| format!("{uid}.yaml").into());
+        if let Ok(directory) = dirs::app_profiles_dir() {
+            match tokio::fs::remove_file(directory.join(file.as_str())).await {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn rollback_error(error: impl std::fmt::Display, rollback: impl std::fmt::Display) -> String {
@@ -310,7 +333,7 @@ async fn overwrite_runtime_yaml_slot(
         .ok_or_else(|| String::from("Runtime YAML profile is missing a uid"))?;
     let file = existing.file.clone().unwrap_or_else(|| format!("{uid}.yaml").into());
     let profile_path = dirs::app_profiles_dir().stringify_err()?.join(file.as_str());
-    let previous_content = tokio::fs::read_to_string(&profile_path)
+    let previous_content = read_optional_file_string(&profile_path)
         .await
         .with_context(|| format!("failed to back up runtime YAML profile file \"{file}\""))
         .stringify_err()?;
@@ -366,26 +389,12 @@ async fn create_runtime_yaml_slot(
     };
 
     if let Err(error) = profiles_append_item_safe(&mut item).await {
-        Config::profiles().await.discard();
         remove_candidate_file(&file).await;
         return Err(error.to_string().into());
     }
 
     if let Some(first_uid) = first_local_uid {
-        Config::profiles().await.edit_draft(|profiles| {
-            let Some(items) = profiles.items.as_mut() else {
-                return;
-            };
-            let Some(source_index) = items.iter().position(|item| item.uid.as_ref() == Some(&uid)) else {
-                return;
-            };
-            let candidate = items.remove(source_index);
-            let target_index = items
-                .iter()
-                .position(|item| item.uid.as_ref() == Some(&first_uid))
-                .unwrap_or(0);
-            items.insert(target_index, candidate);
-        });
+        let _ = profiles_reorder_safe(&uid, &first_uid).await;
     }
 
     match activate_runtime_yaml_profile(switch_lock, uid.clone()).await {
@@ -448,7 +457,6 @@ async fn import_runtime_yaml_content(name: String, content: std::string::String,
             ..PrfItem::default()
         };
         if let Err(error) = profiles_append_item_safe(&mut item).await {
-            Config::profiles().await.discard();
             remove_candidate_file(&file).await;
             return Err(error.to_string().into());
         }
@@ -500,7 +508,6 @@ async fn upsert_runtime_yaml_all_slot_silent(content: std::string::String, activ
             ..PrfItem::default()
         };
         if let Err(error) = profiles_append_item_safe(&mut item).await {
-            Config::profiles().await.discard();
             remove_candidate_file(&file).await;
             return Err(error.to_string().into());
         }
@@ -600,7 +607,7 @@ pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
         .context("Runtime YAML is not valid UTF-8")
         .stringify_err()?;
 
-    let was_on_all_slot = {
+    let was_on_all_variant = {
         let profiles = Config::profiles().await.latest_arc();
         let current = profiles.get_current();
         profiles
@@ -609,7 +616,10 @@ pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
             .and_then(|items| {
                 current.and_then(|uid| items.iter().find(|item| item.uid.as_ref() == Some(uid)))
             })
-            .is_some_and(is_local_runtime_yaml_all_slot)
+            .is_some_and(|item| {
+                is_local_runtime_yaml_all_slot(item)
+                    || crate::cmd::runtime_yaml_publish::is_local_all_merge_profile(item)
+            })
     };
 
     let all_content = match get_remote_runtime_yaml_all_bytes().await.stringify_err()? {
@@ -623,12 +633,62 @@ pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
         None => None,
     };
 
-    let activate_all = was_on_all_slot && all_content.is_some();
+    let activate_all = was_on_all_variant && all_content.is_some();
+    let prev_primary_snapshot = if activate_all {
+        let profiles = Config::profiles().await.data_arc();
+        let items = profiles.items.as_deref().unwrap_or(&[]);
+        if let Some(uid) = find_runtime_yaml_slot(items, profiles.current.as_ref())
+            && let Some(item) = items.iter().find(|item| item.uid.as_ref() == Some(&uid)).cloned()
+        {
+            let file = item.file.clone().unwrap_or_else(|| format!("{uid}.yaml").into());
+            let path = dirs::app_profiles_dir().stringify_err()?.join(file.as_str());
+            let prev_content = read_optional_file_string(&path)
+                .await
+                .with_context(|| format!("failed to back up runtime YAML profile file \"{file}\""))
+                .stringify_err()?;
+            Some((uid, item, prev_content))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let primary_uid = import_runtime_yaml_content(SLOT_NAME.into(), content, !activate_all).await?;
     if let Some(all_text) = all_content {
-        let all_uid = upsert_runtime_yaml_all_slot_silent(all_text, activate_all).await?;
+        let all_uid = match upsert_runtime_yaml_all_slot_silent(all_text, activate_all).await {
+            Ok(uid) => uid,
+            Err(err) => {
+                if activate_all {
+                    match prev_primary_snapshot {
+                        Some((prev_uid, prev_item, prev_content)) => {
+                            if let Err(rollback) = restore_runtime_yaml_slot(&prev_uid, &prev_item, prev_content).await {
+                                return Err(rollback_error(err, rollback));
+                            }
+                        }
+                        None => {
+                            if let Err(rollback) = profiles_delete_item_safe(&primary_uid).await {
+                                return Err(rollback_error(err, rollback));
+                            }
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
         if activate_all {
             return Ok(all_uid);
+        }
+    } else {
+        let stale_all_uid = {
+            let profiles = Config::profiles().await.latest_arc();
+            profiles
+                .items
+                .as_ref()
+                .and_then(|items| find_runtime_yaml_all_slot(items, profiles.current.as_ref()))
+        };
+        if let Some(uid) = stale_all_uid {
+            let _ = crate::config::profiles_delete_item_safe(&uid).await;
         }
     }
     Ok(primary_uid)

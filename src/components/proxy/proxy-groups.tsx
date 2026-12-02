@@ -906,14 +906,9 @@ export const ProxyGroups = (props: Props) => {
       } catch (error) {
         delayTestFailed = true;
         console.error(`[ProxyGroups] 测试所有分组延迟出错`, error);
-        const nid = delayCheckingNoticeIdRef.current;
-        if (nid != null) {
-          updateNotice(
-            nid,
-            `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
-            0,
-          );
-        }
+        showNotice.error(
+          `${t("proxies.page.tooltips.delayCheck")}出错\n${error instanceof Error ? error.message : String(error)}`,
+        );
       } finally {
         delayManager.endBulkDelaySession();
         try {

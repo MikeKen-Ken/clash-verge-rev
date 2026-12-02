@@ -27,6 +27,7 @@ const MAX_CONSECUTIVE_FAILURES: u64 = 20;
 const MAX_THROUGHPUT_KBPS: u64 = 500_000;
 const MAX_THROUGHPUT_SAMPLES: u64 = 200;
 const THROUGHPUT_RETENTION_SECS: i64 = 30 * 86400;
+const MAX_FUTURE_TIMESTAMP_SKEW_SECS: i64 = 300;
 const REMOTE_ROOT: &str = "clash-connectivity-sync";
 const REMOTE_VERSION_DIR: &str = "clash-connectivity-sync/v2";
 const REMOTE_DEVICES_DIR: &str = "clash-connectivity-sync/v2/devices";
@@ -212,10 +213,20 @@ fn parse_local_stats_file(raw: &str) -> Result<StatsFile, Error> {
     Ok(file)
 }
 
+fn clamp_timestamp(ts: i64, now_unix: i64) -> i64 {
+    if ts <= 0 {
+        return 0;
+    }
+    if now_unix > 0 && ts > now_unix + MAX_FUTURE_TIMESTAMP_SKEW_SECS {
+        return now_unix;
+    }
+    ts
+}
+
 fn sanitize_throughput(tp: u64, tpn: u64, tpt: i64, now_unix: i64) -> (u64, u64, i64) {
     let tp = tp.min(MAX_THROUGHPUT_KBPS);
     let tpn = tpn.min(MAX_THROUGHPUT_SAMPLES);
-    let tpt = tpt.max(0);
+    let tpt = clamp_timestamp(tpt, now_unix);
     if tp == 0 || tpn == 0 || tpt == 0 || now_unix.saturating_sub(tpt) >= THROUGHPUT_RETENTION_SECS {
         (0, 0, 0)
     } else {
@@ -260,8 +271,8 @@ fn prune(data: &mut StatsData) {
                 && parsed <= max_day
                 && (counts.s > 0 || counts.f > 0 || counts.ds > 0 || counts.js > 0 || counts.jd > 0 || counts.jd2 > 0)
         });
-        entry.ls = entry.ls.max(0);
-        entry.lf = entry.lf.max(0);
+        entry.ls = clamp_timestamp(entry.ls, now_unix);
+        entry.lf = clamp_timestamp(entry.lf, now_unix);
         entry.cf = if entry.ls > entry.lf {
             0
         } else {
@@ -271,7 +282,7 @@ fn prune(data: &mut StatsData) {
         entry.tp = tp;
         entry.tpn = tpn;
         entry.tpt = tpt;
-        !entry.days.is_empty()
+        !entry.days.is_empty() || entry.tp > 0
     });
 }
 
@@ -301,15 +312,29 @@ fn subtract(current: &StatsData, imported: &StatsData) -> StatsData {
                 days.insert(day.clone(), own);
             }
         }
-        if !days.is_empty() {
-            let ls = entry.ls.max(0);
-            let lf = entry.lf.max(0);
-            let cf = if ls > lf {
-                0
-            } else {
-                entry.cf.min(MAX_CONSECUTIVE_FAILURES)
-            };
-            let (tp, tpn, tpt) = sanitize_throughput(entry.tp, entry.tpn, entry.tpt, now_unix);
+        let mut ls = clamp_timestamp(entry.ls, now_unix);
+        let mut lf = clamp_timestamp(entry.lf, now_unix);
+        let mut cf = if ls > lf {
+            0
+        } else {
+            entry.cf.min(MAX_CONSECUTIVE_FAILURES)
+        };
+        let (mut tp, mut tpn, mut tpt) = sanitize_throughput(entry.tp, entry.tpn, entry.tpt, now_unix);
+        if let Some(prev) = imported.get(proxy) {
+            if ls <= clamp_timestamp(prev.ls, now_unix) {
+                ls = 0;
+            }
+            if lf <= clamp_timestamp(prev.lf, now_unix) {
+                lf = 0;
+                cf = 0;
+            }
+            if tpt <= clamp_timestamp(prev.tpt, now_unix) {
+                tp = 0;
+                tpn = 0;
+                tpt = 0;
+            }
+        }
+        if !days.is_empty() || tp > 0 {
             result.insert(proxy.clone(), ProxyEntry { days, ls, lf, cf, tp, tpn, tpt });
         }
     }
@@ -425,7 +450,8 @@ async fn require_https_webdav() -> Result<(), Error> {
 
 pub async fn last_connectivity_sync_at() -> Result<i64, Error> {
     let _guard = sync_lock().lock().await;
-    Ok(load_state()?.last_sync_at)
+    let state = tokio::task::spawn_blocking(load_state).await.map_err(Error::from)??;
+    Ok(state.last_sync_at)
 }
 
 pub async fn merge_connectivity_statistics() -> Result<ConnectivitySyncResult, Error> {
