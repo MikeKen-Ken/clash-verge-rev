@@ -31,11 +31,13 @@ export function memberNamesFromGroupAll(
 export function orderedMemberNamesByConnectivity(
   names: string[],
   scoreContext?: ConnectivityScoreContext,
+  groupName?: string,
 ): string[] {
   return sortProxiesByConnectivity(
     names.filter(Boolean),
     (name) => name,
     scoreContext,
+    groupName,
   );
 }
 
@@ -121,6 +123,7 @@ export async function applyLiveConnectivityOrderToGroup(
     memberNames.filter(Boolean),
     (name) => name,
     scoreContext,
+    groupName,
   );
   if (sorted.length <= 1) {
     return true;
@@ -164,7 +167,11 @@ export async function applyStartupLiveConnectivityOrder(
   const scoreContext = buildConnectivityScoreContext();
   const orderedTargets = targets.map((group) => ({
     ...group,
-    members: orderedMemberNamesByConnectivity(group.members, scoreContext),
+    members: orderedMemberNamesByConnectivity(
+      group.members,
+      scoreContext,
+      group.name,
+    ),
   }));
   await applyLiveConnectivityOrderForGroups(
     orderedTargets,

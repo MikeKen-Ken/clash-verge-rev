@@ -218,6 +218,7 @@ export const useCloseAllWithDelayCheck = () => {
           const orderedNames = orderedMemberNamesByConnectivity(
             testableProxyNames,
             scoreContext,
+            group.name,
           );
           const earlyPicker =
             isAutoSelectGroupType(group.type) &&

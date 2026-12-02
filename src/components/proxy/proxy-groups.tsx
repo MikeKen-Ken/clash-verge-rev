@@ -735,6 +735,7 @@ export const ProxyGroups = (props: Props) => {
           const orderedNames = orderedMemberNamesByConnectivity(
             testableNames,
             scoreContext,
+            groupName,
           );
           const earlyPicker =
             isAutoSelectGroupType(group.type) &&

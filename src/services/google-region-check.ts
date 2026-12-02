@@ -128,7 +128,7 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   regionRegex: "",
   blockKeywords: "",
   autoCheckEnabled: true,
-  autoCheckIntervalHours: 24,
+  autoCheckIntervalHours: 6,
   autoApplyOnSchedule: true,
   probesPerNode: 2,
   quarantineDays: 7,
@@ -444,8 +444,7 @@ export function shouldRunScheduledGoogleCheck(params: {
   ) {
     return false;
   }
-  const intervalMs =
-    clampInt(params.intervalHours, 24, 1, 168) * 60 * 60 * 1000;
+  const intervalMs = clampInt(params.intervalHours, 6, 1, 168) * 60 * 60 * 1000;
   if (
     params.lastRunAtMs > 0 &&
     params.nowMs - params.lastRunAtMs < intervalMs
@@ -1283,6 +1282,8 @@ export async function runGoogleRegionCheck(
         saveGoogleNodeAllowlist(buildGoogleNodeAllowlistFromNodes(okNodes));
         await (options.applyMergedProfileFn ?? generateMergedProfile)();
         report.autoApplied = true;
+      } else if (triggeredBy === "manual") {
+        showNotice.error("本次未检测到通过的节点，已保留原有 Google 组白名单");
       }
     }
   }

@@ -721,7 +721,7 @@ test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule f
   assert.equal(def.concurrency, 4);
   assert.equal(def.targetCleanCount, 10);
   assert.equal(def.minCleanNodes, 5);
-  assert.equal(def.autoCheckIntervalHours, 24);
+  assert.equal(def.autoCheckIntervalHours, 6);
 
   const saved = checkMod.saveGoogleCheckConfig({
     probesPerNode: 99,

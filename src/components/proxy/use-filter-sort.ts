@@ -290,7 +290,12 @@ function sortProxies(
     if (!shouldApplyConnectivitySort(groupType)) {
       return proxies;
     }
-    return sortProxiesByConnectivity(proxies, (proxy) => proxy.name, scoreContext);
+    return sortProxiesByConnectivity(
+      proxies,
+      (proxy) => proxy.name,
+      scoreContext,
+      groupName,
+    );
   }
 
   const list = proxies.slice();

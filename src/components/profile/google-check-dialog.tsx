@@ -573,7 +573,7 @@ const GoogleCheckDialogBody = ({
   const nextAutoRunAt =
     configDraft.autoCheckEnabled && lastAutoRunAt > 0
       ? lastAutoRunAt +
-        Math.max(1, Math.round(configDraft.autoCheckIntervalHours || 24)) *
+        Math.max(1, Math.round(configDraft.autoCheckIntervalHours || 6)) *
           60 *
           60 *
           1000
@@ -597,6 +597,7 @@ const GoogleCheckDialogBody = ({
           {report?.finishedAt && !report.running && (
             <Typography variant="caption" color="text.secondary">
               {report.triggeredBy === "scheduled" ? "定时检测 · " : ""}
+              {report.autoApplied ? "已自动应用 · " : ""}
               {formatTimestamp(report.finishedAt)}
             </Typography>
           )}
@@ -777,7 +778,6 @@ const GoogleCheckDialogBody = ({
                       }
                     />
                   }
-                  disabled={!configDraft.autoCheckEnabled}
                   label="完成后自动更新 Google 组"
                 />
               </Stack>
@@ -1256,7 +1256,7 @@ const GoogleCheckDialogBody = ({
               : "尚未启用节点白名单"}
         </Typography>
         <Stack direction="row" spacing={1}>
-          {allowlistActive && (
+          {(allowlistActive || Boolean(report?.autoApplied)) && (
             <Button
               color="warning"
               disabled={applying || Boolean(report?.running)}

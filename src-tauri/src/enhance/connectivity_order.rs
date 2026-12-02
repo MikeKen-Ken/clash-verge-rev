@@ -10,11 +10,43 @@ use std::path::PathBuf;
 const STATS_FILE: &str = "proxy-connectivity-stats.json";
 const RETENTION_DAYS: i64 = 30;
 const DECAY_HALF_LIFE_DAYS: f64 = 3.0;
-const PRIOR_VIRTUAL_SAMPLES: f64 = 20.0;
+const PRIOR_VIRTUAL_SAMPLES: f64 = 12.0;
 const FALLBACK_DELAY_MS: f64 = 400.0;
+const PRIOR_MIN_DELAY_MS: f64 = 150.0;
+const PRIOR_MAX_DELAY_MS: f64 = 600.0;
 const SCORE_REFERENCE_DELAY_MS: f64 = 400.0;
+const JITTER_VIRTUAL_SAMPLES: f64 = 5.0;
+const JITTER_PENALTY_WEIGHT: f64 = 0.5;
+const JITTER_MAX_STDDEV_MS: f64 = 1000.0;
+const RECENT_FAILURE_HALF_LIFE_SECS: f64 = 7200.0;
+const RECENT_FAILURE_MAX_AGE_SECS: i64 = 86400;
+const RECENT_FAILURE_PENALTY_PER_STREAK_MS: f64 = 600.0;
+const RECENT_FAILURE_MAX_PENALTY_MS: f64 = 3000.0;
+const MAX_CONSECUTIVE_FAILURES: i64 = 20;
+const THROUGHPUT_MAX_KBPS: i64 = 500_000;
+const THROUGHPUT_MAX_SAMPLES: i64 = 200;
+const THROUGHPUT_STALE_RESET_SECS: i64 = 7 * 86400;
+const THROUGHPUT_RETENTION_SECS: i64 = 30 * 86400;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScoreProfile {
+    Default,
+    Google,
+    Download,
+}
+
+fn score_profile_for_group(group_name: &str) -> ScoreProfile {
+    let lower = group_name.to_ascii_lowercase();
+    if lower.contains("download") {
+        ScoreProfile::Download
+    } else if lower.contains("google") {
+        ScoreProfile::Google
+    } else {
+        ScoreProfile::Default
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct DayCounts {
     #[serde(default)]
     s: i64,
@@ -22,12 +54,30 @@ struct DayCounts {
     f: i64,
     #[serde(default)]
     ds: i64,
+    #[serde(default)]
+    js: i64,
+    #[serde(default)]
+    jd: i64,
+    #[serde(default)]
+    jd2: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct ProxyConnectivityEntry {
     #[serde(default)]
     days: HashMap<String, DayCounts>,
+    #[serde(default)]
+    ls: i64,
+    #[serde(default)]
+    lf: i64,
+    #[serde(default)]
+    cf: i64,
+    #[serde(default)]
+    tp: i64,
+    #[serde(default)]
+    tpn: i64,
+    #[serde(default)]
+    tpt: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +101,15 @@ struct WeightedStats {
     success: f64,
     failure: f64,
     delay_sum: f64,
+    jitter_count: f64,
+    jitter_delay_sum: f64,
+    jitter_delay_sq_sum: f64,
+    last_success_at: i64,
+    last_failure_at: i64,
+    consecutive_failures: i64,
+    throughput_kbps: i64,
+    throughput_samples: i64,
+    throughput_updated_at: i64,
 }
 
 fn cutoff_day(now: NaiveDate) -> NaiveDate {
@@ -87,6 +146,11 @@ fn sum_weighted_days(days: &HashMap<String, DayCounts>, today: NaiveDate) -> Wei
         stats.success += counts.s as f64 * weight;
         stats.failure += counts.f as f64 * weight;
         stats.delay_sum += counts.ds as f64 * weight;
+        if counts.js > 0 && counts.jd2 > 0 {
+            stats.jitter_count += counts.js as f64 * weight;
+            stats.jitter_delay_sum += counts.jd as f64 * weight;
+            stats.jitter_delay_sq_sum += counts.jd2 as f64 * weight;
+        }
     }
     stats
 }
@@ -127,7 +191,7 @@ fn load_weighted_connectivity_stats_from_dir(home: &PathBuf) -> HashMap<String, 
                         WeightedStats {
                             success: entry.success as f64,
                             failure: entry.failure as f64,
-                            delay_sum: 0.0,
+                            ..WeightedStats::default()
                         },
                     );
                 }
@@ -142,10 +206,25 @@ fn load_weighted_connectivity_stats_from_dir(home: &PathBuf) -> HashMap<String, 
     }
 
     let _cutoff = cutoff_day(today);
+    let now_sec = Local::now().timestamp();
     let mut out = HashMap::new();
     for (name, entry) in file.data {
-        let weighted = sum_weighted_days(&entry.days, today);
+        let mut weighted = sum_weighted_days(&entry.days, today);
         if weighted.success > 0.0 || weighted.failure > 0.0 {
+            let ls = entry.ls.max(0);
+            let lf = entry.lf.max(0);
+            weighted.last_success_at = ls;
+            weighted.last_failure_at = lf;
+            weighted.consecutive_failures = if ls > lf {
+                0
+            } else {
+                entry.cf.clamp(0, MAX_CONSECUTIVE_FAILURES)
+            };
+            if entry.tp > 0 && entry.tpn > 0 && entry.tpt > 0 && (now_sec - entry.tpt) < THROUGHPUT_RETENTION_SECS {
+                weighted.throughput_kbps = entry.tp.min(THROUGHPUT_MAX_KBPS);
+                weighted.throughput_samples = entry.tpn.min(THROUGHPUT_MAX_SAMPLES);
+                weighted.throughput_updated_at = entry.tpt;
+            }
             out.insert(name, weighted);
         }
     }
@@ -153,31 +232,126 @@ fn load_weighted_connectivity_stats_from_dir(home: &PathBuf) -> HashMap<String, 
 }
 
 fn compute_prior_effective_delay_ms(stats: &HashMap<String, WeightedStats>) -> f64 {
-    let mut total_delay = 0.0;
-    let mut total_trials = 0.0;
+    let mut avgs: Vec<f64> = Vec::with_capacity(stats.len());
     for entry in stats.values() {
-        total_delay += entry.delay_sum;
-        total_trials += weighted_trial_count(*entry);
+        if entry.success <= 0.0 {
+            continue;
+        }
+        let trials = weighted_trial_count(*entry);
+        if trials <= 0.0 {
+            continue;
+        }
+        let avg = entry.delay_sum / trials;
+        if avg.is_finite() && avg >= 0.0 {
+            avgs.push(avg);
+        }
     }
-    if total_trials <= 0.0 {
+    if avgs.is_empty() {
         return FALLBACK_DELAY_MS;
     }
-    let avg = total_delay / total_trials;
-    if !avg.is_finite() || avg < 0.0 {
-        FALLBACK_DELAY_MS
+    avgs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = avgs.len() / 2;
+    let median = if avgs.len() % 2 == 1 {
+        avgs[mid]
     } else {
-        avg
+        (avgs[mid - 1] + avgs[mid]) / 2.0
+    };
+    median.clamp(PRIOR_MIN_DELAY_MS, PRIOR_MAX_DELAY_MS)
+}
+
+fn compute_jitter_penalty_ms(stats: WeightedStats) -> f64 {
+    if stats.jitter_count < 2.0 || stats.jitter_delay_sq_sum <= 0.0 {
+        return 0.0;
+    }
+    let mean = stats.jitter_delay_sum / stats.jitter_count;
+    let variance = (stats.jitter_delay_sq_sum / stats.jitter_count - mean * mean).max(0.0);
+    let stddev = variance.sqrt();
+    if !stddev.is_finite() {
+        return 0.0;
+    }
+    let clamped = stddev.min(JITTER_MAX_STDDEV_MS);
+    let confidence = stats.jitter_count / (stats.jitter_count + JITTER_VIRTUAL_SAMPLES);
+    JITTER_PENALTY_WEIGHT * clamped * confidence
+}
+
+fn compute_recent_failure_penalty_ms(stats: WeightedStats, now_sec: i64) -> f64 {
+    if stats.consecutive_failures <= 0 || stats.last_failure_at <= 0 || stats.last_success_at > stats.last_failure_at {
+        return 0.0;
+    }
+    let age_sec = (now_sec - stats.last_failure_at).max(0);
+    if age_sec >= RECENT_FAILURE_MAX_AGE_SECS {
+        return 0.0;
+    }
+    let penalty = (stats.consecutive_failures as f64)
+        * RECENT_FAILURE_PENALTY_PER_STREAK_MS
+        * 0.5_f64.powf(age_sec as f64 / RECENT_FAILURE_HALF_LIFE_SECS);
+    penalty.min(RECENT_FAILURE_MAX_PENALTY_MS)
+}
+
+fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_sec: i64) -> f64 {
+    if stats.throughput_kbps <= 0 || stats.throughput_samples <= 0 || stats.throughput_updated_at <= 0 {
+        return 0.0;
+    }
+    let age_sec = (now_sec - stats.throughput_updated_at).max(0);
+    if age_sec >= THROUGHPUT_RETENTION_SECS {
+        return 0.0;
+    }
+    let freshness = 0.5_f64.powf(age_sec as f64 / THROUGHPUT_STALE_RESET_SECS as f64);
+    let sample_conf = stats.throughput_samples as f64 / (stats.throughput_samples as f64 + 2.0);
+    let w = freshness * sample_conf;
+    let tp = stats.throughput_kbps as f64;
+
+    match profile {
+        ScoreProfile::Download => {
+            if tp < 5120.0 {
+                500.0 * ((5120.0 - tp) / 5120.0) * w
+            } else {
+                let g = ((tp / 5120.0).log2() / 3.5).min(1.0);
+                -180.0 * g * w
+            }
+        }
+        ScoreProfile::Google => {
+            if tp < 4096.0 {
+                350.0 * ((4096.0 - tp) / 4096.0) * w
+            } else if tp > 8192.0 {
+                let bonus = ((tp / 8192.0).log2() / 3.0).min(1.0);
+                -40.0 * bonus * w
+            } else {
+                0.0
+            }
+        }
+        ScoreProfile::Default => {
+            if tp < 2048.0 {
+                250.0 * ((2048.0 - tp) / 2048.0) * w
+            } else {
+                0.0
+            }
+        }
     }
 }
 
-fn smoothed_effective_avg_delay(stats: WeightedStats, prior_delay_ms: f64) -> f64 {
+fn smoothed_effective_avg_delay_for_profile(
+    stats: WeightedStats,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    profile: ScoreProfile,
+) -> f64 {
     let trials = weighted_trial_count(stats);
     let prior = if prior_delay_ms.is_finite() && prior_delay_ms > 0.0 {
         prior_delay_ms
     } else {
         FALLBACK_DELAY_MS
     };
-    (stats.delay_sum + PRIOR_VIRTUAL_SAMPLES * prior) / (trials + PRIOR_VIRTUAL_SAMPLES)
+    let base = (stats.delay_sum + PRIOR_VIRTUAL_SAMPLES * prior) / (trials + PRIOR_VIRTUAL_SAMPLES);
+    let total = base
+        + compute_jitter_penalty_ms(stats)
+        + compute_recent_failure_penalty_ms(stats, now_sec)
+        + compute_throughput_delta_ms(stats, profile, now_sec);
+    total.max(10.0)
+}
+
+fn smoothed_effective_avg_delay(stats: WeightedStats, prior_delay_ms: f64, now_sec: i64) -> f64 {
+    smoothed_effective_avg_delay_for_profile(stats, prior_delay_ms, now_sec, ScoreProfile::Default)
 }
 
 fn connectivity_score_from_avg_delay(avg_delay_ms: f64) -> f64 {
@@ -187,8 +361,23 @@ fn connectivity_score_from_avg_delay(avg_delay_ms: f64) -> f64 {
     1.0 / (1.0 + avg_delay_ms / SCORE_REFERENCE_DELAY_MS)
 }
 
-fn penalized_delay_score(stats: WeightedStats, prior_delay_ms: f64) -> f64 {
-    let avg = smoothed_effective_avg_delay(stats, prior_delay_ms);
+fn penalized_delay_score(stats: WeightedStats, prior_delay_ms: f64, now_sec: i64) -> f64 {
+    let avg = smoothed_effective_avg_delay(stats, prior_delay_ms, now_sec);
+    connectivity_score_from_avg_delay(avg)
+}
+
+fn penalized_delay_score_for_group(
+    stats: WeightedStats,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+) -> f64 {
+    let avg = smoothed_effective_avg_delay_for_profile(
+        stats,
+        prior_delay_ms,
+        now_sec,
+        score_profile_for_group(group_name),
+    );
     connectivity_score_from_avg_delay(avg)
 }
 
@@ -196,6 +385,17 @@ fn sort_names_by_connectivity(
     names: &[String],
     stats: &HashMap<String, WeightedStats>,
     prior_delay_ms: f64,
+    now_sec: i64,
+) -> Vec<String> {
+    sort_names_by_connectivity_for_group(names, stats, prior_delay_ms, now_sec, "")
+}
+
+fn sort_names_by_connectivity_for_group(
+    names: &[String],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
 ) -> Vec<String> {
     if names.len() <= 1 {
         return names.to_vec();
@@ -206,7 +406,7 @@ fn sort_names_by_connectivity(
         .enumerate()
         .map(|(index, name)| {
             let entry = stats.get(name).copied().unwrap_or_default();
-            let score = penalized_delay_score(entry, prior_delay_ms);
+            let score = penalized_delay_score_for_group(entry, prior_delay_ms, now_sec, group_name);
             (index, score, name.clone())
         })
         .collect();
@@ -220,7 +420,12 @@ fn sort_names_by_connectivity(
     decorated.into_iter().map(|item| item.2).collect()
 }
 
-fn sort_proxy_mappings(proxies: &mut [Value], stats: &HashMap<String, WeightedStats>, prior_delay_ms: f64) {
+fn sort_proxy_mappings(
+    proxies: &mut [Value],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+) {
     if proxies.len() <= 1 {
         return;
     }
@@ -231,7 +436,7 @@ fn sort_proxy_mappings(proxies: &mut [Value], stats: &HashMap<String, WeightedSt
     if names.len() != proxies.len() {
         return;
     }
-    let sorted = sort_names_by_connectivity(&names, stats, prior_delay_ms);
+    let sorted = sort_names_by_connectivity(&names, stats, prior_delay_ms, now_sec);
     let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
     proxies.sort_by_key(|item| {
         item.as_mapping()
@@ -242,12 +447,18 @@ fn sort_proxy_mappings(proxies: &mut [Value], stats: &HashMap<String, WeightedSt
     });
 }
 
-fn sort_group_proxies_list(list: &mut [Value], stats: &HashMap<String, WeightedStats>, prior_delay_ms: f64) {
+fn sort_group_proxies_list(
+    list: &mut [Value],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+) {
     let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
     if names.len() != list.len() || names.len() <= 1 {
         return;
     }
-    let sorted = sort_names_by_connectivity(&names, stats, prior_delay_ms);
+    let sorted = sort_names_by_connectivity_for_group(&names, stats, prior_delay_ms, now_sec, group_name);
     let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
     list.sort_by_key(|v| {
         v.as_str()
@@ -270,16 +481,18 @@ fn group_type_is_auto_select(group_map: &Mapping) -> bool {
 fn apply_connectivity_proxy_order_inner(config: Mapping) -> Mapping {
     let stats = load_weighted_connectivity_stats();
     let prior_delay_ms = compute_prior_effective_delay_ms(&stats);
-    apply_connectivity_proxy_order_with_stats(config, &stats, prior_delay_ms)
+    let now_sec = Local::now().timestamp();
+    apply_connectivity_proxy_order_with_stats(config, &stats, prior_delay_ms, now_sec)
 }
 
 fn apply_connectivity_proxy_order_with_stats(
     mut config: Mapping,
     stats: &HashMap<String, WeightedStats>,
     prior_delay_ms: f64,
+    now_sec: i64,
 ) -> Mapping {
     if let Some(Value::Sequence(proxies)) = config.get_mut("proxies") {
-        sort_proxy_mappings(proxies, stats, prior_delay_ms);
+        sort_proxy_mappings(proxies, stats, prior_delay_ms, now_sec);
     }
 
     if let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups") {
@@ -292,8 +505,13 @@ fn apply_connectivity_proxy_order_with_stats(
             if !group_type_is_auto_select(group_map) {
                 continue;
             }
+            let group_name = group_map
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Some(Value::Sequence(list)) = group_map.get_mut("proxies") {
-                sort_group_proxies_list(list, stats, prior_delay_ms);
+                sort_group_proxies_list(list, stats, prior_delay_ms, now_sec, &group_name);
             }
         }
     }
@@ -428,21 +646,26 @@ mod tests {
     #[test]
     fn failure_penalty_raises_avg_delay() {
         let prior = 400.0;
+        let now_sec = 1_800_000_000;
         let mostly_fast = penalized_delay_score(
             WeightedStats {
                 success: 10.0,
                 failure: 0.0,
                 delay_sum: 10.0 * 200.0,
+                ..WeightedStats::default()
             },
             prior,
+            now_sec,
         );
         let with_failure = penalized_delay_score(
             WeightedStats {
                 success: 10.0,
                 failure: 1.0,
                 delay_sum: 10.0 * 200.0 + 5000.0,
+                ..WeightedStats::default()
             },
             prior,
+            now_sec,
         );
         assert!(mostly_fast > with_failure);
     }
@@ -457,6 +680,7 @@ mod tests {
                 success: 2.0,
                 failure: 8.0,
                 delay_sum: 2.0 * 200.0 + 8.0 * 5000.0,
+                ..WeightedStats::default()
             },
         );
         stats.insert(
@@ -465,10 +689,11 @@ mod tests {
                 success: 45.0,
                 failure: 2.0,
                 delay_sum: 45.0 * 200.0 + 2.0 * 5000.0,
+                ..WeightedStats::default()
             },
         );
         let prior = compute_prior_effective_delay_ms(&stats);
-        let sorted = sort_names_by_connectivity(&names, &stats, prior);
+        let sorted = sort_names_by_connectivity(&names, &stats, prior, 1_800_000_000);
         assert_eq!(sorted[0], "node-high");
         assert_eq!(sorted[1], "node-untested");
         assert_eq!(sorted[2], "node-low");
@@ -481,8 +706,10 @@ mod tests {
                 success: 1.0,
                 failure: 0.0,
                 delay_sum: 100.0,
+                ..WeightedStats::default()
             },
             400.0,
+            1_800_000_000,
         );
         assert!(avg > 100.0);
         assert!(avg < 400.0);
@@ -492,8 +719,8 @@ mod tests {
     fn older_day_counts_less_than_today() {
         let today = NaiveDate::from_ymd_opt(2026, 7, 5).unwrap();
         let mut days = HashMap::new();
-        days.insert("2026-07-05".into(), DayCounts { s: 10, f: 0, ds: 3000 });
-        days.insert("2026-07-02".into(), DayCounts { s: 10, f: 0, ds: 3000 });
+        days.insert("2026-07-05".into(), DayCounts { s: 10, f: 0, ds: 3000, ..DayCounts::default() });
+        days.insert("2026-07-02".into(), DayCounts { s: 10, f: 0, ds: 3000, ..DayCounts::default() });
         let weighted = sum_weighted_days(&days, today);
         assert!(weighted.success > 10.0);
         assert!(weighted.success < 20.0);
@@ -524,6 +751,7 @@ proxy-groups:
                 success: 20.0,
                 failure: 0.0,
                 delay_sum: 20.0 * 90.0,
+                ..WeightedStats::default()
             },
         );
         stats.insert(
@@ -532,6 +760,7 @@ proxy-groups:
                 success: 20.0,
                 failure: 0.0,
                 delay_sum: 20.0 * 90.0,
+                ..WeightedStats::default()
             },
         );
         stats.insert(
@@ -540,11 +769,12 @@ proxy-groups:
                 success: 20.0,
                 failure: 0.0,
                 delay_sum: 20.0 * 900.0,
+                ..WeightedStats::default()
             },
         );
         let prior = compute_prior_effective_delay_ms(&stats);
 
-        let sorted = apply_connectivity_proxy_order_with_stats(config, &stats, prior);
+        let sorted = apply_connectivity_proxy_order_with_stats(config, &stats, prior, 1_800_000_000);
         let groups = sorted
             .get("proxy-groups")
             .and_then(Value::as_sequence)
@@ -598,5 +828,142 @@ proxy-groups:
 
         let empty_disk = r#"{"v":2,"data":{}}"#;
         assert!(merge_legacy_stats_file_if_empty(empty_disk, stale_ui).unwrap().is_some());
+    }
+
+    #[test]
+    fn jitter_penalty_prefers_steady_node() {
+        let prior = 400.0;
+        let now_sec = 1_800_000_000;
+        let steady = penalized_delay_score(
+            WeightedStats {
+                success: 10.0,
+                delay_sum: 2200.0,
+                jitter_count: 10.0,
+                jitter_delay_sum: 2200.0,
+                jitter_delay_sq_sum: 10.0 * 220.0 * 220.0,
+                ..WeightedStats::default()
+            },
+            prior,
+            now_sec,
+        );
+        let jittery = penalized_delay_score(
+            WeightedStats {
+                success: 10.0,
+                delay_sum: 2200.0,
+                jitter_count: 10.0,
+                jitter_delay_sum: 2200.0,
+                jitter_delay_sq_sum: 5.0 * 80.0 * 80.0 + 5.0 * 360.0 * 360.0,
+                ..WeightedStats::default()
+            },
+            prior,
+            now_sec,
+        );
+        assert!(steady > jittery);
+    }
+
+    #[test]
+    fn recent_consecutive_failure_demotes_and_recovers() {
+        let prior = 300.0;
+        let now_sec = 1_800_000_000;
+        let failed = WeightedStats {
+            success: 50.0,
+            failure: 2.0,
+            delay_sum: 50.0 * 150.0 + 2.0 * 5000.0,
+            last_success_at: now_sec - 600,
+            last_failure_at: now_sec,
+            consecutive_failures: 2,
+            ..WeightedStats::default()
+        };
+        let mut recovered = failed;
+        recovered.last_success_at = now_sec + 10;
+
+        let avg_now = smoothed_effective_avg_delay(failed, prior, now_sec);
+        let avg_later = smoothed_effective_avg_delay(failed, prior, now_sec + 4 * 3600);
+        let avg_recovered = smoothed_effective_avg_delay(recovered, prior, now_sec + 20);
+        assert!(avg_later < avg_now);
+        assert!(avg_recovered < avg_now);
+    }
+
+    #[test]
+    fn median_prior_ignores_dead_nodes_and_clamps() {
+        let mut stats = HashMap::new();
+        stats.insert(
+            "dead".into(),
+            WeightedStats {
+                failure: 50.0,
+                delay_sum: 50.0 * 5000.0,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "fast".into(),
+            WeightedStats {
+                success: 10.0,
+                delay_sum: 800.0,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "mid".into(),
+            WeightedStats {
+                success: 10.0,
+                delay_sum: 2200.0,
+                ..WeightedStats::default()
+            },
+        );
+        assert!((compute_prior_effective_delay_ms(&stats) - 150.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn differentiated_throughput_scoring_by_group_profile() {
+        let now_sec = 1_800_000_000;
+        let mut stats = HashMap::new();
+        stats.insert(
+            "low-rtt-mid-pipe".into(),
+            WeightedStats {
+                success: 20.0,
+                delay_sum: 20.0 * 60.0,
+                throughput_kbps: 10_000,
+                throughput_samples: 5,
+                throughput_updated_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "high-rtt-big-pipe".into(),
+            WeightedStats {
+                success: 20.0,
+                delay_sum: 20.0 * 170.0,
+                throughput_kbps: 35_000,
+                throughput_samples: 5,
+                throughput_updated_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "low-rtt-throttled".into(),
+            WeightedStats {
+                success: 20.0,
+                delay_sum: 20.0 * 60.0,
+                throughput_kbps: 300,
+                throughput_samples: 5,
+                throughput_updated_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        let prior = 200.0;
+        let names = vec![
+            "low-rtt-throttled".into(),
+            "high-rtt-big-pipe".into(),
+            "low-rtt-mid-pipe".into(),
+        ];
+
+        let auto_sorted = sort_names_by_connectivity_for_group(&names, &stats, prior, now_sec, "Auto");
+        assert_eq!(auto_sorted[0], "low-rtt-mid-pipe");
+        assert_eq!(auto_sorted[2], "low-rtt-throttled");
+
+        let dl_sorted = sort_names_by_connectivity_for_group(&names, &stats, prior, now_sec, "Download-Auto");
+        assert_eq!(dl_sorted[0], "high-rtt-big-pipe");
+        assert_eq!(dl_sorted[2], "low-rtt-throttled");
     }
 }

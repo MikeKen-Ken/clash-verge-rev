@@ -17,13 +17,41 @@ export const CONNECTIVITY_RETENTION_DAYS = 30;
 /** 指数衰减半衰期（天）：age 天前的数据权重 = 0.5 ^ (age / halfLife) */
 export const CONNECTIVITY_DECAY_HALF_LIFE_DAYS = 3;
 /** 平滑平均有效延迟的虚拟样本数 k */
-export const CONNECTIVITY_PRIOR_VIRTUAL_SAMPLES = 20;
+export const CONNECTIVITY_PRIOR_VIRTUAL_SAMPLES = 12;
 /** 全局无实测时的默认先验延迟（ms） */
 export const CONNECTIVITY_FALLBACK_DELAY_MS = 400;
+/** 先验中位数下限（ms） */
+export const CONNECTIVITY_PRIOR_MIN_DELAY_MS = 150;
+/** 先验中位数上限（ms） */
+export const CONNECTIVITY_PRIOR_MAX_DELAY_MS = 600;
 /** 排序分参考延迟（ms）：avg = D0 时 score = 0.5 */
 export const CONNECTIVITY_SCORE_REFERENCE_DELAY_MS = 400;
-/** 失败按该次测速的 timeout 计惩罚；timeout 无效时用此默认值（ms） */
+/** 失败按固定惩罚延迟（ms）记账 */
 export const CONNECTIVITY_DEFAULT_PENALTY_DELAY_MS = 5000;
+/** 抖动样本虚拟数 */
+export const CONNECTIVITY_JITTER_VIRTUAL_SAMPLES = 5;
+/** 抖动惩罚系数 λ */
+export const CONNECTIVITY_JITTER_PENALTY_WEIGHT = 0.5;
+/** 抖动标准差截断上限（ms） */
+export const CONNECTIVITY_JITTER_MAX_STDDEV_MS = 1000;
+/** 近期连败快速降权半衰期（秒）：2 小时 */
+export const CONNECTIVITY_RECENT_FAILURE_HALF_LIFE_SECS = 7200;
+/** 近期连败快速降权最大生效窗口（秒）：24 小时 */
+export const CONNECTIVITY_RECENT_FAILURE_MAX_AGE_SECS = 86400;
+/** 每次连续失败的基础惩罚（ms） */
+export const CONNECTIVITY_RECENT_FAILURE_PENALTY_PER_STREAK_MS = 600;
+/** 近期连败快速降权惩罚上限（ms） */
+export const CONNECTIVITY_RECENT_FAILURE_MAX_PENALTY_MS = 3000;
+/** 连续失败计数上限 */
+export const CONNECTIVITY_MAX_CONSECUTIVE_FAILURES = 20;
+/** 被动吞吐估计上限（KB/s） */
+export const CONNECTIVITY_THROUGHPUT_MAX_KBPS = 500_000;
+/** 被动吞吐样本上限 */
+export const CONNECTIVITY_THROUGHPUT_MAX_SAMPLES = 200;
+/** 被动吞吐新鲜度半衰期（秒）：7 天 */
+export const CONNECTIVITY_THROUGHPUT_HALF_LIFE_SECS = 7 * 86400;
+/** 被动吞吐最大保留窗口（秒）：30 天 */
+export const CONNECTIVITY_THROUGHPUT_RETENTION_SECS = 30 * 86400;
 /** 面板展示分：有效延迟 ≤ 该值记 100 分（ms） */
 export const CONNECTIVITY_DISPLAY_SCORE_BEST_DELAY_MS = 50;
 /** 面板展示分：有效延迟 ≥ 该值记 0 分（ms），与最大测速 timeout 一致 */
@@ -36,11 +64,30 @@ interface DayCounts {
   s: number;
   f: number;
   ds?: number;
+  js?: number;
+  jd?: number;
+  jd2?: number;
 }
 
 interface ProxyConnectivityEntry {
   days: Record<string, DayCounts>;
   ls?: number;
+  lf?: number;
+  cf?: number;
+  tp?: number;
+  tpn?: number;
+  tpt?: number;
+}
+
+export type ConnectivityScoreProfile = "default" | "google" | "download";
+
+export function resolveConnectivityScoreProfile(
+  groupName?: string,
+): ConnectivityScoreProfile {
+  const lower = (groupName ?? "").toLowerCase();
+  if (lower.includes("download")) return "download";
+  if (lower.includes("google")) return "google";
+  return "default";
 }
 
 interface StatsFileV2 {
@@ -54,16 +101,25 @@ interface LegacyProxyConnectivityStats {
   failure: number;
 }
 
-/** 加权后的测速统计（s=成功次数，f=失败次数，delaySum=有效延迟总和） */
+/** 加权后的测速统计（s=成功次数，f=失败次数，delaySum=有效延迟总和，及抖动/近期连败/被动吞吐元数据） */
 export interface ProxyConnectivityStats {
   success: number;
   failure: number;
   delaySum: number;
+  jitterCount?: number;
+  jitterDelaySum?: number;
+  jitterDelaySqSum?: number;
+  lastSuccessAt?: number;
+  lastFailureAt?: number;
+  consecutiveFailures?: number;
+  throughputKbps?: number;
+  throughputSamples?: number;
+  throughputUpdatedAt?: number;
 }
 
 export interface ConnectivityScoreContext {
   priorDelayMs: number;
-  scoreFor: (proxyName: string) => number;
+  scoreFor: (proxyName: string, groupName?: string) => number;
 }
 
 let cachedStore: Record<string, ProxyConnectivityEntry> | null = null;
@@ -134,14 +190,29 @@ function sumWeightedDays(
   let success = 0;
   let failure = 0;
   let delaySum = 0;
+  let jitterCount = 0;
+  let jitterDelaySum = 0;
+  let jitterDelaySqSum = 0;
   for (const [day, counts] of Object.entries(days)) {
     const weight = connectivityDecayWeight(dayAgeInDays(day, now));
     if (weight <= 0) continue;
     success += (counts.s ?? 0) * weight;
     failure += (counts.f ?? 0) * weight;
     delaySum += (counts.ds ?? 0) * weight;
+    if ((counts.js ?? 0) > 0 && (counts.jd2 ?? 0) > 0) {
+      jitterCount += (counts.js ?? 0) * weight;
+      jitterDelaySum += (counts.jd ?? 0) * weight;
+      jitterDelaySqSum += (counts.jd2 ?? 0) * weight;
+    }
   }
-  return { success, failure, delaySum };
+  return {
+    success,
+    failure,
+    delaySum,
+    jitterCount,
+    jitterDelaySum,
+    jitterDelaySqSum,
+  };
 }
 
 function weightedTrialCount(stats: ProxyConnectivityStats): number {
@@ -181,7 +252,7 @@ function pruneEmptyProxyEntries(
     }
     if (Object.keys(days).length !== Object.keys(entry.days).length) {
       changed = true;
-      next[name] = retainLastSuccess({ days }, entry.ls);
+      next[name] = retainEntryMetadata({ days }, entry);
     } else {
       next[name] = entry;
     }
@@ -189,15 +260,32 @@ function pruneEmptyProxyEntries(
   return { store: next, changed };
 }
 
-function retainLastSuccess(
+function retainEntryMetadata(
   entry: ProxyConnectivityEntry,
-  lastSuccessAt: number | undefined,
+  source: ProxyConnectivityEntry,
 ): ProxyConnectivityEntry {
-  if (lastSuccessAt && lastSuccessAt > 0) {
-    return { ...entry, ls: lastSuccessAt };
+  const next: ProxyConnectivityEntry = { ...entry };
+  if (source.ls && source.ls > 0) {
+    next.ls = source.ls;
   }
-  const next = { ...entry };
-  delete next.ls;
+  if (source.lf && source.lf > 0) {
+    next.lf = source.lf;
+  }
+  if (source.cf && source.cf > 0 && (source.ls ?? 0) <= (source.lf ?? 0)) {
+    next.cf = Math.min(source.cf, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES);
+  }
+  if (
+    source.tp &&
+    source.tp > 0 &&
+    source.tpn &&
+    source.tpn > 0 &&
+    source.tpt &&
+    source.tpt > 0
+  ) {
+    next.tp = Math.min(source.tp, CONNECTIVITY_THROUGHPUT_MAX_KBPS);
+    next.tpn = Math.min(source.tpn, CONNECTIVITY_THROUGHPUT_MAX_SAMPLES);
+    next.tpt = source.tpt;
+  }
   return next;
 }
 
@@ -319,6 +407,36 @@ function parseStatsPayload(
   }
 }
 
+function sanitizeThroughputMeta(
+  entry: ProxyConnectivityEntry,
+  nowSec: number,
+): {
+  throughputKbps: number;
+  throughputSamples: number;
+  throughputUpdatedAt: number;
+} {
+  const tp = entry.tp ?? 0;
+  const tpn = entry.tpn ?? 0;
+  const tpt = entry.tpt ?? 0;
+  if (
+    tp <= 0 ||
+    tpn <= 0 ||
+    tpt <= 0 ||
+    nowSec - tpt >= CONNECTIVITY_THROUGHPUT_RETENTION_SECS
+  ) {
+    return {
+      throughputKbps: 0,
+      throughputSamples: 0,
+      throughputUpdatedAt: 0,
+    };
+  }
+  return {
+    throughputKbps: Math.min(tp, CONNECTIVITY_THROUGHPUT_MAX_KBPS),
+    throughputSamples: Math.min(tpn, CONNECTIVITY_THROUGHPUT_MAX_SAMPLES),
+    throughputUpdatedAt: tpt,
+  };
+}
+
 export function getConnectivityStats(
   proxyName: string,
 ): ProxyConnectivityStats {
@@ -326,7 +444,25 @@ export function getConnectivityStats(
   const store = loadStore();
   const entry = store[proxyName];
   if (!entry?.days) return { success: 0, failure: 0, delaySum: 0 };
-  return sumWeightedDays(entry.days, new Date());
+  const now = new Date();
+  const weighted = sumWeightedDays(entry.days, now);
+  const ls = entry.ls && entry.ls > 0 ? entry.ls : 0;
+  const lf = entry.lf && entry.lf > 0 ? entry.lf : 0;
+  const cf =
+    ls > lf
+      ? 0
+      : Math.max(
+          0,
+          Math.min(entry.cf ?? 0, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES),
+        );
+  const tpMeta = sanitizeThroughputMeta(entry, Math.floor(now.getTime() / 1000));
+  return {
+    ...weighted,
+    lastSuccessAt: ls,
+    lastFailureAt: lf,
+    consecutiveFailures: cf,
+    ...tpMeta,
+  };
 }
 
 export function getConnectivitySuccessCount(proxyName: string): number {
@@ -343,19 +479,62 @@ function collectWeightedStatsFromStore(
 } {
   const global = { success: 0, failure: 0, delaySum: 0 };
   const byProxy: Record<string, ProxyConnectivityStats> = {};
+  const nowSec = Math.floor(now.getTime() / 1000);
 
   for (const [name, entry] of Object.entries(store)) {
     if (!entry?.days) continue;
     if (allowedNames && !allowedNames.has(name)) continue;
     const weighted = sumWeightedDays(entry.days, now);
     if (weighted.success <= 0 && weighted.failure <= 0) continue;
-    byProxy[name] = weighted;
+    const ls = entry.ls && entry.ls > 0 ? entry.ls : 0;
+    const lf = entry.lf && entry.lf > 0 ? entry.lf : 0;
+    const cf =
+      ls > lf
+        ? 0
+        : Math.max(
+            0,
+            Math.min(entry.cf ?? 0, CONNECTIVITY_MAX_CONSECUTIVE_FAILURES),
+          );
+    const tpMeta = sanitizeThroughputMeta(entry, nowSec);
+    byProxy[name] = {
+      ...weighted,
+      lastSuccessAt: ls,
+      lastFailureAt: lf,
+      consecutiveFailures: cf,
+      ...tpMeta,
+    };
     global.success += weighted.success;
     global.failure += weighted.failure;
     global.delaySum += weighted.delaySum;
   }
 
   return { global, byProxy };
+}
+
+/** 基于有成功记录的节点有效延迟中位数计算先验，并钳位到 [150, 600] ms */
+export function computePriorEffectiveDelayMsFromProxies(
+  byProxy: Record<string, ProxyConnectivityStats> | ProxyConnectivityStats[],
+): number {
+  const list = Array.isArray(byProxy) ? byProxy : Object.values(byProxy);
+  const avgs: number[] = [];
+  for (const entry of list) {
+    if (!entry || entry.success <= 0) continue;
+    const trials = weightedTrialCount(entry);
+    if (trials <= 0) continue;
+    const avg = entry.delaySum / trials;
+    if (Number.isFinite(avg) && avg >= 0) {
+      avgs.push(avg);
+    }
+  }
+  if (avgs.length === 0) return CONNECTIVITY_FALLBACK_DELAY_MS;
+  avgs.sort((a, b) => a - b);
+  const mid = Math.floor(avgs.length / 2);
+  const median =
+    avgs.length % 2 === 1 ? avgs[mid] : (avgs[mid - 1] + avgs[mid]) / 2;
+  return Math.min(
+    CONNECTIVITY_PRIOR_MAX_DELAY_MS,
+    Math.max(CONNECTIVITY_PRIOR_MIN_DELAY_MS, median),
+  );
 }
 
 /** 全局加权平均有效延迟，无数据时用默认 400ms */
@@ -387,12 +566,12 @@ export function effectiveDelayMsFor(proxyName: string): number | null {
     effectiveDelayCache.store !== store ||
     effectiveDelayCache.dayKey !== dayKey
   ) {
-    const { global, byProxy } = collectWeightedStatsFromStore(store, now);
+    const { byProxy } = collectWeightedStatsFromStore(store, now);
     effectiveDelayCache = {
       store,
       dayKey,
       byProxy,
-      priorDelayMs: computePriorEffectiveDelayMs(global),
+      priorDelayMs: computePriorEffectiveDelayMsFromProxies(byProxy),
     };
   }
   const stats = effectiveDelayCache.byProxy[proxyName];
@@ -400,15 +579,88 @@ export function effectiveDelayMsFor(proxyName: string): number | null {
   const ms = computeSmoothedEffectiveAvgDelay(
     stats,
     effectiveDelayCache.priorDelayMs,
+    Math.floor(now.getTime() / 1000),
   );
   if (!Number.isFinite(ms) || ms < 0) return null;
   return Math.round(ms);
 }
 
-/** avg = (Wds + k × priorDelay) / (Wn + k) */
+export function computeJitterPenaltyMs(stats: ProxyConnectivityStats): number {
+  const jitterCount = stats.jitterCount ?? 0;
+  const jitterDelaySum = stats.jitterDelaySum ?? 0;
+  const jitterDelaySqSum = stats.jitterDelaySqSum ?? 0;
+  if (jitterCount < 2 || jitterDelaySqSum <= 0) return 0;
+  const mean = jitterDelaySum / jitterCount;
+  const variance = Math.max(0, jitterDelaySqSum / jitterCount - mean * mean);
+  const stddev = Math.sqrt(variance);
+  if (!Number.isFinite(stddev)) return 0;
+  const clamped = Math.min(CONNECTIVITY_JITTER_MAX_STDDEV_MS, stddev);
+  const confidence =
+    jitterCount / (jitterCount + CONNECTIVITY_JITTER_VIRTUAL_SAMPLES);
+  return CONNECTIVITY_JITTER_PENALTY_WEIGHT * clamped * confidence;
+}
+
+export function computeRecentFailurePenaltyMs(
+  stats: ProxyConnectivityStats,
+  nowSec = Math.floor(Date.now() / 1000),
+): number {
+  const cf = stats.consecutiveFailures ?? 0;
+  const lf = stats.lastFailureAt ?? 0;
+  const ls = stats.lastSuccessAt ?? 0;
+  if (cf <= 0 || lf <= 0 || ls > lf) return 0;
+  const ageSec = Math.max(0, nowSec - lf);
+  if (ageSec >= CONNECTIVITY_RECENT_FAILURE_MAX_AGE_SECS) return 0;
+  const penalty =
+    cf *
+    CONNECTIVITY_RECENT_FAILURE_PENALTY_PER_STREAK_MS *
+    0.5 ** (ageSec / CONNECTIVITY_RECENT_FAILURE_HALF_LIFE_SECS);
+  return Math.min(CONNECTIVITY_RECENT_FAILURE_MAX_PENALTY_MS, penalty);
+}
+
+export function computeThroughputDeltaMs(
+  stats: ProxyConnectivityStats,
+  profile: ConnectivityScoreProfile = "default",
+  nowSec = Math.floor(Date.now() / 1000),
+): number {
+  const tp = stats.throughputKbps ?? 0;
+  const tpn = stats.throughputSamples ?? 0;
+  const tpt = stats.throughputUpdatedAt ?? 0;
+  if (tp <= 0 || tpn <= 0 || tpt <= 0) return 0;
+  const ageSec = Math.max(0, nowSec - tpt);
+  if (ageSec >= CONNECTIVITY_THROUGHPUT_RETENTION_SECS) return 0;
+  const freshness = 0.5 ** (ageSec / CONNECTIVITY_THROUGHPUT_HALF_LIFE_SECS);
+  const sampleConf = tpn / (tpn + 2);
+  const w = freshness * sampleConf;
+
+  if (profile === "download") {
+    if (tp < 5120) {
+      return 500 * ((5120 - tp) / 5120) * w;
+    }
+    const gain = Math.min(1, Math.log2(tp / 5120) / 3.5);
+    return -180 * gain * w;
+  }
+  if (profile === "google") {
+    if (tp < 4096) {
+      return 350 * ((4096 - tp) / 4096) * w;
+    }
+    if (tp > 8192) {
+      const bonus = Math.min(1, Math.log2(tp / 8192) / 3);
+      return -40 * bonus * w;
+    }
+    return 0;
+  }
+  if (tp < 2048) {
+    return 250 * ((2048 - tp) / 2048) * w;
+  }
+  return 0;
+}
+
+/** avg = (Wds + k × priorDelay) / (Wn + k) + jitterPenalty + recentFailurePenalty + throughputDelta */
 export function computeSmoothedEffectiveAvgDelay(
   stats: ProxyConnectivityStats,
   priorDelayMs: number,
+  nowSec = Math.floor(Date.now() / 1000),
+  profile: ConnectivityScoreProfile = "default",
 ): number {
   const k = CONNECTIVITY_PRIOR_VIRTUAL_SAMPLES;
   const trials = weightedTrialCount(stats);
@@ -416,7 +668,13 @@ export function computeSmoothedEffectiveAvgDelay(
     Number.isFinite(priorDelayMs) && priorDelayMs > 0
       ? priorDelayMs
       : CONNECTIVITY_FALLBACK_DELAY_MS;
-  return (stats.delaySum + k * prior) / (trials + k);
+  const base = (stats.delaySum + k * prior) / (trials + k);
+  const total =
+    base +
+    computeJitterPenaltyMs(stats) +
+    computeRecentFailurePenaltyMs(stats, nowSec) +
+    computeThroughputDeltaMs(stats, profile, nowSec);
+  return Math.max(10, total);
 }
 
 /** score = 1 / (1 + avg / D0)，越高越靠前 */
@@ -451,25 +709,39 @@ export function computeConnectivityDisplayScore(avgDelayMs: number): number {
 export function computePenalizedDelayConnectivityScore(
   stats: ProxyConnectivityStats,
   priorDelayMs: number,
+  nowSec = Math.floor(Date.now() / 1000),
+  profile: ConnectivityScoreProfile = "default",
 ): number {
-  const avg = computeSmoothedEffectiveAvgDelay(stats, priorDelayMs);
+  const avg = computeSmoothedEffectiveAvgDelay(
+    stats,
+    priorDelayMs,
+    nowSec,
+    profile,
+  );
   return computeConnectivityScoreFromAvgDelay(avg);
 }
 
 /** 一次性构建排序上下文，避免批量排序时重复扫描 store */
 export function buildConnectivityScoreContext(): ConnectivityScoreContext {
-  const { global, byProxy } = collectWeightedStatsFromStore(loadStore());
-  const priorDelayMs = computePriorEffectiveDelayMs(global);
+  const now = new Date();
+  const { byProxy } = collectWeightedStatsFromStore(loadStore(), now);
+  const priorDelayMs = computePriorEffectiveDelayMsFromProxies(byProxy);
+  const nowSec = Math.floor(now.getTime() / 1000);
 
   return {
     priorDelayMs,
-    scoreFor: (proxyName: string) => {
+    scoreFor: (proxyName: string, groupName?: string) => {
       const stats = byProxy[proxyName] ?? {
         success: 0,
         failure: 0,
         delaySum: 0,
       };
-      return computePenalizedDelayConnectivityScore(stats, priorDelayMs);
+      return computePenalizedDelayConnectivityScore(
+        stats,
+        priorDelayMs,
+        nowSec,
+        resolveConnectivityScoreProfile(groupName),
+      );
     },
   };
 }
@@ -560,12 +832,10 @@ export function listConnectivityScoreRows(
 
   const store = loadStore();
   const allowed = new Set(proxyNames);
-  const { global, byProxy } = collectWeightedStatsFromStore(
-    store,
-    new Date(),
-    allowed,
-  );
-  const priorDelayMs = computePriorEffectiveDelayMs(global);
+  const now = new Date();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const { byProxy } = collectWeightedStatsFromStore(store, now, allowed);
+  const priorDelayMs = computePriorEffectiveDelayMsFromProxies(byProxy);
 
   const keyed = proxyNames.map((name, index) => {
     const stats = byProxy[name] ?? { success: 0, failure: 0, delaySum: 0 };
@@ -573,6 +843,7 @@ export function listConnectivityScoreRows(
     const effectiveAvgDelayMs = computeSmoothedEffectiveAvgDelay(
       stats,
       priorDelayMs,
+      nowSec,
     );
     const lastSuccessAt = store[name]?.ls;
     return {

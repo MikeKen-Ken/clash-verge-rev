@@ -23,6 +23,10 @@ const STORE_VERSION: u8 = 2;
 const RETENTION_DAYS: i64 = 30;
 const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SAFE_COUNT: u64 = 9_007_199_254_740_991;
+const MAX_CONSECUTIVE_FAILURES: u64 = 20;
+const MAX_THROUGHPUT_KBPS: u64 = 500_000;
+const MAX_THROUGHPUT_SAMPLES: u64 = 200;
+const THROUGHPUT_RETENTION_SECS: i64 = 30 * 86400;
 const REMOTE_ROOT: &str = "clash-connectivity-sync";
 const REMOTE_VERSION_DIR: &str = "clash-connectivity-sync/v2";
 const REMOTE_DEVICES_DIR: &str = "clash-connectivity-sync/v2/devices";
@@ -41,6 +45,12 @@ struct DayCounts {
     f: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     ds: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    js: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    jd: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    jd2: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -57,6 +67,16 @@ struct ProxyEntry {
     days: HashMap<String, DayCounts>,
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     ls: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    lf: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    cf: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tp: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tpn: u64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    tpt: i64,
 }
 
 type StatsData = HashMap<String, ProxyEntry>;
@@ -192,17 +212,65 @@ fn parse_local_stats_file(raw: &str) -> Result<StatsFile, Error> {
     Ok(file)
 }
 
+fn sanitize_throughput(tp: u64, tpn: u64, tpt: i64, now_unix: i64) -> (u64, u64, i64) {
+    let tp = tp.min(MAX_THROUGHPUT_KBPS);
+    let tpn = tpn.min(MAX_THROUGHPUT_SAMPLES);
+    let tpt = tpt.max(0);
+    if tp == 0 || tpn == 0 || tpt == 0 || now_unix.saturating_sub(tpt) >= THROUGHPUT_RETENTION_SECS {
+        (0, 0, 0)
+    } else {
+        (tp, tpn, tpt)
+    }
+}
+
+fn pick_newer_throughput(
+    cur: (u64, u64, i64),
+    next: (u64, u64, i64),
+) -> (u64, u64, i64) {
+    if next.2 > cur.2 {
+        next
+    } else if next.2 < cur.2 {
+        cur
+    } else if next.0 > cur.0 {
+        next
+    } else if next.0 == cur.0 && next.1 > cur.1 {
+        next
+    } else {
+        cur
+    }
+}
+
 fn prune(data: &mut StatsData) {
     let today = Local::now().date_naive();
     let cutoff = today - Duration::days(RETENTION_DAYS - 1);
     let max_day = today + Duration::days(1);
+    let now_unix = Local::now().timestamp();
     data.retain(|_, entry| {
         entry.days.retain(|day, counts| {
             let Ok(parsed) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
                 return false;
             };
-            parsed >= cutoff && parsed <= max_day && (counts.s > 0 || counts.f > 0 || counts.ds > 0)
+            counts.s = counts.s.min(MAX_SAFE_COUNT);
+            counts.f = counts.f.min(MAX_SAFE_COUNT);
+            counts.ds = counts.ds.min(MAX_SAFE_COUNT);
+            counts.js = counts.js.min(MAX_SAFE_COUNT);
+            counts.jd = counts.jd.min(MAX_SAFE_COUNT);
+            counts.jd2 = counts.jd2.min(MAX_SAFE_COUNT);
+            parsed >= cutoff
+                && parsed <= max_day
+                && (counts.s > 0 || counts.f > 0 || counts.ds > 0 || counts.js > 0 || counts.jd > 0 || counts.jd2 > 0)
         });
+        entry.ls = entry.ls.max(0);
+        entry.lf = entry.lf.max(0);
+        entry.cf = if entry.ls > entry.lf {
+            0
+        } else {
+            entry.cf.min(MAX_CONSECUTIVE_FAILURES)
+        };
+        let (tp, tpn, tpt) = sanitize_throughput(entry.tp, entry.tpn, entry.tpt, now_unix);
+        entry.tp = tp;
+        entry.tpn = tpn;
+        entry.tpt = tpt;
         !entry.days.is_empty()
     });
 }
@@ -216,6 +284,7 @@ fn count_at(data: &StatsData, proxy: &str, day: &str) -> DayCounts {
 
 fn subtract(current: &StatsData, imported: &StatsData) -> StatsData {
     let mut result = StatsData::new();
+    let now_unix = Local::now().timestamp();
     for (proxy, entry) in current {
         let mut days = HashMap::new();
         for (day, counts) in &entry.days {
@@ -224,25 +293,31 @@ fn subtract(current: &StatsData, imported: &StatsData) -> StatsData {
                 s: counts.s.saturating_sub(previous.s),
                 f: counts.f.saturating_sub(previous.f),
                 ds: counts.ds.saturating_sub(previous.ds),
+                js: counts.js.saturating_sub(previous.js),
+                jd: counts.jd.saturating_sub(previous.jd),
+                jd2: counts.jd2.saturating_sub(previous.jd2),
             };
-            if own.s > 0 || own.f > 0 || own.ds > 0 {
+            if own.s > 0 || own.f > 0 || own.ds > 0 || own.js > 0 || own.jd > 0 || own.jd2 > 0 {
                 days.insert(day.clone(), own);
             }
         }
         if !days.is_empty() {
-            result.insert(
-                proxy.clone(),
-                ProxyEntry {
-                    days,
-                    ls: entry.ls.max(0),
-                },
-            );
+            let ls = entry.ls.max(0);
+            let lf = entry.lf.max(0);
+            let cf = if ls > lf {
+                0
+            } else {
+                entry.cf.min(MAX_CONSECUTIVE_FAILURES)
+            };
+            let (tp, tpn, tpt) = sanitize_throughput(entry.tp, entry.tpn, entry.tpt, now_unix);
+            result.insert(proxy.clone(), ProxyEntry { days, ls, lf, cf, tp, tpn, tpt });
         }
     }
     result
 }
 
 fn add_into(target: &mut StatsData, source: &StatsData) {
+    let now_unix = Local::now().timestamp();
     for (proxy, entry) in source {
         let target_entry = target.entry(proxy.clone()).or_default();
         for (day, counts) in &entry.days {
@@ -250,8 +325,32 @@ fn add_into(target: &mut StatsData, source: &StatsData) {
             total.s = total.s.saturating_add(counts.s).min(MAX_SAFE_COUNT);
             total.f = total.f.saturating_add(counts.f).min(MAX_SAFE_COUNT);
             total.ds = total.ds.saturating_add(counts.ds).min(MAX_SAFE_COUNT);
+            total.js = total.js.saturating_add(counts.js).min(MAX_SAFE_COUNT);
+            total.jd = total.jd.saturating_add(counts.jd).min(MAX_SAFE_COUNT);
+            total.jd2 = total.jd2.saturating_add(counts.jd2).min(MAX_SAFE_COUNT);
         }
         target_entry.ls = target_entry.ls.max(0).max(entry.ls.max(0));
+        let prev_lf = target_entry.lf.max(0);
+        let entry_lf = entry.lf.max(0);
+        let entry_cf = entry.cf.min(MAX_CONSECUTIVE_FAILURES);
+        if entry_lf > prev_lf {
+            target_entry.lf = entry_lf;
+            target_entry.cf = entry_cf;
+        } else if entry_lf == prev_lf && entry_cf > target_entry.cf {
+            target_entry.lf = prev_lf;
+            target_entry.cf = entry_cf;
+        } else {
+            target_entry.lf = prev_lf;
+        }
+        if target_entry.ls > target_entry.lf {
+            target_entry.cf = 0;
+        }
+        let cur_tp = sanitize_throughput(target_entry.tp, target_entry.tpn, target_entry.tpt, now_unix);
+        let next_tp = sanitize_throughput(entry.tp, entry.tpn, entry.tpt, now_unix);
+        let (tp, tpn, tpt) = pick_newer_throughput(cur_tp, next_tp);
+        target_entry.tp = tp;
+        target_entry.tpn = tpn;
+        target_entry.tpt = tpt;
     }
 }
 
@@ -627,9 +726,10 @@ mod tests {
                         s: success,
                         f: failure,
                         ds: 100,
+                        ..DayCounts::default()
                     },
                 )]),
-                ls: 0,
+                ..ProxyEntry::default()
             },
         )])
     }
@@ -1015,14 +1115,87 @@ mod tests {
             "node".to_string(),
             ProxyEntry {
                 days: HashMap::from([
-                    (tomorrow.clone(), DayCounts { s: 2, f: 0, ds: 200 }),
-                    (two_days_ahead.clone(), DayCounts { s: 4, f: 0, ds: 400 }),
+                    (tomorrow.clone(), DayCounts { s: 2, f: 0, ds: 200, ..DayCounts::default() }),
+                    (two_days_ahead.clone(), DayCounts { s: 4, f: 0, ds: 400, ..DayCounts::default() }),
                 ]),
-                ls: 0,
+                ..ProxyEntry::default()
             },
         )]);
         prune(&mut stats);
         assert!(stats["node"].days.contains_key(&tomorrow));
         assert!(!stats["node"].days.contains_key(&two_days_ahead));
+    }
+
+    #[test]
+    fn add_into_and_subtract_preserve_jitter_and_clear_cf_on_newer_success() {
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let left = StatsData::from([(
+            "node".to_string(),
+            ProxyEntry {
+                days: HashMap::from([(
+                    day.clone(),
+                    DayCounts { s: 1, f: 2, ds: 10100, js: 1, jd: 100, jd2: 10000 },
+                )]),
+                ls: 100,
+                lf: 200,
+                cf: 2,
+                ..ProxyEntry::default()
+            },
+        )]);
+        let right = StatsData::from([(
+            "node".to_string(),
+            ProxyEntry {
+                days: HashMap::from([(
+                    day.clone(),
+                    DayCounts { s: 2, f: 0, ds: 400, js: 2, jd: 400, jd2: 80000 },
+                )]),
+                ls: 300,
+                lf: 150,
+                cf: 0,
+                ..ProxyEntry::default()
+            },
+        )]);
+        let mut merged = StatsData::new();
+        add_into(&mut merged, &left);
+        add_into(&mut merged, &right);
+        let entry = &merged["node"];
+        assert_eq!((entry.ls, entry.lf, entry.cf), (300, 200, 0));
+        assert_eq!((entry.days[&day].js, entry.days[&day].jd, entry.days[&day].jd2), (3, 500, 90000));
+        let own = subtract(&merged, &left);
+        assert_eq!((own["node"].days[&day].js, own["node"].days[&day].jd2), (2, 80000));
+    }
+
+    #[test]
+    fn add_into_picks_newest_throughput_and_prune_expires_stale() {
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let now_unix = Local::now().timestamp();
+        let older = StatsData::from([(
+            "pipe".to_string(),
+            ProxyEntry {
+                days: HashMap::from([(day.clone(), DayCounts { s: 2, f: 0, ds: 160, ..DayCounts::default() })]),
+                tp: 2500,
+                tpn: 4,
+                tpt: now_unix - 200,
+                ..ProxyEntry::default()
+            },
+        )]);
+        let newer = StatsData::from([(
+            "pipe".to_string(),
+            ProxyEntry {
+                days: HashMap::from([(day.clone(), DayCounts { s: 3, f: 0, ds: 240, ..DayCounts::default() })]),
+                tp: 32000,
+                tpn: 3,
+                tpt: now_unix,
+                ..ProxyEntry::default()
+            },
+        )]);
+        let mut merged = StatsData::new();
+        add_into(&mut merged, &older);
+        add_into(&mut merged, &newer);
+        assert_eq!((merged["pipe"].tp, merged["pipe"].tpn), (32000, 3));
+
+        merged.get_mut("pipe").unwrap().tpt = now_unix - 31 * 86400;
+        prune(&mut merged);
+        assert_eq!((merged["pipe"].tp, merged["pipe"].tpn, merged["pipe"].tpt), (0, 0, 0));
     }
 }

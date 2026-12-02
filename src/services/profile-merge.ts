@@ -778,12 +778,18 @@ export const buildMergedYamlVariant = (
   const firstNodeGroup =
     firstNodeIndex >= 0 ? profileGroups[firstNodeIndex] : undefined;
   if (firstNodeGroup && typeof firstNodeGroup === "object") {
-    firstNodeGroup.proxies = filterProxyNamesForGroup(
+    const firstNames = filterProxyNamesForGroup(
       "Auto",
       proxies,
       groupInclusion,
       null,
       groupRegionFilter,
+    );
+    firstNodeGroup.proxies = sortProxiesByConnectivity(
+      firstNames,
+      (name) => name,
+      undefined,
+      typeof firstNodeGroup.name === "string" ? firstNodeGroup.name : "Auto",
     );
   }
 
@@ -824,12 +830,18 @@ export const buildMergedYamlVariant = (
       groupName === DOWNLOAD_AUTO_GROUP_NAME && downloadPoolProxies
         ? downloadPoolProxies
         : proxies;
-    const groupProxyNames = filterProxyNamesForGroup(
+    const rawGroupProxyNames = filterProxyNamesForGroup(
       groupName,
       groupPool,
       groupInclusion,
       googleAllowlist,
       groupRegionFilter,
+    );
+    const groupProxyNames = sortProxiesByConnectivity(
+      rawGroupProxyNames,
+      (name) => name,
+      undefined,
+      groupName,
     );
     if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
       for (const name of groupProxyNames) {

@@ -80,6 +80,7 @@ import {
 import { showNotice } from "@/services/notice-service";
 import {
   getGoogleCheckReport,
+  loadGoogleCheckConfig,
   runGoogleRegionCheck,
 } from "@/services/google-region-check";
 import {
@@ -352,12 +353,14 @@ const ProfilePage = () => {
         setGoogleCheckDialogOpen(true);
         return;
       }
+      const { autoApplyOnSchedule } = loadGoogleCheckConfig();
       void runGoogleRegionCheck({
         triggeredBy: "manual",
         onlyRetestFailedOrUntested: opts?.onlyRetestFailedOrUntested,
+        autoApply: autoApplyOnSchedule,
       })
         .then((report) => {
-          if (!report.aborted) {
+          if (!report.aborted && !report.autoApplied) {
             setGoogleCheckDialogOpen(true);
           }
         })

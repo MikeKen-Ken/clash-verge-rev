@@ -295,6 +295,7 @@ export const AppDataProvider = ({
               const orderedNames = orderedMemberNamesByConnectivity(
                 names,
                 scoreContext,
+                g.name,
               );
               const picker = createDelayTestEarlyPicker({
                 groupName: g.name,

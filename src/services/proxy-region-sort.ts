@@ -565,6 +565,7 @@ export function sortProxiesByConnectivity<T>(
   items: T[],
   getName: (item: T) => string,
   scoreContext?: ConnectivityScoreContext,
+  groupName?: string,
 ): T[] {
   if (items.length <= 1) return items;
 
@@ -572,7 +573,7 @@ export function sortProxiesByConnectivity<T>(
   const decorated = items.map((item, originalIndex) => ({
     item,
     originalIndex,
-    score: context.scoreFor(getName(item)),
+    score: context.scoreFor(getName(item), groupName),
   }));
 
   decorated.sort((a, b) => {
@@ -590,10 +591,11 @@ export function compareProxyNamesByConnectivity(
   originalIndexA: number,
   originalIndexB: number,
   scoreContext?: ConnectivityScoreContext,
+  groupName?: string,
 ): number {
   const context = scoreContext ?? buildConnectivityScoreContext();
-  const scoreA = context.scoreFor(nameA);
-  const scoreB = context.scoreFor(nameB);
+  const scoreA = context.scoreFor(nameA, groupName);
+  const scoreB = context.scoreFor(nameB, groupName);
   if (scoreA !== scoreB) return scoreB - scoreA;
   return originalIndexA - originalIndexB;
 }
