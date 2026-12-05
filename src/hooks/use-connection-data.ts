@@ -3,6 +3,7 @@ import { mutate } from "swr";
 import { MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
 import {
+  flushConnectionPersist,
   getClosedConnectionsFromStorage,
   getConnectionSnapshot,
   setClosedConnectionsInStorage,
@@ -363,7 +364,8 @@ export const useConnectionData = () => {
   const { response, refresh, subscriptionCacheKey } =
     useMihomoWsSubscription<ConnectionMonitorData>({
       storageKey: "mihomo_connection_date",
-      buildSubscriptKey: (date) => `getClashConnection-${date}`,
+      buildSubscriptKey: (date) =>
+        visible ? `getClashConnection-${date}` : null,
       fallbackData: latestStableConnData,
       connect: () => MihomoWebSocket.connect_connections(),
       keepPreviousData: false,
@@ -406,7 +408,7 @@ export const useConnectionData = () => {
               }
 
               const staleSpeedDelta =
-                lastSnapshotAtMs !== null && now - lastSnapshotAtMs > 2_000;
+                lastSnapshotAtMs === null || now - lastSnapshotAtMs > 2_000;
               lastSnapshotAtMs = now;
 
               const merged = normalizeTotals(
@@ -467,8 +469,14 @@ export const useConnectionData = () => {
       },
     });
 
+  const prevVisibleRef = useRef(visible);
+
   useEffect(() => {
-    if (visible) {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (wasVisible && !visible) {
+      void flushConnectionPersist();
+    } else if (!wasVisible && visible) {
       flushNowRef.current?.();
     }
   }, [visible]);
@@ -575,7 +583,7 @@ export const useConnectionData = () => {
   // 有连接数据时调度完整快照落盘（IndexedDB 侧节流，避免每秒写入数十 MB）
   useEffect(() => {
     const data = response.data;
-    if (!data) return;
+    if (!data || !visibleRef.current || data === latestStableConnData) return;
     latestStableConnData = data;
     if (
       data.activeConnections?.length > 0 ||

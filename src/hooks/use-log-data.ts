@@ -132,7 +132,7 @@ function mergeSnapshotIntoCurrent(
   return clampLogs([...prefix, ...cur]);
 }
 
-export const useLogData = (isActive = true) => {
+export const useLogData = (isActive = true, isWindowVisible = true) => {
   const [clashLog] = useClashLog();
   const enableLog = clashLog.enable;
   const logLevel = clashLog.logLevel;
@@ -148,7 +148,8 @@ export const useLogData = (isActive = true) => {
     ILogItem[]
   >({
     storageKey: "mihomo_logs_date",
-    buildSubscriptKey: (date) => (enableLog ? `getClashLog-${date}` : null),
+    buildSubscriptKey: (date) =>
+      enableLog && isWindowVisible ? `getClashLog-${date}` : null,
     fallbackData: EMPTY_LOG_FALLBACK,
     keepPreviousData: !clearedWhilePaused,
     connect: () => MihomoWebSocket.connect_logs(logLevel),

@@ -6,7 +6,9 @@ use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::time::Duration;
-use tauri::{Manager as _, WebviewWindow, Wry};
+use tauri::{Emitter as _, Manager as _, WebviewWindow, Wry};
+
+pub const WINDOW_VISIBILITY_EVENT: &str = "verge://window-visibility";
 
 /// 窗口操作结果
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,12 +178,23 @@ impl WindowManager {
         }
     }
 
+    pub fn emit_window_visibility(window: &WebviewWindow<Wry>, visible: bool) {
+        if let Err(err) = window.emit(WINDOW_VISIBILITY_EVENT, visible) {
+            logging!(
+                debug,
+                Type::Window,
+                "Failed to emit window visibility ({visible}): {err}"
+            );
+        }
+    }
+
     // 隐藏主窗口
     fn hide_main_window() -> WindowOperationResult {
         logging!(info, Type::Window, "窗口可见，将隐藏窗口");
         if let Some(window) = Self::get_main_window() {
             match window.hide() {
                 Ok(_) => {
+                    Self::emit_window_visibility(&window, false);
                     logging!(info, Type::Window, "窗口已成功隐藏");
                     WindowOperationResult::Hidden
                 }
@@ -224,9 +237,12 @@ impl WindowManager {
         }
 
         // 2. 显示窗口
-        if let Err(e) = window.show() {
-            logging!(warn, Type::Window, "显示窗口失败: {}", e);
-            operations_successful = false;
+        match window.show() {
+            Ok(_) => Self::emit_window_visibility(window, true),
+            Err(e) => {
+                logging!(warn, Type::Window, "显示窗口失败: {}", e);
+                operations_successful = false;
+            }
         }
 
         // 3. 设置焦点

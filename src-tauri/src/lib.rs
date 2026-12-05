@@ -360,8 +360,10 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = api {
                 crate::utils::server::exit_if_window_is_stuck();
                 api.prevent_close();
-                if let Some(window) = core::handle::Handle::get_window() {
-                    let _ = window.hide();
+                if let Some(window) = core::handle::Handle::get_window()
+                    && window.hide().is_ok()
+                {
+                    crate::utils::window_manager::WindowManager::emit_window_visibility(&window, false);
                 }
             }
         }
@@ -371,6 +373,9 @@ pub fn run() {
                 let is_enable_global_hotkey = Config::verge().await.data_arc().enable_global_hotkey.unwrap_or(true);
 
                 if focused {
+                    if let Some(window) = core::handle::Handle::get_window() {
+                        crate::utils::window_manager::WindowManager::emit_window_visibility(&window, true);
+                    }
                     #[cfg(target_os = "macos")]
                     {
                         use crate::core::hotkey::SystemHotkey;

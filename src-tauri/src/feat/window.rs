@@ -261,8 +261,9 @@ pub async fn hide() {
 
     if let Some(window) = handle::Handle::get_window()
         && window.is_visible().unwrap_or(false)
+        && window.hide().is_ok()
     {
-        let _ = window.hide();
+        WindowManager::emit_window_visibility(&window, false);
     }
     handle::Handle::global().set_activation_policy_accessory();
 }
