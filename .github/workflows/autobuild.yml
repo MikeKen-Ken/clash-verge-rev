@@ -55,6 +55,12 @@ jobs:
         with:
           node-version: '24.13.0'
           cache: pnpm
+      - name: Cache Windows NSIS SimpleSC plugin
+        if: matrix.os == 'windows-latest'
+        uses: actions/cache@v5
+        with:
+          path: ~/AppData/Roaming/Local/NSIS
+          key: nsis-simplesc-v1.30-${{ matrix.os }}
       - name: Prepare matching core and dependencies
         shell: bash
         env:
@@ -74,7 +80,7 @@ jobs:
         shell: bash
         run: |
           pnpm exec tsc --noEmit
-          node --test scripts/network-health.test.cjs scripts/connection-merge.test.cjs scripts/profile-activation.test.cjs
+          node --test scripts/prebuild-download.test.mjs scripts/network-health.test.cjs scripts/connection-merge.test.cjs scripts/profile-activation.test.cjs
           cargo test --locked --lib core::service::tests
           cargo test --locked --lib profile_
           cargo test --locked --lib enhance::tests::
@@ -189,6 +195,13 @@ jobs:
           key: "pnpm-shared-stable-${{ matrix.os }}-${{ matrix.target }}"
           restore-keys: |
             pnpm-shared-stable-${{ matrix.os }}-${{ matrix.target }}
+
+      - name: Cache Windows NSIS SimpleSC plugin
+        if: matrix.os == 'windows-latest'
+        uses: actions/cache@v5
+        with:
+          path: ~/AppData/Roaming/Local/NSIS
+          key: nsis-simplesc-v1.30-${{ matrix.os }}
 
       - name: Pnpm install and check
         env:

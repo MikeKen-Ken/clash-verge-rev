@@ -15,6 +15,11 @@ import {
   assertSidecarMatchesPin,
   cachedSidecarMatchesPin,
 } from "./mihomo-pin-verifier.mjs";
+import {
+  buildRequestHeaders,
+  computeRetryDelayMs,
+  downloadFileWithFallback,
+} from "./prebuild-download.mjs";
 import { log_debug, log_error, log_info, log_success } from "./utils.mjs";
 
 /**
@@ -187,17 +192,18 @@ function getMetaCustomReleaseTagApi(releaseTag) {
   return `https://api.github.com/repos/${META_CUSTOM_REPO}/releases/tags/${releaseTag}`;
 }
 
-function createFetchOptions() {
+function createFetchOptions(
+  url = "",
+  { accept = "application/vnd.github+json" } = {},
+) {
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
   const options = {
-    headers: {
-      Accept: "application/vnd.github+json",
-      "User-Agent": "clash-verge-rev-prebuild",
-    },
+    headers: buildRequestHeaders(url, {
+      token,
+      repo: META_CUSTOM_REPO,
+      accept,
+    }),
   };
-  if (token) {
-    options.headers.Authorization = `Bearer ${token}`;
-  }
   const httpProxy =
     process.env.HTTP_PROXY ||
     process.env.http_proxy ||
@@ -211,6 +217,7 @@ async function fetchText(url, options) {
   const response = await fetch(url, {
     ...options,
     method: "GET",
+    signal: AbortSignal.timeout(60_000),
   });
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url}: ${response.status}`);
@@ -218,39 +225,45 @@ async function fetchText(url, options) {
   return (await response.text()).trim();
 }
 
-async function fetchAlphaVersionFromReleaseApi(options) {
-  const release = await fetchAlphaRelease(META_CUSTOM_ROLLING_TAG, options);
-  const versionAsset = release.assets?.find((asset) => asset.name === "version.txt");
+async function fetchAlphaVersionFromReleaseApi() {
+  const release = await fetchAlphaRelease(META_CUSTOM_ROLLING_TAG);
+  const versionAsset = release.assets?.find(
+    (asset) => asset.name === "version.txt",
+  );
   if (!versionAsset?.browser_download_url && !versionAsset?.url) {
     throw new Error("version.txt asset not found in Prerelease-Alpha release");
   }
   if (versionAsset.url) {
+    const assetOptions = createFetchOptions(versionAsset.url, {
+      accept: "application/octet-stream",
+    });
     const assetResp = await fetch(versionAsset.url, {
-      ...options,
+      ...assetOptions,
       method: "GET",
-      headers: {
-        ...options.headers,
-        Accept: "application/octet-stream",
-      },
+      signal: AbortSignal.timeout(60_000),
     });
     if (assetResp.ok) {
       return (await assetResp.text()).trim();
     }
   }
   if (versionAsset.browser_download_url) {
-    return await fetchText(versionAsset.browser_download_url, options);
+    return await fetchText(
+      versionAsset.browser_download_url,
+      createFetchOptions(versionAsset.browser_download_url, { accept: "*/*" }),
+    );
   }
   throw new Error("unable to download version.txt from release assets");
 }
 
-async function fetchAlphaRelease(releaseTag, options) {
+async function fetchAlphaRelease(releaseTag) {
   if (META_CUSTOM_RELEASE_CACHE.has(releaseTag)) {
     return META_CUSTOM_RELEASE_CACHE.get(releaseTag);
   }
   const releaseTagApi = getMetaCustomReleaseTagApi(releaseTag);
   const response = await fetch(releaseTagApi, {
-    ...options,
+    ...createFetchOptions(releaseTagApi),
     method: "GET",
+    signal: AbortSignal.timeout(60_000),
   });
   if (!response.ok) {
     throw new Error(`Failed to fetch ${releaseTagApi}: ${response.status}`);
@@ -260,7 +273,7 @@ async function fetchAlphaRelease(releaseTag, options) {
   return release;
 }
 
-async function downloadAlphaAssetViaApi(fileName, outPath, options) {
+async function downloadAlphaAssetViaApi(fileName, outPath) {
   // version.txt can land a minute before the platform zip on the rolling tag.
   // Drop stale API payloads so retries can see a just-published release.
   META_CUSTOM_RELEASE_CACHE.clear();
@@ -269,7 +282,7 @@ async function downloadAlphaAssetViaApi(fileName, outPath, options) {
 
   for (const releaseTag of releaseTags) {
     try {
-      const release = await fetchAlphaRelease(releaseTag, options);
+      const release = await fetchAlphaRelease(releaseTag);
       const asset = release.assets?.find((item) => item.name === fileName);
       if (!asset) {
         const available = (release.assets || [])
@@ -281,13 +294,13 @@ async function downloadAlphaAssetViaApi(fileName, outPath, options) {
         );
         continue;
       }
+      const assetOptions = createFetchOptions(asset.url, {
+        accept: "application/octet-stream",
+      });
       const assetResp = await fetch(asset.url, {
-        ...options,
+        ...assetOptions,
         method: "GET",
-        headers: {
-          ...options.headers,
-          Accept: "application/octet-stream",
-        },
+        signal: AbortSignal.timeout(120_000),
       });
       if (!assetResp.ok) {
         lastError = new Error(
@@ -297,7 +310,14 @@ async function downloadAlphaAssetViaApi(fileName, outPath, options) {
       }
       const buf = Buffer.from(await assetResp.arrayBuffer());
       await fsp.mkdir(path.dirname(outPath), { recursive: true });
-      await fsp.writeFile(outPath, buf);
+      const tmpPath = `${outPath}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        await fsp.writeFile(tmpPath, buf);
+        await fsp.rename(tmpPath, outPath);
+      } catch (writeErr) {
+        await fsp.rm(tmpPath, { force: true }).catch(() => {});
+        throw writeErr;
+      }
       log_success(`download finished via API (${releaseTag}): ${fileName}`);
       return;
     } catch (err) {
@@ -325,16 +345,17 @@ const META_CUSTOM_ASSET_MAP = {
 // Fetch latest custom mihomo version from rolling version.txt
 // =======================
 async function getLatestCustomVersion() {
-  const options = createFetchOptions();
-
   try {
     try {
-      META_CUSTOM_VERSION = await fetchText(META_CUSTOM_VERSION_URL, options);
+      META_CUSTOM_VERSION = await fetchText(
+        META_CUSTOM_VERSION_URL,
+        createFetchOptions(META_CUSTOM_VERSION_URL, { accept: "*/*" }),
+      );
     } catch (directErr) {
       log_debug(
         `Direct custom version URL failed, fallback to API: ${directErr.message}`,
       );
-      META_CUSTOM_VERSION = await fetchAlphaVersionFromReleaseApi(options);
+      META_CUSTOM_VERSION = await fetchAlphaVersionFromReleaseApi();
     }
     if (!META_CUSTOM_VERSION) {
       throw new Error("Prerelease-Alpha version.txt is empty");
@@ -378,70 +399,45 @@ function clashMetaCustom() {
 }
 
 // =======================
-// download helper (增强：status + magic bytes)
+// download helper (增强：status + magic bytes + fallback + 原子落盘)
 // =======================
-async function downloadFile(url, outPath, urlCandidates = [url]) {
-  const options = createFetchOptions();
-  let lastError;
+async function downloadFile(url, outPath, optionsOrCandidates = [url]) {
+  const opts = Array.isArray(optionsOrCandidates)
+    ? { urlCandidates: optionsOrCandidates }
+    : optionsOrCandidates || {};
+  const urlCandidates = opts.urlCandidates?.length
+    ? opts.urlCandidates
+    : [url];
+  const {
+    allowAlphaApiFallback = false,
+    expectedSha256 = "",
+    fileName = "",
+    timeoutMs = 60_000,
+  } = opts;
 
-  for (const candidateUrl of urlCandidates) {
-    const response = await fetch(candidateUrl, {
-      ...options,
-      method: "GET",
-      headers: { "Content-Type": "application/octet-stream" },
-    });
-    if (!response.ok) {
-      if (response.status === 404) {
-        const fileName = decodeURIComponent(
-          candidateUrl.split("/").pop() || "",
-        );
-        if (fileName) {
-          try {
-            await downloadAlphaAssetViaApi(fileName, outPath, options);
-            return;
-          } catch (err) {
-            lastError = err;
-            continue;
+  await downloadFileWithFallback({
+    urlCandidates,
+    outPath,
+    fetchImpl: fetch,
+    createOptions: (candidateUrl) =>
+      createFetchOptions(candidateUrl, { accept: "*/*" }),
+    onNotFoundFallback: allowAlphaApiFallback
+      ? async (candidateUrl) => {
+          const candidateFileName = decodeURIComponent(
+            candidateUrl.split("/").pop() || "",
+          );
+          if (!candidateFileName) {
+            throw new Error(`Missing filename in 404 URL: ${candidateUrl}`);
           }
+          await downloadAlphaAssetViaApi(candidateFileName, outPath);
         }
-      }
-      const body = await response.text().catch(() => "");
-      await fsp.mkdir(path.dirname(outPath), { recursive: true });
-      await fsp.writeFile(outPath, body);
-      lastError = new Error(
-        `Failed to download ${candidateUrl}: status ${response.status}`,
-      );
-      continue;
-    }
-
-    const buf = Buffer.from(await response.arrayBuffer());
-    await fsp.mkdir(path.dirname(outPath), { recursive: true });
-
-    // 简单 magic 字节检查
-    if (candidateUrl.endsWith(".gz") || candidateUrl.endsWith(".tgz")) {
-      if (!(buf[0] === 0x1f && buf[1] === 0x8b)) {
-        await fsp.writeFile(outPath, buf);
-        lastError = new Error(
-          `Downloaded file for ${candidateUrl} is not a valid gzip (magic mismatch).`,
-        );
-        continue;
-      }
-    } else if (candidateUrl.endsWith(".zip")) {
-      if (!(buf[0] === 0x50 && buf[1] === 0x4b)) {
-        await fsp.writeFile(outPath, buf);
-        lastError = new Error(
-          `Downloaded file for ${candidateUrl} is not a valid zip (magic mismatch).`,
-        );
-        continue;
-      }
-    }
-
-    await fsp.writeFile(outPath, buf);
-    log_success(`download finished: ${candidateUrl}`);
-    return;
-  }
-
-  throw lastError || new Error(`Failed to download ${url}`);
+      : undefined,
+    expectedSha256,
+    fileName,
+    timeoutMs,
+    logSuccess: log_success,
+    logDebug: log_debug,
+  });
 }
 
 // =======================
@@ -481,11 +477,14 @@ async function resolveSidecar(binInfo) {
 
   try {
     if (!fs.existsSync(tempZip)) {
-      await downloadFile(
-        downloadURL,
-        tempZip,
-        downloadURLCandidates?.length ? downloadURLCandidates : [downloadURL],
-      );
+      await downloadFile(downloadURL, tempZip, {
+        urlCandidates: downloadURLCandidates?.length
+          ? downloadURLCandidates
+          : [downloadURL],
+        allowAlphaApiFallback: true,
+        fileName: zipFile,
+        timeoutMs: 120_000,
+      });
     }
     await fsp.rm(sidecarPath, { force: true });
 
@@ -565,22 +564,31 @@ async function resolveSidecar(binInfo) {
 }
 
 async function resolveResource(binInfo) {
-  const { file, downloadURL, localPath } = binInfo;
+  const { file, downloadURL, downloadURLCandidates, localPath } = binInfo;
   const resDir = path.join(cwd, "src-tauri/resources");
   const targetPath = path.join(resDir, file);
+  const candidates = downloadURLCandidates?.length
+    ? downloadURLCandidates
+    : downloadURL
+      ? [downloadURL]
+      : [];
 
-  if (!FORCE && fs.existsSync(targetPath) && !downloadURL && !localPath) {
+  if (!FORCE && fs.existsSync(targetPath) && candidates.length === 0 && !localPath) {
     log_success(`"${file}" already exists, skipping`);
     return;
   }
 
-  if (downloadURL) {
+  if (candidates.length > 0) {
     if (!FORCE && fs.existsSync(targetPath)) {
       log_success(`"${file}" already exists, skipping download`);
       return;
     }
     await fsp.mkdir(resDir, { recursive: true });
-    await downloadFile(downloadURL, targetPath);
+    await downloadFile(candidates[0], targetPath, {
+      urlCandidates: candidates,
+      fileName: file,
+      timeoutMs: 120_000,
+    });
     await updateHashCache(targetPath);
   }
 
@@ -598,46 +606,66 @@ async function resolveResource(binInfo) {
 }
 
 // SimpleSC.dll (win plugin)
+const SIMPLE_SC_SHA256 =
+  "1620cdf739f459d1d83411f93648f29dcf947a910cc761e85ac79a69639d127d";
+const SIMPLE_SC_URLS = [
+  "https://github.com/Speed7811/nsis-simple-service-plugin/releases/download/1.30/NSIS_Simple_Service_Plugin_1.30_Unicode.zip",
+  "https://nsis.sourceforge.io/mediawiki/images/e/ef/NSIS_Simple_Service_Plugin_Unicode_1.30.zip",
+  "https://web.archive.org/web/20250510131505if_/https://nsis.sourceforge.io/mediawiki/images/e/ef/NSIS_Simple_Service_Plugin_Unicode_1.30.zip",
+];
+
 const resolvePlugin = async () => {
-  const url =
-    "https://nsis.sourceforge.io/mediawiki/images/e/ef/NSIS_Simple_Service_Plugin_Unicode_1.30.zip";
   const tempDir = path.join(TEMP_DIR, "SimpleSC");
   const tempZip = path.join(
     tempDir,
-    "NSIS_Simple_Service_Plugin_Unicode_1.30.zip",
+    "NSIS_Simple_Service_Plugin_1.30_Unicode.zip",
   );
   const tempDll = path.join(tempDir, "SimpleSC.dll");
   const pluginDir = path.join(process.env.APPDATA || "", "Local/NSIS");
   const pluginPath = path.join(pluginDir, "SimpleSC.dll");
   await fsp.mkdir(pluginDir, { recursive: true });
+  if (
+    fs.existsSync(pluginPath) &&
+    (await calculateFileHash(pluginPath)) === SIMPLE_SC_SHA256
+  ) {
+    log_success(`"SimpleSC.dll" verified (sha256 match), skipping download`);
+    return;
+  }
   await fsp.mkdir(tempDir, { recursive: true });
-  if (!FORCE && fs.existsSync(pluginPath)) return;
   try {
     if (!fs.existsSync(tempZip)) {
-      await downloadFile(url, tempZip);
+      await downloadFile(SIMPLE_SC_URLS[0], tempZip, {
+        urlCandidates: SIMPLE_SC_URLS,
+        fileName: "NSIS_Simple_Service_Plugin_1.30_Unicode.zip",
+      });
     }
     const zip = new AdmZip(tempZip);
     zip
       .getEntries()
       .forEach((entry) => log_debug(`"SimpleSC" entry`, entry.entryName));
     zip.extractAllTo(tempDir, true);
-    if (fs.existsSync(tempDll)) {
-      await fsp.cp(tempDll, pluginPath, { recursive: true, force: true });
-      log_success(`unzip finished: "SimpleSC"`);
-    } else {
+    let extractedDll = fs.existsSync(tempDll) ? tempDll : "";
+    if (!extractedDll) {
       // 如果 dll 名称不同，尝试找到 dll
       const files = await fsp.readdir(tempDir);
       const dll = files.find((f) => f.toLowerCase().endsWith(".dll"));
       if (dll) {
-        await fsp.cp(path.join(tempDir, dll), pluginPath, {
-          recursive: true,
-          force: true,
-        });
-        log_success(`unzip finished: "SimpleSC" (found ${dll})`);
-      } else {
-        throw new Error("SimpleSC.dll not found in zip");
+        extractedDll = path.join(tempDir, dll);
       }
     }
+    if (!extractedDll) {
+      throw new Error("SimpleSC.dll not found in zip");
+    }
+    const actualHash = await calculateFileHash(extractedDll);
+    if (actualHash !== SIMPLE_SC_SHA256) {
+      throw new Error(
+        `SimpleSC.dll SHA-256 mismatch: expected ${SIMPLE_SC_SHA256}, got ${actualHash}`,
+      );
+    }
+    await fsp.cp(extractedDll, pluginPath, { recursive: true, force: true });
+    log_success(
+      `unzip finished: "SimpleSC" (verified ${path.basename(extractedDll)})`,
+    );
   } finally {
     await fsp.rm(tempDir, { recursive: true, force: true });
   }
@@ -798,16 +826,28 @@ const resolveMmdb = () =>
   resolveResource({
     file: "Country.mmdb",
     downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb`,
+    downloadURLCandidates: [
+      `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb`,
+      `https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb`,
+    ],
   });
 const resolveGeosite = () =>
   resolveResource({
     file: "geosite.dat",
     downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat`,
+    downloadURLCandidates: [
+      `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat`,
+      `https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat`,
+    ],
   });
 const resolveGeoIP = () =>
   resolveResource({
     file: "geoip.dat",
     downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat`,
+    downloadURLCandidates: [
+      `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat`,
+      `https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat`,
+    ],
   });
 const resolveEnableLoopback = () =>
   resolveResource({
@@ -838,16 +878,43 @@ const tasks = [
     retry: 8,
     retryDelayMs: 15000,
   },
-  { name: "plugin", func: resolvePlugin, retry: 5, winOnly: true },
+  {
+    name: "plugin",
+    func: resolvePlugin,
+    retry: 5,
+    retryDelayMs: 3000,
+    retryBackoff: "linear",
+    winOnly: true,
+  },
   // 一次编出 service / install / uninstall，避免重复 cargo
   { name: "service_local", func: buildLocalServiceBins, retry: 2 },
-  { name: "mmdb", func: resolveMmdb, retry: 5 },
-  { name: "geosite", func: resolveGeosite, retry: 5 },
-  { name: "geoip", func: resolveGeoIP, retry: 5 },
+  {
+    name: "mmdb",
+    func: resolveMmdb,
+    retry: 5,
+    retryDelayMs: 3000,
+    retryBackoff: "linear",
+  },
+  {
+    name: "geosite",
+    func: resolveGeosite,
+    retry: 5,
+    retryDelayMs: 3000,
+    retryBackoff: "linear",
+  },
+  {
+    name: "geoip",
+    func: resolveGeoIP,
+    retry: 5,
+    retryDelayMs: 3000,
+    retryBackoff: "linear",
+  },
   {
     name: "enableLoopback",
     func: resolveEnableLoopback,
     retry: 5,
+    retryDelayMs: 3000,
+    retryBackoff: "linear",
     winOnly: true,
   },
   {
@@ -885,7 +952,7 @@ async function runTask() {
     } catch (err) {
       log_error(`task::${task.name} try ${i} ==`, err.message);
       if (i === task.retry - 1) throw err;
-      const delay = Number(task.retryDelayMs) || 0;
+      const delay = computeRetryDelayMs(task, i);
       if (delay > 0) {
         log_info(`task::${task.name} retrying in ${delay}ms`);
         await sleep(delay);
