@@ -23,6 +23,11 @@ const RECENT_FAILURE_MAX_AGE_SECS: i64 = 86400;
 const RECENT_FAILURE_PENALTY_PER_STREAK_MS: f64 = 600.0;
 const RECENT_FAILURE_MAX_PENALTY_MS: f64 = 3000.0;
 const MAX_CONSECUTIVE_FAILURES: i64 = 20;
+const MAX_EFFECTIVE_DAILY_TRIALS: f64 = 50.0;
+const RECENT_FAIL_RATE_MIN_TRIALS: f64 = 3.0;
+const RECENT_FAIL_RATE_VIRTUAL_SAMPLES: f64 = 6.0;
+const RECENT_FAIL_RATE_WEIGHT_MS: f64 = 3000.0;
+const RECENT_FAIL_RATE_MAX_PENALTY_MS: f64 = 2500.0;
 const THROUGHPUT_MAX_KBPS: i64 = 500_000;
 const THROUGHPUT_MAX_SAMPLES: i64 = 200;
 const THROUGHPUT_STALE_RESET_SECS: i64 = 7 * 86400;
@@ -117,6 +122,8 @@ struct WeightedStats {
     success: f64,
     failure: f64,
     delay_sum: f64,
+    recent_success: f64,
+    recent_failure: f64,
     jitter_count: f64,
     jitter_delay_sum: f64,
     jitter_delay_sq_sum: f64,
@@ -160,19 +167,35 @@ fn sum_weighted_days(days: &HashMap<String, DayCounts>, today: NaiveDate) -> Wei
         if parsed < cutoff || parsed > max_day {
             continue;
         }
-        let weight = connectivity_decay_weight(day_age_in_days(parsed, today));
+        let age = day_age_in_days(parsed, today);
+        let weight = connectivity_decay_weight(age);
         if weight <= 0.0 {
             continue;
         }
-        stats.success += clamp_safe_count(counts.s) as f64 * weight;
-        stats.failure += clamp_safe_count(counts.f) as f64 * weight;
-        stats.delay_sum += clamp_safe_count(counts.ds) as f64 * weight;
+        let s = clamp_safe_count(counts.s) as f64;
+        let f = clamp_safe_count(counts.f) as f64;
+        let ds = clamp_safe_count(counts.ds) as f64;
+        let trials = s + f;
+        let scale = if trials > MAX_EFFECTIVE_DAILY_TRIALS {
+            MAX_EFFECTIVE_DAILY_TRIALS / trials
+        } else {
+            1.0
+        };
+        let eff_weight = scale * weight;
+        stats.success += s * eff_weight;
+        stats.failure += f * eff_weight;
+        stats.delay_sum += ds * eff_weight;
+        if age <= 1 {
+            let recent_weight = if age <= 0 { 1.0 } else { 0.5 };
+            stats.recent_success += s * scale * recent_weight;
+            stats.recent_failure += f * scale * recent_weight;
+        }
         let js = clamp_safe_count(counts.js);
         let jd2 = clamp_safe_count(counts.jd2);
         if js > 0 && jd2 > 0 {
-            stats.jitter_count += js as f64 * weight;
-            stats.jitter_delay_sum += clamp_safe_count(counts.jd) as f64 * weight;
-            stats.jitter_delay_sq_sum += jd2 as f64 * weight;
+            stats.jitter_count += js as f64 * eff_weight;
+            stats.jitter_delay_sum += clamp_safe_count(counts.jd) as f64 * eff_weight;
+            stats.jitter_delay_sq_sum += jd2 as f64 * eff_weight;
         }
     }
     stats
@@ -313,6 +336,16 @@ fn compute_recent_failure_penalty_ms(stats: WeightedStats, now_sec: i64) -> f64 
     penalty.min(RECENT_FAILURE_MAX_PENALTY_MS)
 }
 
+fn compute_recent_fail_rate_penalty_ms(stats: WeightedStats) -> f64 {
+    let recent_total = stats.recent_success + stats.recent_failure;
+    if recent_total < RECENT_FAIL_RATE_MIN_TRIALS || stats.recent_failure <= 0.0 {
+        return 0.0;
+    }
+    let fail_rate = stats.recent_failure / recent_total;
+    let conf = recent_total / (recent_total + RECENT_FAIL_RATE_VIRTUAL_SAMPLES);
+    (fail_rate * RECENT_FAIL_RATE_WEIGHT_MS * conf).min(RECENT_FAIL_RATE_MAX_PENALTY_MS)
+}
+
 fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_sec: i64) -> f64 {
     if stats.throughput_kbps <= 0 || stats.throughput_samples <= 0 || stats.throughput_updated_at <= 0 {
         return 0.0;
@@ -328,26 +361,31 @@ fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_
 
     match profile {
         ScoreProfile::Download => {
-            if tp < 5120.0 {
-                500.0 * ((5120.0 - tp) / 5120.0) * w
+            if tp < 1024.0 {
+                450.0 * ((1024.0 - tp) / 1024.0) * w
+            } else if tp >= 4096.0 {
+                let gain = ((tp / 4096.0).log2() / 3.5).min(1.0);
+                -260.0 * gain * w
             } else {
-                let g = ((tp / 5120.0).log2() / 3.5).min(1.0);
-                -180.0 * g * w
+                0.0
             }
         }
         ScoreProfile::Google => {
-            if tp < 4096.0 {
-                350.0 * ((4096.0 - tp) / 4096.0) * w
-            } else if tp > 8192.0 {
-                let bonus = ((tp / 8192.0).log2() / 3.0).min(1.0);
-                -40.0 * bonus * w
+            if tp < 512.0 {
+                350.0 * ((512.0 - tp) / 512.0) * w
+            } else if tp >= 1536.0 {
+                let bonus = ((tp / 1536.0).log2() / 4.0).min(1.0);
+                -120.0 * bonus * w
             } else {
                 0.0
             }
         }
         ScoreProfile::Default => {
-            if tp < 2048.0 {
-                250.0 * ((2048.0 - tp) / 2048.0) * w
+            if tp < 512.0 {
+                250.0 * ((512.0 - tp) / 512.0) * w
+            } else if tp >= 2048.0 {
+                let bonus = ((tp / 2048.0).log2() / 4.0).min(1.0);
+                -40.0 * bonus * w
             } else {
                 0.0
             }
@@ -371,6 +409,7 @@ fn smoothed_effective_avg_delay_for_profile(
     let total = base
         + compute_jitter_penalty_ms(stats)
         + compute_recent_failure_penalty_ms(stats, now_sec)
+        + compute_recent_fail_rate_penalty_ms(stats)
         + compute_throughput_delta_ms(stats, profile, now_sec);
     total.max(10.0)
 }
@@ -990,5 +1029,59 @@ proxy-groups:
         let dl_sorted = sort_names_by_connectivity_for_group(&names, &stats, prior, now_sec, "Download-Auto");
         assert_eq!(dl_sorted[0], "high-rtt-big-pipe");
         assert_eq!(dl_sorted[2], "low-rtt-throttled");
+    }
+
+    #[test]
+    fn daily_cap_and_recent_fail_rate_prevent_stale_lossy_node_lockin() {
+        let today = Local::now().date_naive();
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let yesterday_key = (today - Duration::days(1)).format("%Y-%m-%d").to_string();
+        let now_sec = Local::now().timestamp();
+
+        let mut lossy_days = HashMap::new();
+        lossy_days.insert(
+            yesterday_key.clone(),
+            DayCounts { s: 2500, f: 50, ds: 2500 * 700 + 50 * 5000, ..DayCounts::default() },
+        );
+        lossy_days.insert(
+            today_key.clone(),
+            DayCounts { s: 200, f: 40, ds: 200 * 900 + 40 * 5000, ..DayCounts::default() },
+        );
+
+        let mut clean_days = HashMap::new();
+        clean_days.insert(
+            yesterday_key,
+            DayCounts { s: 20, f: 0, ds: 20 * 400, ..DayCounts::default() },
+        );
+        clean_days.insert(
+            today_key,
+            DayCounts { s: 14, f: 0, ds: 14 * 400, ..DayCounts::default() },
+        );
+
+        let mut stats = HashMap::new();
+        let mut lossy = sum_weighted_days(&lossy_days, today);
+        lossy.last_success_at = now_sec;
+        lossy.last_failure_at = now_sec - 10;
+        lossy.consecutive_failures = 0;
+        lossy.throughput_kbps = 600;
+        lossy.throughput_samples = 20;
+        lossy.throughput_updated_at = now_sec;
+
+        let mut clean = sum_weighted_days(&clean_days, today);
+        clean.last_success_at = now_sec;
+
+        stats.insert("lossy-heavy".into(), lossy);
+        stats.insert("clean-today".into(), clean);
+
+        let prior = compute_prior_effective_delay_ms(&stats);
+        let sorted = sort_names_by_connectivity_for_group(
+            &["lossy-heavy".into(), "clean-today".into()],
+            &stats,
+            prior,
+            now_sec,
+            "Google",
+        );
+        assert_eq!(sorted[0], "clean-today");
+        assert_eq!(compute_throughput_delta_ms(lossy, ScoreProfile::Google, now_sec), 0.0);
     }
 }

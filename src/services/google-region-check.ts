@@ -119,10 +119,11 @@ const DEFAULT_PACING_MS = 250;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 3000;
 const PUBLISH_THROTTLE_MS = 150;
 
-export const GOOGLE_CHECK_CONFIG_VERSION = 2;
+export const GOOGLE_CHECK_CONFIG_VERSION = 3;
 export const MIN_PROBES_PER_NODE = 1;
 export const MAX_PROBES_PER_NODE = 10;
 const LEGACY_DEFAULT_PROBES_PER_NODE = 2;
+const LEGACY_DEFAULT_TARGET_CLEAN_COUNT = 10;
 
 export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   url: "https://gemini.google.com/?hl=en",
@@ -136,7 +137,7 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   probesPerNode: 5,
   quarantineDays: 7,
   concurrency: 4,
-  targetCleanCount: 10,
+  targetCleanCount: 30,
   minCleanNodes: 5,
 };
 
@@ -281,6 +282,10 @@ export function loadGoogleCheckConfig(): GoogleCheckConfig {
       const migratedRaw: Partial<GoogleCheckConfig> = { ...(parsed ?? {}) };
       if (parsed?.probesPerNode === LEGACY_DEFAULT_PROBES_PER_NODE) {
         migratedRaw.probesPerNode = DEFAULT_GOOGLE_CHECK_CONFIG.probesPerNode;
+      }
+      if (parsed?.targetCleanCount === LEGACY_DEFAULT_TARGET_CLEAN_COUNT) {
+        migratedRaw.targetCleanCount =
+          DEFAULT_GOOGLE_CHECK_CONFIG.targetCleanCount;
       }
       const normalized = normalizeGoogleCheckConfig(migratedRaw);
       try {
@@ -1319,10 +1324,17 @@ export async function runGoogleRegionCheck(
     }
   };
 
-  // Phase 1: Wave multi-round check on non-quarantined pending representatives.
-  const initialPendingReps = allRepIndexes.filter(
-    (idx) => report.nodes[idx].status === "pending",
-  );
+  // Phase 1: Wave multi-round check on non-quarantined pending representatives,
+  // prioritized by current Google connectivity score so fast/low-loss nodes are probed first.
+  const scoreContext = buildConnectivityScoreContext();
+  const initialPendingReps = allRepIndexes
+    .filter((idx) => report.nodes[idx].status === "pending")
+    .sort((a, b) => {
+      const sa = scoreContext.scoreFor(report.nodes[a].proxyName, "Google");
+      const sb = scoreContext.scoreFor(report.nodes[b].proxyName, "Google");
+      if (sb !== sa) return sb - sa;
+      return a - b;
+    });
   await runWaveMultiRound(initialPendingReps, targetCleanCount);
 
   // Mark any unprobed pending nodes (e.g., stopped early after hitting targetCleanCount) as skipped.

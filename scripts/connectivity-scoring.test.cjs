@@ -288,3 +288,49 @@ test("listConnectivityScoreRows uses full-store prior matching effectiveDelayMsF
   const rows = mod.listConnectivityScoreRows(["target"]);
   assert.equal(Math.round(rows[0].effectiveAvgDelayMs), mod.effectiveDelayMsFor("target"));
 });
+
+test("daily sample cap and recent fail-rate penalty prevent stale lossy node lock-in and neutral video throughput", () => {
+  const now = new Date();
+  const today = formatTodayKey(now);
+  const yesterday = formatTodayKey(new Date(now.getTime() - 86400 * 1000));
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  const mod = setup({
+    v: 2,
+    data: {
+      "lossy-heavy": {
+        days: {
+          [yesterday]: { s: 2500, f: 50, ds: 2500 * 700 + 50 * 5000 },
+          [today]: { s: 200, f: 40, ds: 200 * 900 + 40 * 5000 },
+        },
+        ls: nowSec,
+        lf: nowSec - 10,
+        cf: 0,
+        tp: 600,
+        tpn: 20,
+        tpt: nowSec,
+      },
+      "clean-today": {
+        days: {
+          [yesterday]: { s: 20, f: 0, ds: 20 * 400 },
+          [today]: { s: 14, f: 0, ds: 14 * 400 },
+        },
+        ls: nowSec,
+      },
+    },
+  });
+
+  const ctx = mod.buildConnectivityScoreContext();
+  assert.ok(
+    ctx.scoreFor("clean-today", "Google") > ctx.scoreFor("lossy-heavy", "Google"),
+    "clean-today should outrank lossy-heavy in Google group",
+  );
+  assert.equal(
+    mod.computeThroughputDeltaMs(
+      { success: 20, failure: 0, delaySum: 8000, throughputKbps: 600, throughputSamples: 20, throughputUpdatedAt: nowSec },
+      "google",
+      nowSec,
+    ),
+    0,
+  );
+});

@@ -44,6 +44,13 @@ export const CONNECTIVITY_RECENT_FAILURE_PENALTY_PER_STREAK_MS = 600;
 export const CONNECTIVITY_RECENT_FAILURE_MAX_PENALTY_MS = 3000;
 /** 连续失败计数上限 */
 export const CONNECTIVITY_MAX_CONSECUTIVE_FAILURES = 20;
+/** 单日有效样本上限（防止高频被动探测节点按样本量碾压低频节点） */
+export const CONNECTIVITY_MAX_EFFECTIVE_DAILY_TRIALS = 50;
+/** 近期失败率惩罚最小有效样本 */
+export const CONNECTIVITY_RECENT_FAIL_RATE_MIN_TRIALS = 3;
+export const CONNECTIVITY_RECENT_FAIL_RATE_VIRTUAL_SAMPLES = 6;
+export const CONNECTIVITY_RECENT_FAIL_RATE_WEIGHT_MS = 3000;
+export const CONNECTIVITY_RECENT_FAIL_RATE_MAX_PENALTY_MS = 2500;
 /** 被动吞吐估计上限（KB/s） */
 export const CONNECTIVITY_THROUGHPUT_MAX_KBPS = 500_000;
 /** 被动吞吐样本上限 */
@@ -126,6 +133,8 @@ export interface ProxyConnectivityStats {
   success: number;
   failure: number;
   delaySum: number;
+  recentSuccess?: number;
+  recentFailure?: number;
   jitterCount?: number;
   jitterDelaySum?: number;
   jitterDelaySqSum?: number;
@@ -255,12 +264,15 @@ function sumWeightedDays(
   let success = 0;
   let failure = 0;
   let delaySum = 0;
+  let recentSuccess = 0;
+  let recentFailure = 0;
   let jitterCount = 0;
   let jitterDelaySum = 0;
   let jitterDelaySqSum = 0;
   for (const [day, counts] of Object.entries(days)) {
     if (!counts) continue;
-    const weight = connectivityDecayWeight(dayAgeInDays(day, now));
+    const age = dayAgeInDays(day, now);
+    const weight = connectivityDecayWeight(age);
     if (weight <= 0) continue;
     const s = clampSafeCount(counts.s);
     const f = clampSafeCount(counts.f);
@@ -268,19 +280,32 @@ function sumWeightedDays(
     const js = clampSafeCount(counts.js);
     const jd = clampSafeCount(counts.jd);
     const jd2 = clampSafeCount(counts.jd2);
-    success += s * weight;
-    failure += f * weight;
-    delaySum += ds * weight;
+    const trials = s + f;
+    const scale =
+      trials > CONNECTIVITY_MAX_EFFECTIVE_DAILY_TRIALS
+        ? CONNECTIVITY_MAX_EFFECTIVE_DAILY_TRIALS / trials
+        : 1;
+    const effWeight = scale * weight;
+    success += s * effWeight;
+    failure += f * effWeight;
+    delaySum += ds * effWeight;
+    if (age <= 1) {
+      const recentWeight = age <= 0 ? 1 : 0.5;
+      recentSuccess += s * scale * recentWeight;
+      recentFailure += f * scale * recentWeight;
+    }
     if (js > 0 && jd2 > 0) {
-      jitterCount += js * weight;
-      jitterDelaySum += jd * weight;
-      jitterDelaySqSum += jd2 * weight;
+      jitterCount += js * effWeight;
+      jitterDelaySum += jd * effWeight;
+      jitterDelaySqSum += jd2 * effWeight;
     }
   }
   return {
     success,
     failure,
     delaySum,
+    recentSuccess,
+    recentFailure,
     jitterCount,
     jitterDelaySum,
     jitterDelaySqSum,
@@ -740,6 +765,24 @@ export function computeRecentFailurePenaltyMs(
   return Math.min(CONNECTIVITY_RECENT_FAILURE_MAX_PENALTY_MS, penalty);
 }
 
+export function computeRecentFailRatePenaltyMs(
+  stats: ProxyConnectivityStats,
+): number {
+  const rs = stats.recentSuccess ?? 0;
+  const rf = stats.recentFailure ?? 0;
+  const recentTotal = rs + rf;
+  if (recentTotal < CONNECTIVITY_RECENT_FAIL_RATE_MIN_TRIALS || rf <= 0) {
+    return 0;
+  }
+  const failRate = rf / recentTotal;
+  const conf =
+    recentTotal / (recentTotal + CONNECTIVITY_RECENT_FAIL_RATE_VIRTUAL_SAMPLES);
+  return Math.min(
+    CONNECTIVITY_RECENT_FAIL_RATE_MAX_PENALTY_MS,
+    failRate * CONNECTIVITY_RECENT_FAIL_RATE_WEIGHT_MS * conf,
+  );
+}
+
 export function computeThroughputDeltaMs(
   stats: ProxyConnectivityStats,
   profile: ConnectivityScoreProfile = "default",
@@ -756,29 +799,36 @@ export function computeThroughputDeltaMs(
   const w = freshness * sampleConf;
 
   if (profile === "download") {
-    if (tp < 5120) {
-      return 500 * ((5120 - tp) / 5120) * w;
+    if (tp < 1024) {
+      return 450 * ((1024 - tp) / 1024) * w;
     }
-    const gain = Math.min(1, Math.log2(tp / 5120) / 3.5);
-    return -180 * gain * w;
-  }
-  if (profile === "google") {
-    if (tp < 4096) {
-      return 350 * ((4096 - tp) / 4096) * w;
-    }
-    if (tp > 8192) {
-      const bonus = Math.min(1, Math.log2(tp / 8192) / 3);
-      return -40 * bonus * w;
+    if (tp >= 4096) {
+      const gain = Math.min(1, Math.log2(tp / 4096) / 3.5);
+      return -260 * gain * w;
     }
     return 0;
   }
-  if (tp < 2048) {
-    return 250 * ((2048 - tp) / 2048) * w;
+  if (profile === "google") {
+    if (tp < 512) {
+      return 350 * ((512 - tp) / 512) * w;
+    }
+    if (tp >= 1536) {
+      const bonus = Math.min(1, Math.log2(tp / 1536) / 4);
+      return -120 * bonus * w;
+    }
+    return 0;
+  }
+  if (tp < 512) {
+    return 250 * ((512 - tp) / 512) * w;
+  }
+  if (tp >= 2048) {
+    const bonus = Math.min(1, Math.log2(tp / 2048) / 4);
+    return -40 * bonus * w;
   }
   return 0;
 }
 
-/** avg = (Wds + k × priorDelay) / (Wn + k) + jitterPenalty + recentFailurePenalty + throughputDelta */
+/** avg = (Wds + k × priorDelay) / (Wn + k) + jitterPenalty + recentFailurePenalty + recentFailRatePenalty + throughputDelta */
 export function computeSmoothedEffectiveAvgDelay(
   stats: ProxyConnectivityStats,
   priorDelayMs: number,
@@ -796,6 +846,7 @@ export function computeSmoothedEffectiveAvgDelay(
     base +
     computeJitterPenaltyMs(stats) +
     computeRecentFailurePenaltyMs(stats, nowSec) +
+    computeRecentFailRatePenaltyMs(stats) +
     computeThroughputDeltaMs(stats, profile, nowSec);
   return Math.max(10, total);
 }

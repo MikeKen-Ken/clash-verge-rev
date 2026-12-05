@@ -156,40 +156,70 @@ export const AppDataProvider = ({
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const lastAppliedSignatures = new Map<string, string>();
+    const syncLiveOrderFromDisk = (force = false) => {
+      void hydrateConnectivityStatsFromDisk().finally(() => {
+        if (disposed) return;
+        const groups = (proxiesDataRef.current?.groups ??
+          []) as IProxyGroupItem[];
+        const scoreContext = buildConnectivityScoreContext();
+        const targets = groups
+          .filter(
+            (g) =>
+              isAutoSelectGroupType(g.type) &&
+              g.name !== "Direct" &&
+              g.name !== "Final" &&
+              !hasDelayCheckManualOverride(g.name),
+          )
+          .map((g) => {
+            const members = memberNamesFromGroupAll(g.all);
+            const sorted = orderedMemberNamesByConnectivity(
+              members,
+              scoreContext,
+              g.name,
+            );
+            const sig = sorted.join("\n");
+            return { name: g.name, type: g.type, members, sig };
+          })
+          .filter((t) => {
+            if (!force && lastAppliedSignatures.get(t.name) === t.sig) {
+              return false;
+            }
+            lastAppliedSignatures.set(t.name, t.sig);
+            return t.members.length > 1;
+          });
+        if (targets.length === 0) return;
+        void applyLiveConnectivityOrderForGroups(targets, scoreContext, {
+          has: hasDelayCheckManualOverride,
+        })
+          .catch(() => {})
+          .finally(() => {
+            if (!disposed) {
+              refreshProxy().catch(() => {});
+            }
+          });
+      });
+    };
+
     void listen<ConnectivityMergeStatus>(
       CONNECTIVITY_MERGE_STATUS_EVENT,
       ({ payload }) => {
         if (payload.phase !== "success" && payload.phase !== "partial") return;
-        void hydrateConnectivityStatsFromDisk().finally(() => {
-          const groups = (proxiesDataRef.current?.groups ??
-            []) as IProxyGroupItem[];
-          const targets = groups
-            .filter(
-              (g) =>
-                isAutoSelectGroupType(g.type) &&
-                g.name !== "Direct" &&
-                g.name !== "Final",
-            )
-            .map((g) => ({
-              name: g.name,
-              type: g.type,
-              members: memberNamesFromGroupAll(g.all),
-            }));
-          void applyLiveConnectivityOrderForGroups(targets, undefined, {
-            has: hasDelayCheckManualOverride,
-          })
-            .catch(() => {})
-            .finally(() => {
-              refreshProxy().catch(() => {});
-            });
-        });
+        syncLiveOrderFromDisk(true);
       },
     ).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
     });
+
+    const LIVE_ORDER_SYNC_INTERVAL_MS = 120_000;
+    const intervalId = setInterval(() => {
+      syncLiveOrderFromDisk(false);
+    }, LIVE_ORDER_SYNC_INTERVAL_MS);
+
     return () => {
       disposed = true;
+      clearInterval(intervalId);
       unlisten?.();
     };
   }, [refreshProxy]);

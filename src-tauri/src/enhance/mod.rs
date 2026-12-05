@@ -677,15 +677,23 @@ async fn apply_dns_settings(mut config: Mapping, enable_dns_settings: bool) -> M
 /// Enhance mode
 /// 返回最终订阅、该订阅包含的键、和script执行的结果
 pub async fn enhance() -> (Mapping, HashSet<String>, HashMap<String, ResultLog>) {
-    enhance_with_uid(None).await
+    enhance_with_options(None, None).await
 }
 
 /// Render the runtime config for a specific profile UID without switching the active runtime.
 pub async fn enhance_for_profile(uid: &str) -> Mapping {
-    enhance_with_uid(Some(uid)).await.0
+    enhance_with_options(Some(uid), None).await.0
 }
 
-async fn enhance_with_uid(target_uid: Option<&str>) -> (Mapping, HashSet<String>, HashMap<String, ResultLog>) {
+/// Render the runtime config for a specific profile UID forced to Rule mode (for Android WebDAV sync).
+pub async fn enhance_for_profile_rule_mode(uid: &str) -> Mapping {
+    enhance_with_options(Some(uid), Some(ClashMode::Rule)).await.0
+}
+
+async fn enhance_with_options(
+    target_uid: Option<&str>,
+    mode_override: Option<ClashMode>,
+) -> (Mapping, HashSet<String>, HashMap<String, ResultLog>) {
     // gather config values
     let cfg_vals = get_config_values().await;
     let ConfigValues {
@@ -747,13 +755,13 @@ async fn enhance_with_uid(target_uid: Option<&str>) -> (Mapping, HashSet<String>
     }
 
     // 直连/全局模式：仅覆盖 rules 和 dns，不切换代理组，界面 groups 保持不变
-    let mode = match clash_config.get("mode").and_then(|value| value.as_str()) {
+    let mode = mode_override.unwrap_or_else(|| match clash_config.get("mode").and_then(|value| value.as_str()) {
         Some(raw_mode) => ClashMode::try_from(raw_mode).unwrap_or_else(|error| {
             logging!(warn, Type::Config, "{error}; falling back to rule mode");
             ClashMode::Rule
         }),
         None => ClashMode::Rule,
-    };
+    });
     let prev_runtime_config = Config::runtime().await.latest_arc().config.clone();
 
     // 保留用户经 patch_runtime_config 热改的顶层项（含「屏蔽广告」）；否则 generate 会按订阅默认值覆盖，磁盘运行配置与核心 PATCH 不一致

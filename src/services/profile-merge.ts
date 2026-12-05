@@ -56,10 +56,6 @@ const MANAGED_RUNTIME_ALL_DESC = "Managed WebDAV runtime YAML slot (all nodes)";
 
 export const DOWNLOAD_AUTO_GROUP_NAME = "Download-Auto";
 export const DEFAULT_DOWNLOAD_SUB_MARK = "✅";
-export const DEFAULT_GROUP_REGION_FILTERS: Readonly<GroupRegionFilterMap> = {
-  Google: { mode: "allow", flags: ["🇯🇵"] },
-  [DOWNLOAD_AUTO_GROUP_NAME]: { mode: "exclude", flags: ["🇨🇳"] },
-};
 const UNSUPPORTED_GOOGLE_FALLBACK_FLAGS = new Set([
   "🇨🇳",
   "🇭🇰",
@@ -73,6 +69,13 @@ const UNSUPPORTED_GOOGLE_FALLBACK_FLAGS = new Set([
   "🇻🇪",
   "🇦🇫",
 ]);
+export const DEFAULT_GROUP_REGION_FILTERS: Readonly<GroupRegionFilterMap> = {
+  Google: {
+    mode: "exclude",
+    flags: Array.from(UNSUPPORTED_GOOGLE_FALLBACK_FLAGS),
+  },
+  [DOWNLOAD_AUTO_GROUP_NAME]: { mode: "exclude", flags: ["🇨🇳"] },
+};
 
 export const MERGE_INCLUSION_STORAGE_KEY = "profiles.mergeInclusion";
 export const UDP_FILTER_STORAGE_KEY = "profiles.udpFilterEnabled";

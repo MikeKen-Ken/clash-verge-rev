@@ -65,9 +65,23 @@ pub async fn save_yaml<T: Serialize + Sync>(path: &PathBuf, data: &T, prefix: Op
     };
 
     let path_str = path.as_os_str().to_string_lossy().to_string();
-    tokio::fs::write(path, yaml_str.as_bytes())
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent).await.ok();
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.yaml");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", nanoid!(8, &ALPHABET)));
+    tokio::fs::write(&tmp_path, yaml_str.as_bytes())
         .await
-        .with_context(|| format!("failed to save file \"{path_str}\""))?;
+        .with_context(|| format!("failed to write temp file for \"{path_str}\""))?;
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err).with_context(|| format!("failed to save file \"{path_str}\""));
+    }
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     Ok(())
 }

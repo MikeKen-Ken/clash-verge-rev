@@ -64,8 +64,13 @@ export function createDelayTestEarlyPicker(input: {
     if (!name || name === "DIRECT" || name === "REJECT") return;
     if (!(delay > 0 && delay < input.timeoutMs)) return;
     passed.add(name);
+    const freshOrder = orderedMemberNamesByConnectivity(
+      input.orderedNames,
+      buildConnectivityScoreContext(),
+      input.groupName,
+    );
     let next: string | null = null;
-    for (const candidate of input.orderedNames) {
+    for (const candidate of freshOrder) {
       if (passed.has(candidate)) {
         next = candidate;
         break;
@@ -78,9 +83,14 @@ export function createDelayTestEarlyPicker(input: {
     queue = queue.then(async () => {
       if (stopped || input.isCancelled?.() || best !== node) return;
       try {
+        const latestOrder = orderedMemberNamesByConnectivity(
+          input.orderedNames,
+          buildConnectivityScoreContext(),
+          groupName,
+        );
         // Let the core choose the first healthy member; never persist a manual
         // selection merely because a test completed before another one.
-        await applyGroupProxyOrder(groupName, input.orderedNames);
+        await applyGroupProxyOrder(groupName, latestOrder);
       } catch (error) {
         console.warn(
           `[LiveConnectivityOrder] early pick failed: ${groupName} -> ${node}`,

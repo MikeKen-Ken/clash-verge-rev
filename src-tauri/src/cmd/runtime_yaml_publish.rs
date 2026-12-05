@@ -89,11 +89,19 @@ async fn find_merged_local_pair() -> Option<(String, String, Option<String>)> {
     Some((udp_uid, all_uid, current_uid))
 }
 
-async fn render_profile_runtime_yaml(uid: &str, current_uid: Option<&str>) -> anyhow::Result<String> {
-    if current_uid == Some(uid) {
+async fn desktop_mode_is_rule() -> bool {
+    let clash = Config::clash().await.latest_arc();
+    match clash.0.get("mode").and_then(|v| v.as_str()) {
+        None => true,
+        Some(m) => m.eq_ignore_ascii_case("rule"),
+    }
+}
+
+async fn render_profile_runtime_yaml(uid: &str, current_uid: Option<&str>, is_rule_mode: bool) -> anyhow::Result<String> {
+    if is_rule_mode && current_uid == Some(uid) {
         return current_runtime_yaml().await;
     }
-    let mapping = enhance::enhance_for_profile(uid).await;
+    let mapping = enhance::enhance_for_profile_rule_mode(uid).await;
     serde_yaml_ng::to_string(&mapping).map_err(|e| anyhow::anyhow!("failed to convert config to yaml: {e}"))
 }
 
@@ -107,15 +115,21 @@ pub async fn publish_running_runtime_yaml() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let is_rule_mode = desktop_mode_is_rule().await;
     let pair = find_merged_local_pair().await;
     let (primary_bytes, all_bytes) = if let Some((udp_uid, all_uid, current_uid)) = pair {
-        let udp_content = render_profile_runtime_yaml(&udp_uid, current_uid.as_deref()).await?;
+        let udp_content = render_profile_runtime_yaml(&udp_uid, current_uid.as_deref(), is_rule_mode).await?;
         validate_runtime_yaml(&udp_content)?;
-        let all_content = render_profile_runtime_yaml(&all_uid, current_uid.as_deref()).await?;
+        let all_content = render_profile_runtime_yaml(&all_uid, current_uid.as_deref(), is_rule_mode).await?;
         validate_runtime_yaml(&all_content)?;
         (udp_content.into_bytes(), Some(all_content.into_bytes()))
     } else {
-        let content = current_runtime_yaml().await?;
+        let current_uid = Config::profiles().await.latest_arc().get_current().map(|s| s.to_string());
+        let content = if !is_rule_mode && let Some(uid) = current_uid.as_deref() {
+            render_profile_runtime_yaml(uid, None, false).await?
+        } else {
+            current_runtime_yaml().await?
+        };
         validate_runtime_yaml(&content)?;
         (content.into_bytes(), None)
     };

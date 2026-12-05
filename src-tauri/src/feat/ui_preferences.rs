@@ -4,10 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
-use tokio::fs;
+use tokio::{fs, sync::Mutex};
 
 const GROUP_SUBSCRIPTION_ALL_SENTINEL: &str = "__all__";
+static UI_PREFS_LOCK: Mutex<()> = Mutex::const_new(());
+static UI_PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupRegionFilterRule {
@@ -73,19 +76,39 @@ async fn write_ui_preferences(path: &Path, prefs: &UiPreferences) -> Result<()> 
         fs::create_dir_all(parent).await?;
     }
     let text = serde_json::to_string_pretty(prefs)?;
-    fs::write(path, text).await?;
+    let seq = UI_PREFS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ui-preferences.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
+    fs::write(&tmp_path, text.as_bytes()).await?;
+    if let Err(err) = fs::rename(&tmp_path, path).await {
+        let _ = fs::remove_file(&tmp_path).await;
+        return Err(err.into());
+    }
     Ok(())
+}
+
+async fn save_connection_table_ui_at(
+    path: &Path,
+    order: Vec<String>,
+    visibility: HashMap<String, bool>,
+) -> Result<()> {
+    let _guard = UI_PREFS_LOCK.lock().await;
+    let mut prefs = read_ui_preferences(path).await?;
+    prefs.connection_table_order = if order.is_empty() { None } else { Some(order) };
+    prefs.connection_table_visibility = if visibility.is_empty() { None } else { Some(visibility) };
+    write_ui_preferences(path, &prefs).await
 }
 
 pub async fn save_connection_table_ui(order: Vec<String>, visibility: HashMap<String, bool>) -> Result<()> {
     let path = ui_preferences_path()?;
-    let mut prefs = read_ui_preferences(&path).await?;
-    prefs.connection_table_order = if order.is_empty() { None } else { Some(order) };
-    prefs.connection_table_visibility = if visibility.is_empty() { None } else { Some(visibility) };
-    write_ui_preferences(&path, &prefs).await
+    save_connection_table_ui_at(&path, order, visibility).await
 }
 
 pub async fn get_connection_table_ui() -> Result<ConnectionTableUiState> {
+    let _guard = UI_PREFS_LOCK.lock().await;
     let path = ui_preferences_path()?;
     let prefs = read_ui_preferences(&path).await?;
     Ok(ConnectionTableUiState {
@@ -197,31 +220,47 @@ fn clean_group_region_filter(
         .collect()
 }
 
-pub async fn save_group_subscription_inclusion(inclusion: HashMap<String, HashMap<String, bool>>) -> Result<()> {
+async fn save_group_subscription_inclusion_at(
+    path: &Path,
+    inclusion: HashMap<String, HashMap<String, bool>>,
+) -> Result<()> {
     let cleaned = clean_group_subscription_inclusion(inclusion);
-
-    let path = ui_preferences_path()?;
-    let mut prefs = read_ui_preferences(&path).await?;
+    let _guard = UI_PREFS_LOCK.lock().await;
+    let mut prefs = read_ui_preferences(path).await?;
     prefs.group_subscription_inclusion = if cleaned.is_empty() { None } else { Some(cleaned) };
-    write_ui_preferences(&path, &prefs).await
+    write_ui_preferences(path, &prefs).await
+}
+
+pub async fn save_group_subscription_inclusion(inclusion: HashMap<String, HashMap<String, bool>>) -> Result<()> {
+    let path = ui_preferences_path()?;
+    save_group_subscription_inclusion_at(&path, inclusion).await
 }
 
 pub async fn get_group_subscription_inclusion() -> Result<Option<HashMap<String, HashMap<String, bool>>>> {
+    let _guard = UI_PREFS_LOCK.lock().await;
     let path = ui_preferences_path()?;
     let prefs = read_ui_preferences(&path).await?;
     Ok(prefs.group_subscription_inclusion)
 }
 
-pub async fn save_group_region_filter(filter: HashMap<String, GroupRegionFilterRule>) -> Result<()> {
+async fn save_group_region_filter_at(
+    path: &Path,
+    filter: HashMap<String, GroupRegionFilterRule>,
+) -> Result<()> {
     let cleaned = clean_group_region_filter(filter);
-
-    let path = ui_preferences_path()?;
-    let mut prefs = read_ui_preferences(&path).await?;
+    let _guard = UI_PREFS_LOCK.lock().await;
+    let mut prefs = read_ui_preferences(path).await?;
     prefs.group_region_filter = if cleaned.is_empty() { None } else { Some(cleaned) };
-    write_ui_preferences(&path, &prefs).await
+    write_ui_preferences(path, &prefs).await
+}
+
+pub async fn save_group_region_filter(filter: HashMap<String, GroupRegionFilterRule>) -> Result<()> {
+    let path = ui_preferences_path()?;
+    save_group_region_filter_at(&path, filter).await
 }
 
 pub async fn get_group_region_filter() -> Result<Option<HashMap<String, GroupRegionFilterRule>>> {
+    let _guard = UI_PREFS_LOCK.lock().await;
     let path = ui_preferences_path()?;
     let prefs = read_ui_preferences(&path).await?;
     Ok(prefs.group_region_filter)
@@ -337,5 +376,43 @@ mod tests {
         let g = cleaned.get("Google").expect("Google preserved");
         assert_eq!(g.get("sub_b"), Some(&false));
         assert!(!g.contains_key("sub_a"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_saves_preserve_all_fields_without_corruption() {
+        let dir = std::env::temp_dir().join(format!("ui_prefs_concurrent_{}", std::process::id()));
+        fs::create_dir_all(&dir).await.expect("mkdir");
+        let path = dir.join("ui-preferences.json");
+
+        let mut vis = HashMap::new();
+        vis.insert("host".to_string(), false);
+        let mut sub = HashMap::new();
+        let mut sub_inner = HashMap::new();
+        sub_inner.insert("sub_1".to_string(), false);
+        sub.insert("Google".to_string(), sub_inner);
+        let mut reg = HashMap::new();
+        reg.insert(
+            "Google".to_string(),
+            GroupRegionFilterRule {
+                mode: "exclude".to_string(),
+                flags: vec!["🇨🇳".to_string()],
+            },
+        );
+
+        let (r1, r2, r3) = tokio::join!(
+            save_connection_table_ui_at(&path, vec!["host".to_string()], vis),
+            save_group_subscription_inclusion_at(&path, sub),
+            save_group_region_filter_at(&path, reg),
+        );
+        r1.expect("table save");
+        r2.expect("sub save");
+        r3.expect("region save");
+
+        let text = fs::read_to_string(&path).await.expect("read json");
+        let parsed: UiPreferences = serde_json::from_str(&text).expect("valid json");
+        assert!(parsed.connection_table_order.is_some());
+        assert!(parsed.group_subscription_inclusion.is_some());
+        assert!(parsed.group_region_filter.is_some());
+        let _ = fs::remove_dir_all(&dir).await;
     }
 }
