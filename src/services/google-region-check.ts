@@ -25,8 +25,11 @@ import {
   loadGroupSubscriptionInclusionMap,
   loadMergeInclusionMap,
   resolveEffectiveGroupRegionRule,
+  UNSUPPORTED_GOOGLE_FLAGS,
 } from "@/services/profile-merge";
 import { buildConnectivityScoreContext } from "@/services/proxy-region-sort";
+
+export { UNSUPPORTED_GOOGLE_FLAGS };
 
 export type NodeGoogleCheckStatus =
   | "pending"
@@ -140,20 +143,6 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   targetCleanCount: 30,
   minCleanNodes: 5,
 };
-
-export const UNSUPPORTED_GOOGLE_FLAGS = new Set([
-  "🇨🇳",
-  "🇭🇰",
-  "🇲🇴",
-  "🇷🇺",
-  "🇧🇾",
-  "🇮🇷",
-  "🇰🇵",
-  "🇸🇾",
-  "🇨🇺",
-  "🇻🇪",
-  "🇦🇫",
-]);
 
 const INFO_NODE_RE =
   /剩余流量|套餐到期|到期时间|过期时间|距离下次重置|重置流量|更新订阅|最新官网|官方网站|防失联|网址发布|traffic|expire/i;

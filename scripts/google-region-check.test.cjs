@@ -719,7 +719,7 @@ test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule f
   assert.equal(def.probesPerNode, 5);
   assert.equal(def.quarantineDays, 7);
   assert.equal(def.concurrency, 4);
-  assert.equal(def.targetCleanCount, 10);
+  assert.equal(def.targetCleanCount, 30);
   assert.equal(def.minCleanNodes, 5);
   assert.equal(def.autoCheckIntervalHours, 6);
 
@@ -816,7 +816,14 @@ test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, regio
     proxiesData: {
       proxies: {
         Auto: {
-          all: ["🇯🇵 机场A 01", "🇺🇸 机场A 02", "DIRECT"],
+          all: [
+            "🇯🇵 机场A 01",
+            "🇺🇸 机场A 02",
+            "🇨🇺 机场A 03",
+            "🇲🇲 机场A 04",
+            "🇭🇰 机场A 05",
+            "DIRECT",
+          ],
         },
       },
     },
@@ -824,7 +831,7 @@ test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, regio
   const defaultCandidates = await defaultCheckMod.resolveGoogleCandidateNodes();
   assert.deepEqual(
     Array.from(defaultCandidates, (c) => c.proxyName),
-    ["🇯🇵 机场A 01"],
+    ["🇯🇵 机场A 01", "🇺🇸 机场A 02"],
   );
 
   const { checkMod } = loadGoogleRegionModules({
@@ -869,6 +876,9 @@ test("resolveGoogleCandidateNodes respects Layer 1 Google group inclusion, regio
             "🇭🇰 自建VPS 01",
             "🇯🇵 自建VPS 01",
             "🇺🇸 机场A 01",
+            "🇨🇺 机场A 02",
+            "🇲🇲 机场A 03",
+            "🇭🇰 机场A 04",
             "🇺🇸 机场C 01",
             "DIRECT",
           ],

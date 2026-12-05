@@ -696,6 +696,8 @@ test("buildMergedYamlVariant applies strict GoogleNodeAllowlist and survives cus
   ].find((g) => g.name === "Google");
   assert.deepEqual(Array.from(defaultRegionFallbackGoogle.proxies), [
     "🇯🇵 机场A 01",
+    "🇺🇸 机场A 02",
+    "🇸🇬 机场A 03",
   ]);
 
   const allRegionsFallbackYaml = jsYaml.load(
@@ -713,7 +715,7 @@ test("buildMergedYamlVariant applies strict GoogleNodeAllowlist and survives cus
   ]);
 });
 
-test("Google region filter defaults to Japan only and respects custom UI region overrides through custom-clash-script", () => {
+test("Google group strictly excludes unsupported Google/AI/Antigravity regions even under explicit overrides through custom-clash-script", () => {
   const { mod } = loadProfileMerge();
   const targetYaml = jsYaml.load(makeTargetBaseYaml());
   const clashScriptSource = fs.readFileSync(
@@ -757,9 +759,41 @@ test("Google region filter defaults to Japan only and respects custom UI region 
       [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
       [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
     },
+    {
+      name: "🇨🇺 机场A 01",
+      type: "ss",
+      server: "192.0.2.14",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "🇲🇲 机场A 01",
+      type: "ss",
+      server: "192.0.2.15",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "🇨🇳 机场A 01",
+      type: "ss",
+      server: "192.0.2.16",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
+    {
+      name: "古巴 机场A 02",
+      type: "ss",
+      server: "192.0.2.17",
+      port: 443,
+      [mod.MERGE_SOURCE_UID_SYMBOL]: "sub_a",
+      [mod.MERGE_SOURCE_NAME_SYMBOL]: "机场A",
+    },
   ];
 
-  // Default: Google keeps only Japan exit nodes (including 🇨🇳➡️🇯🇵 transit)
+  // Default: Google keeps supported regions (including 🇨🇳➡️🇯🇵 transit) and excludes HK/CU/MM/CN
   const defaultMerged = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {}),
   );
@@ -767,12 +801,34 @@ test("Google region filter defaults to Japan only and respects custom UI region 
   const defaultGoogle = defaultEnhanced["proxy-groups"].find(
     (g) => g.name === "Google",
   );
-  assert.deepEqual(Array.from(defaultGoogle.proxies), ["🇨🇳➡️🇯🇵 沪日专线 01"]);
+  assert.deepEqual(Array.from(defaultGoogle.proxies), [
+    "🇨🇳➡️🇯🇵 沪日专线 01",
+    "🇹🇼 机场A 01",
+    "🇺🇸 机场A 01",
+  ]);
 
-  // Custom allow: Japan + Taiwan
+  // Custom allow with unsupported flags mixed in: unsupported flags are stripped and ignored
+  const sanitizedRule = mod.resolveEffectiveGroupRegionRule("Google", {
+    Google: { mode: "allow", flags: ["🇯🇵", "🇨🇺", "🇭🇰"] },
+  });
+  assert.equal(sanitizedRule?.mode, "allow");
+  assert.deepEqual(Array.from(sanitizedRule?.flags ?? []), ["🇯🇵"]);
+  assert.equal(
+    mod.resolveEffectiveGroupRegionRule("Google", {
+      Google: { mode: "allow", flags: ["🇨🇺", "🇭🇰"] },
+    }),
+    null,
+  );
+  assert.equal(
+    mod.resolveEffectiveGroupRegionRule("Google", {
+      Google: { mode: "exclude", flags: ["🇨🇳", "🇭🇰"] },
+    }),
+    null,
+  );
+
   const customAllowMerged = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {
-      Google: { mode: "allow", flags: ["🇯🇵", "🇹🇼"] },
+      Google: { mode: "allow", flags: ["🇯🇵", "🇨🇺", "🇭🇰", "🇹🇼"] },
     }),
   );
   const customAllowEnhanced = clashMain(customAllowMerged);
@@ -784,7 +840,22 @@ test("Google region filter defaults to Japan only and respects custom UI region 
     "🇹🇼 机场A 01",
   ]);
 
-  // Explicit all-regions override: custom-clash-script respects user's UI selection
+  // Explicit exclude of a supported region (e.g. 🇺🇸) still excludes built-in unsupported regions too
+  const customExcludeMerged = jsYaml.load(
+    mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {
+      Google: { mode: "exclude", flags: ["🇺🇸"] },
+    }),
+  );
+  const customExcludeEnhanced = clashMain(customExcludeMerged);
+  const customExcludeGoogle = customExcludeEnhanced["proxy-groups"].find(
+    (g) => g.name === "Google",
+  );
+  assert.deepEqual(Array.from(customExcludeGoogle.proxies), [
+    "🇨🇳➡️🇯🇵 沪日专线 01",
+    "🇹🇼 机场A 01",
+  ]);
+
+  // Explicit all-regions override: built-in unsupported regions remain excluded
   const allMerged = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {
       Google: { mode: "all", flags: [] },
@@ -798,7 +869,6 @@ test("Google region filter defaults to Japan only and respects custom UI region 
     "🇨🇳➡️🇯🇵 沪日专线 01",
     "🇹🇼 机场A 01",
     "🇺🇸 机场A 01",
-    "🇭🇰 机场A 01",
   ]);
 });
 

@@ -34,10 +34,12 @@ import {
   isMergeSourceCandidate,
   isPrimaryMergeTarget,
   isProfileIncludedInMerge,
+  isUnsupportedGoogleRegionFlag,
   loadGroupRegionFilterMap,
   loadGroupSubscriptionInclusionMap,
   loadMergeInclusionMap,
   resolveEffectiveGroupRegionRule,
+  sanitizeGoogleRegionRule,
   saveGroupRegionFilterMap,
   saveGroupSubscriptionInclusionMap,
 } from "@/services/profile-merge";
@@ -164,6 +166,7 @@ const GroupSubscriptionDialogBody = ({
   const activeGroup = groupNames.includes(selectedGroup)
     ? selectedGroup
     : (groupNames[0] ?? "Google");
+  const isGoogleGroup = activeGroup === "Google";
 
   const activeRules = draft[activeGroup] ?? {};
   const hasExplicitSubRules = Object.keys(activeRules).length > 0;
@@ -223,25 +226,27 @@ const GroupSubscriptionDialogBody = ({
       labelKeys.map((flag, index) => [flag, index]),
     );
 
-    return Array.from(flagSet).sort((a, b) => {
-      const ca = customOrderIndex.get(a);
-      const cb = customOrderIndex.get(b);
-      if (ca !== undefined && cb !== undefined) return ca - cb;
-      if (ca !== undefined) return -1;
-      if (cb !== undefined) return 1;
+    return Array.from(flagSet)
+      .filter((flag) => !isGoogleGroup || !isUnsupportedGoogleRegionFlag(flag))
+      .sort((a, b) => {
+        const ca = customOrderIndex.get(a);
+        const cb = customOrderIndex.get(b);
+        if (ca !== undefined && cb !== undefined) return ca - cb;
+        if (ca !== undefined) return -1;
+        if (cb !== undefined) return 1;
 
-      const la = labelOrderIndex.get(a);
-      const lb = labelOrderIndex.get(b);
-      if (la !== undefined && lb !== undefined) return la - lb;
-      if (la !== undefined) return -1;
-      if (lb !== undefined) return 1;
+        const la = labelOrderIndex.get(a);
+        const lb = labelOrderIndex.get(b);
+        if (la !== undefined && lb !== undefined) return la - lb;
+        if (la !== undefined) return -1;
+        if (lb !== undefined) return 1;
 
-      return getRegionFlagLabel(a).localeCompare(
-        getRegionFlagLabel(b),
-        "zh-CN",
-      );
-    });
-  }, [proxiesData?.groups, regionDraft]);
+        return getRegionFlagLabel(a).localeCompare(
+          getRegionFlagLabel(b),
+          "zh-CN",
+        );
+      });
+  }, [isGoogleGroup, proxiesData?.groups, regionDraft]);
 
   const activeRegionRule = resolveEffectiveGroupRegionRule(
     activeGroup,
@@ -257,11 +262,16 @@ const GroupSubscriptionDialogBody = ({
   };
 
   const setRegionRuleForActiveGroup = (rule: GroupRegionFilterRule | null) => {
+    const normalizedRule = isGoogleGroup
+      ? sanitizeGoogleRegionRule(rule)
+      : rule && rule.mode !== "all"
+        ? rule
+        : null;
     const defaultRule = DEFAULT_GROUP_REGION_FILTERS[activeGroup];
     const hasNonAllDefault = Boolean(defaultRule && defaultRule.mode !== "all");
     setRegionDraft((prev) => {
       const next = { ...prev };
-      if (!rule || rule.mode === "all") {
+      if (!normalizedRule) {
         if (hasNonAllDefault) {
           next[activeGroup] = { mode: "all", flags: [] };
         } else {
@@ -271,19 +281,24 @@ const GroupSubscriptionDialogBody = ({
       }
       if (
         defaultRule &&
-        defaultRule.mode === rule.mode &&
-        defaultRule.flags.length === rule.flags.length &&
-        defaultRule.flags.every((flag, index) => flag === rule.flags[index])
+        defaultRule.mode === normalizedRule.mode &&
+        defaultRule.flags.length === normalizedRule.flags.length &&
+        defaultRule.flags.every(
+          (flag, index) => flag === normalizedRule.flags[index],
+        )
       ) {
         delete next[activeGroup];
       } else {
-        next[activeGroup] = rule;
+        next[activeGroup] = normalizedRule;
       }
       return next;
     });
   };
 
   const toggleRegionFlag = (flag: string) => {
+    if (isGoogleGroup && isUnsupportedGoogleRegionFlag(flag)) {
+      return;
+    }
     if (!activeRegionRule || activeRegionRule.mode === "all") {
       setRegionRuleForActiveGroup({ mode: "exclude", flags: [flag] });
       return;
@@ -426,11 +441,23 @@ const GroupSubscriptionDialogBody = ({
       }
     }
 
+    const sanitizedRegionDraft: GroupRegionFilterMap = { ...regionDraft };
+    if (Object.prototype.hasOwnProperty.call(sanitizedRegionDraft, "Google")) {
+      const cleanedGoogleRule = sanitizeGoogleRegionRule(
+        sanitizedRegionDraft.Google,
+      );
+      if (cleanedGoogleRule) {
+        sanitizedRegionDraft.Google = cleanedGoogleRule;
+      } else {
+        delete sanitizedRegionDraft.Google;
+      }
+    }
+
     setSaving(true);
     try {
       await Promise.all([
         saveGroupSubscriptionInclusionMap(draft),
-        saveGroupRegionFilterMap(regionDraft),
+        saveGroupRegionFilterMap(sanitizedRegionDraft),
       ]);
       await generateMergedProfile();
       onApplied?.();
@@ -444,8 +471,13 @@ const GroupSubscriptionDialogBody = ({
     }
   };
 
-  const regionSummaryText =
-    !activeRegionRule || activeRegionRule.mode === "all"
+  const regionSummaryText = isGoogleGroup
+    ? !activeRegionRule || activeRegionRule.mode === "all"
+      ? "当前：全部可用地区（已内置排除不支持地区）"
+      : activeRegionRule.mode === "allow"
+        ? `当前：仅保留 ${activeRegionRule.flags.length} 个地区（已内置排除不支持地区）`
+        : `当前：额外排除 ${activeRegionRule.flags.length} 个地区（已内置排除不支持地区）`
+    : !activeRegionRule || activeRegionRule.mode === "all"
       ? "当前：全部地区"
       : activeRegionRule.mode === "allow"
         ? `当前：仅保留 ${activeRegionRule.flags.length} 个地区`
@@ -518,7 +550,7 @@ const GroupSubscriptionDialogBody = ({
                 size="small"
                 onClick={() => setRegionRuleForActiveGroup(null)}
               >
-                全部地区
+                {isGoogleGroup ? "全部可用地区" : "全部地区"}
               </Button>
               <Button
                 size="small"
@@ -531,17 +563,19 @@ const GroupSubscriptionDialogBody = ({
               >
                 仅日本
               </Button>
-              <Button
-                size="small"
-                onClick={() =>
-                  setRegionRuleForActiveGroup({
-                    mode: "exclude",
-                    flags: ["🇨🇳"],
-                  })
-                }
-              >
-                排除中国
-              </Button>
+              {!isGoogleGroup && (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    setRegionRuleForActiveGroup({
+                      mode: "exclude",
+                      flags: ["🇨🇳"],
+                    })
+                  }
+                >
+                  排除中国
+                </Button>
+              )}
             </Stack>
           </Box>
           <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
@@ -565,6 +599,17 @@ const GroupSubscriptionDialogBody = ({
               );
             })}
           </Stack>
+          {isGoogleGroup && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              display="block"
+              sx={{ mt: 1 }}
+            >
+              已内置屏蔽 Google / AI
+              不支持地区（中国大陆、港澳、俄白、古巴、伊朗、朝鲜、叙利亚、委内瑞拉、阿富汗、缅甸），不可选入该组。
+            </Typography>
+          )}
         </Box>
 
         <Box

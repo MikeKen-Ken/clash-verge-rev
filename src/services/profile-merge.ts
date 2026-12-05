@@ -56,24 +56,31 @@ const MANAGED_RUNTIME_ALL_DESC = "Managed WebDAV runtime YAML slot (all nodes)";
 
 export const DOWNLOAD_AUTO_GROUP_NAME = "Download-Auto";
 export const DEFAULT_DOWNLOAD_SUB_MARK = "✅";
-const UNSUPPORTED_GOOGLE_FALLBACK_FLAGS = new Set([
-  "🇨🇳",
-  "🇭🇰",
-  "🇲🇴",
-  "🇷🇺",
-  "🇧🇾",
-  "🇮🇷",
-  "🇰🇵",
-  "🇸🇾",
-  "🇨🇺",
-  "🇻🇪",
-  "🇦🇫",
-]);
+export const UNSUPPORTED_GOOGLE_FLAG_LIST: readonly string[] = [
+  "🇨🇳", // 中国大陆
+  "🇭🇰", // 香港
+  "🇲🇴", // 澳门
+  "🇷🇺", // 俄罗斯
+  "🇧🇾", // 白俄罗斯
+  "🇮🇷", // 伊朗
+  "🇰🇵", // 朝鲜
+  "🇸🇾", // 叙利亚
+  "🇨🇺", // 古巴
+  "🇻🇪", // 委内瑞拉
+  "🇦🇫", // 阿富汗
+  "🇲🇲", // 缅甸
+];
+export const UNSUPPORTED_GOOGLE_FLAGS: ReadonlySet<string> = new Set(
+  UNSUPPORTED_GOOGLE_FLAG_LIST,
+);
+
+export function isUnsupportedGoogleRegionFlag(
+  flag: string | null | undefined,
+): boolean {
+  return Boolean(flag && UNSUPPORTED_GOOGLE_FLAGS.has(flag));
+}
+
 export const DEFAULT_GROUP_REGION_FILTERS: Readonly<GroupRegionFilterMap> = {
-  Google: {
-    mode: "exclude",
-    flags: Array.from(UNSUPPORTED_GOOGLE_FALLBACK_FLAGS),
-  },
   [DOWNLOAD_AUTO_GROUP_NAME]: { mode: "exclude", flags: ["🇨🇳"] },
 };
 
@@ -153,12 +160,26 @@ export function extractExitRegionFlag(proxyName: string): string | null {
   return resolveRegionFlag(proxyName) ?? resolveFlag(proxyName) ?? null;
 }
 
+export function sanitizeGoogleRegionRule(
+  rule: GroupRegionFilterRule | null | undefined,
+): GroupRegionFilterRule | null {
+  if (!rule || rule.mode === "all") return null;
+  const flags = rule.flags.filter(
+    (flag) => !UNSUPPORTED_GOOGLE_FLAGS.has(flag),
+  );
+  if (flags.length === 0) return null;
+  return { mode: rule.mode, flags };
+}
+
 export function resolveEffectiveGroupRegionRule(
   groupName: string,
   regionFilterMap: GroupRegionFilterMap = {},
 ): GroupRegionFilterRule | null {
   if (Object.prototype.hasOwnProperty.call(regionFilterMap, groupName)) {
     const rule = regionFilterMap[groupName];
+    if (groupName === "Google") {
+      return sanitizeGoogleRegionRule(rule);
+    }
     return rule && rule.mode !== "all" ? rule : null;
   }
   const def = DEFAULT_GROUP_REGION_FILTERS[groupName];
@@ -226,13 +247,28 @@ export function filterProxyNamesForGroup(
     subFilteredProxies = proxies;
   }
 
+  let baseProxies = subFilteredProxies;
+  if (groupName === "Google") {
+    const supported = subFilteredProxies.filter((proxy) => {
+      const flag = extractExitRegionFlag(String(proxy?.name ?? ""));
+      return !isUnsupportedGoogleRegionFlag(flag);
+    });
+    if (supported.length > 0) {
+      baseProxies = supported;
+    } else {
+      debugLog(
+        "[ProfileMerge] Google builtin unsupported-region filter matched 0 supported nodes; falling back to subscription-filtered nodes",
+      );
+    }
+  }
+
   const regionRule = resolveEffectiveGroupRegionRule(
     groupName,
     groupRegionFilter,
   );
-  let regionFilteredProxies = subFilteredProxies;
+  let regionFilteredProxies = baseProxies;
   if (regionRule) {
-    const matched = subFilteredProxies.filter((proxy) =>
+    const matched = baseProxies.filter((proxy) =>
       isProxyAllowedByRegionRule(proxy, regionRule),
     );
     if (matched.length > 0) {
@@ -243,13 +279,7 @@ export function filterProxyNamesForGroup(
       );
       return ["Auto"];
     } else if (groupName === "Google") {
-      const supportedFallback = subFilteredProxies.filter((proxy) => {
-        const flag = extractExitRegionFlag(String(proxy?.name ?? ""));
-        return !flag || !UNSUPPORTED_GOOGLE_FALLBACK_FLAGS.has(flag);
-      });
-      if (supportedFallback.length > 0) {
-        regionFilteredProxies = supportedFallback;
-      }
+      regionFilteredProxies = baseProxies;
       debugLog(
         "[ProfileMerge] Google region filter matched 0 nodes; falling back to supported regions",
       );
