@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 const STATS_FILE: &str = "proxy-connectivity-stats.json";
 const RETENTION_DAYS: i64 = 30;
-const DECAY_HALF_LIFE_DAYS: f64 = 3.0;
+const DECAY_HALF_LIFE_DAYS: f64 = 1.5;
 const PRIOR_VIRTUAL_SAMPLES: f64 = 12.0;
 const FALLBACK_DELAY_MS: f64 = 400.0;
 const PRIOR_MIN_DELAY_MS: f64 = 150.0;
@@ -30,7 +30,7 @@ const RECENT_FAIL_RATE_WEIGHT_MS: f64 = 3000.0;
 const RECENT_FAIL_RATE_MAX_PENALTY_MS: f64 = 2500.0;
 const THROUGHPUT_MAX_KBPS: i64 = 500_000;
 const THROUGHPUT_MAX_SAMPLES: i64 = 200;
-const THROUGHPUT_STALE_RESET_SECS: i64 = 7 * 86400;
+const THROUGHPUT_STALE_RESET_SECS: i64 = 2 * 86400;
 const THROUGHPUT_RETENTION_SECS: i64 = 30 * 86400;
 const MAX_SAFE_COUNT: i64 = 9_007_199_254_740_991;
 const MAX_FUTURE_TIMESTAMP_SKEW_SECS: i64 = 300;
@@ -362,7 +362,7 @@ fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_
     match profile {
         ScoreProfile::Download => {
             if tp < 1024.0 {
-                450.0 * ((1024.0 - tp) / 1024.0) * w
+                900.0 * ((1024.0 - tp) / 1024.0) * w
             } else if tp >= 4096.0 {
                 let gain = ((tp / 4096.0).log2() / 3.5).min(1.0);
                 -260.0 * gain * w
@@ -372,17 +372,17 @@ fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_
         }
         ScoreProfile::Google => {
             if tp < 512.0 {
-                350.0 * ((512.0 - tp) / 512.0) * w
-            } else if tp >= 1536.0 {
-                let bonus = ((tp / 1536.0).log2() / 4.0).min(1.0);
-                -120.0 * bonus * w
+                1000.0 * ((512.0 - tp) / 512.0) * w
+            } else if tp >= 768.0 {
+                let bonus = ((tp / 768.0).log2() / 4.0).min(1.0);
+                -180.0 * bonus * w
             } else {
                 0.0
             }
         }
         ScoreProfile::Default => {
             if tp < 512.0 {
-                250.0 * ((512.0 - tp) / 512.0) * w
+                500.0 * ((512.0 - tp) / 512.0) * w
             } else if tp >= 2048.0 {
                 let bonus = ((tp / 2048.0).log2() / 4.0).min(1.0);
                 -40.0 * bonus * w
@@ -702,8 +702,7 @@ mod tests {
     #[test]
     fn decay_weight_halves_every_half_life() {
         assert!((connectivity_decay_weight(0) - 1.0).abs() < f64::EPSILON);
-        assert!((connectivity_decay_weight(3) - 0.5).abs() < f64::EPSILON);
-        assert!((connectivity_decay_weight(6) - 0.25).abs() < f64::EPSILON);
+        assert!((connectivity_decay_weight(3) - 0.25).abs() < f64::EPSILON);
         assert_eq!(connectivity_decay_weight(30), 0.0);
     }
 
@@ -1083,5 +1082,88 @@ proxy-groups:
         );
         assert_eq!(sorted[0], "clean-today");
         assert_eq!(compute_throughput_delta_ms(lossy, ScoreProfile::Google, now_sec), 0.0);
+    }
+
+    #[test]
+    fn google_profile_demotes_throttled_node_with_old_history() {
+        let today = Local::now().date_naive();
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let five_days_ago_key = (today - Duration::days(5)).format("%Y-%m-%d").to_string();
+        let now_sec = Local::now().timestamp();
+
+        let mut throttled_days = HashMap::new();
+        throttled_days.insert(
+            five_days_ago_key.clone(),
+            DayCounts { s: 50, f: 0, ds: 50 * 240, ..DayCounts::default() },
+        );
+        throttled_days.insert(
+            today_key.clone(),
+            DayCounts { s: 45, f: 5, ds: 45 * 640 + 5 * 5000, ..DayCounts::default() },
+        );
+
+        let mut clean_days = HashMap::new();
+        clean_days.insert(
+            five_days_ago_key.clone(),
+            DayCounts { s: 50, f: 0, ds: 50 * 900, ..DayCounts::default() },
+        );
+        clean_days.insert(
+            today_key.clone(),
+            DayCounts { s: 50, f: 0, ds: 50 * 500, ..DayCounts::default() },
+        );
+
+        let mut fast_days = HashMap::new();
+        fast_days.insert(
+            five_days_ago_key,
+            DayCounts { s: 50, f: 0, ds: 50 * 750, ..DayCounts::default() },
+        );
+        fast_days.insert(
+            today_key,
+            DayCounts { s: 46, f: 4, ds: 46 * 680 + 4 * 5000, ..DayCounts::default() },
+        );
+
+        let mut throttled = sum_weighted_days(&throttled_days, today);
+        throttled.last_success_at = now_sec;
+        throttled.throughput_kbps = 245;
+        throttled.throughput_samples = 200;
+        throttled.throughput_updated_at = now_sec;
+
+        let mut clean = sum_weighted_days(&clean_days, today);
+        clean.last_success_at = now_sec;
+
+        let mut fast = sum_weighted_days(&fast_days, today);
+        fast.last_success_at = now_sec;
+        fast.throughput_kbps = 1000;
+        fast.throughput_samples = 50;
+        fast.throughput_updated_at = now_sec;
+
+        let mut stats = HashMap::new();
+        stats.insert("throttled-old-star".into(), throttled);
+        stats.insert("clean-recent".into(), clean);
+        stats.insert("fast-1000kbps".into(), fast);
+
+        let prior = compute_prior_effective_delay_ms(&stats);
+        let sorted = sort_names_by_connectivity_for_group(
+            &["throttled-old-star".into(), "clean-recent".into(), "fast-1000kbps".into()],
+            &stats,
+            prior,
+            now_sec,
+            "Google",
+        );
+        assert_eq!(sorted[2], "throttled-old-star");
+        assert_eq!(
+            compute_throughput_delta_ms(
+                WeightedStats {
+                    success: 20.0,
+                    delay_sum: 20.0 * 400.0,
+                    throughput_kbps: 600,
+                    throughput_samples: 10,
+                    throughput_updated_at: now_sec,
+                    ..WeightedStats::default()
+                },
+                ScoreProfile::Google,
+                now_sec,
+            ),
+            0.0
+        );
     }
 }

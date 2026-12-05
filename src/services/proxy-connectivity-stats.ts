@@ -15,7 +15,7 @@ const STORE_VERSION = 2;
 /** 原始按天数据最多保留天数（超过则物理删除） */
 export const CONNECTIVITY_RETENTION_DAYS = 30;
 /** 指数衰减半衰期（天）：age 天前的数据权重 = 0.5 ^ (age / halfLife) */
-export const CONNECTIVITY_DECAY_HALF_LIFE_DAYS = 3;
+export const CONNECTIVITY_DECAY_HALF_LIFE_DAYS = 1.5;
 /** 平滑平均有效延迟的虚拟样本数 k */
 export const CONNECTIVITY_PRIOR_VIRTUAL_SAMPLES = 12;
 /** 全局无实测时的默认先验延迟（ms） */
@@ -55,8 +55,8 @@ export const CONNECTIVITY_RECENT_FAIL_RATE_MAX_PENALTY_MS = 2500;
 export const CONNECTIVITY_THROUGHPUT_MAX_KBPS = 500_000;
 /** 被动吞吐样本上限 */
 export const CONNECTIVITY_THROUGHPUT_MAX_SAMPLES = 200;
-/** 被动吞吐新鲜度半衰期（秒）：7 天 */
-export const CONNECTIVITY_THROUGHPUT_HALF_LIFE_SECS = 7 * 86400;
+/** 被动吞吐新鲜度半衰期（秒）：2 天 */
+export const CONNECTIVITY_THROUGHPUT_HALF_LIFE_SECS = 2 * 86400;
 /** 被动吞吐最大保留窗口（秒）：30 天 */
 export const CONNECTIVITY_THROUGHPUT_RETENTION_SECS = 30 * 86400;
 /** 面板展示分：有效延迟 ≤ 该值记 100 分（ms） */
@@ -800,7 +800,7 @@ export function computeThroughputDeltaMs(
 
   if (profile === "download") {
     if (tp < 1024) {
-      return 450 * ((1024 - tp) / 1024) * w;
+      return 900 * ((1024 - tp) / 1024) * w;
     }
     if (tp >= 4096) {
       const gain = Math.min(1, Math.log2(tp / 4096) / 3.5);
@@ -810,16 +810,16 @@ export function computeThroughputDeltaMs(
   }
   if (profile === "google") {
     if (tp < 512) {
-      return 350 * ((512 - tp) / 512) * w;
+      return 1000 * ((512 - tp) / 512) * w;
     }
-    if (tp >= 1536) {
-      const bonus = Math.min(1, Math.log2(tp / 1536) / 4);
-      return -120 * bonus * w;
+    if (tp >= 768) {
+      const bonus = Math.min(1, Math.log2(tp / 768) / 4);
+      return -180 * bonus * w;
     }
     return 0;
   }
   if (tp < 512) {
-    return 250 * ((512 - tp) / 512) * w;
+    return 500 * ((512 - tp) / 512) * w;
   }
   if (tp >= 2048) {
     const bonus = Math.min(1, Math.log2(tp / 2048) / 4);

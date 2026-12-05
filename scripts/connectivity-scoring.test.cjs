@@ -334,3 +334,63 @@ test("daily sample cap and recent fail-rate penalty prevent stale lossy node loc
     0,
   );
 });
+
+test("1.5d half-life and stronger Google throughput penalty demote throttled node with old history", () => {
+  const now = new Date();
+  const today = formatTodayKey(now);
+  const fiveDaysAgo = formatTodayKey(new Date(now.getTime() - 5 * 86400 * 1000));
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  const mod = setup({
+    v: 2,
+    data: {
+      "throttled-old-star": {
+        days: {
+          [fiveDaysAgo]: { s: 50, f: 0, ds: 50 * 240 },
+          [today]: { s: 45, f: 5, ds: 45 * 640 + 5 * 5000 },
+        },
+        ls: nowSec,
+        tp: 245,
+        tpn: 200,
+        tpt: nowSec,
+      },
+      "clean-recent": {
+        days: {
+          [fiveDaysAgo]: { s: 50, f: 0, ds: 50 * 900 },
+          [today]: { s: 50, f: 0, ds: 50 * 500 },
+        },
+        ls: nowSec,
+      },
+      "fast-1000kbps": {
+        days: {
+          [fiveDaysAgo]: { s: 50, f: 0, ds: 50 * 750 },
+          [today]: { s: 46, f: 4, ds: 46 * 680 + 4 * 5000 },
+        },
+        ls: nowSec,
+        tp: 1000,
+        tpn: 50,
+        tpt: nowSec,
+      },
+    },
+  });
+
+  assert.equal(mod.connectivityDecayWeight(3), 0.25);
+
+  const ctx = mod.buildConnectivityScoreContext();
+  assert.ok(
+    ctx.scoreFor("clean-recent", "Google") > ctx.scoreFor("throttled-old-star", "Google"),
+    "clean-recent must outrank throttled-old-star in Google",
+  );
+  assert.ok(
+    ctx.scoreFor("fast-1000kbps", "Google") > ctx.scoreFor("throttled-old-star", "Google"),
+    "fast-1000kbps must outrank throttled-old-star in Google",
+  );
+  assert.equal(
+    mod.computeThroughputDeltaMs(
+      { success: 20, failure: 0, delaySum: 8000, throughputKbps: 600, throughputSamples: 10, throughputUpdatedAt: nowSec },
+      "google",
+      nowSec,
+    ),
+    0,
+  );
+});
