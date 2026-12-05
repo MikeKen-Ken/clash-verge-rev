@@ -87,7 +87,7 @@ async function scenario(automatic) {
     return exports;
   }
   const delay = load(path.join(root, "src/services/delay.ts"));
-  delay.setDelayCheckConcurrency(150);
+  delay.setDelayCheckConcurrency(100);
   const manager = delay.default;
   const names = Array.from({ length: 300 }, (_, i) => `node-${i}`);
   const groups = ["Auto", "JP", "Download"].map((name) => ({
@@ -152,7 +152,7 @@ async function scenario(automatic) {
   await Promise.all(jobs);
   assert.equal(requests, 300, "Shared nodes must be tested once per session");
   assert(
-    peak <= 150,
+    peak <= 100,
     "Automatic groups must share the configured worker budget",
   );
   return succeeded;

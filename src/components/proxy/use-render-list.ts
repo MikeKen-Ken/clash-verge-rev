@@ -194,7 +194,7 @@ export const useRenderList = (
             targetGroup.name,
             "",
             0,
-            targetGroup?.timeout ?? 5000,
+            targetGroup?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS,
             undefined,
             targetGroup.type,
           );
@@ -231,7 +231,7 @@ export const useRenderList = (
           firstGroup.name,
           "",
           0,
-          firstGroup?.timeout ?? 5000,
+          firstGroup?.timeout ?? DEFAULT_GROUP_TIMEOUT_MS,
           undefined,
           firstGroup.type,
         );

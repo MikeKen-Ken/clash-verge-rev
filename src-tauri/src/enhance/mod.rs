@@ -600,7 +600,8 @@ const HEALTH_CHECK_MAX_MS: u64 = 60_000;
 fn apply_health_check_defaults(mut config: Mapping, verge: &IVerge) -> Mapping {
     let timeout = verge
         .health_check_timeout
-        .filter(|&v| v > 0 && v <= HEALTH_CHECK_MAX_MS);
+        .filter(|&v| v > 0 && v <= HEALTH_CHECK_MAX_MS)
+        .or(Some(2_000));
     let selected_timeout = verge
         .health_check_selected_timeout
         .filter(|&v| v > 0 && v <= HEALTH_CHECK_MAX_MS)

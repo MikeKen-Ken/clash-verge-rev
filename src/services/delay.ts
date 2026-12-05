@@ -15,8 +15,8 @@ export const ANDROID_HEALTH_CHECK_FALLBACK_URL = DEFAULT_DELAY_TEST_URL;
 const listenerSubscriptionKey = (group: string, name: string) =>
   `${String(group ?? "")}\u0000${name}`;
 
-/** 配置里未指定时的默认超时（与 core GroupBase 一致） */
-export const DEFAULT_GROUP_TIMEOUT_MS = 5000;
+/** 配置里未指定时的默认超时（与 core/策略组一致） */
+export const DEFAULT_GROUP_TIMEOUT_MS = 2000;
 
 /** 由设置页/代理页快捷设置写入的全局默认（verge health_check_*），组未配置时使用 */
 let defaultHealthCheckOverrides: {
@@ -105,23 +105,37 @@ const CACHE_MAX_SIZE = 4096;
 /** 非超容量时，主动扫 TTL 的最小间隔，避免每次 setDelay 全表扫描 */
 const CACHE_PRUNE_INTERVAL_MS = 60_000;
 const DELAY_CHECK_CONCURRENCY_STORAGE_KEY = "health_check_concurrency";
-export const DELAY_CHECK_CONCURRENCY_PRESETS = [30, 50, 100, 150, 200] as const;
+export const DELAY_CHECK_CONCURRENCY_PRESETS = [10, 20, 30, 50, 100] as const;
 
 const DEFAULT_DELAY_CHECK_CONCURRENCY = 30;
 
-const LEGACY_DELAY_CHECK_CONCURRENCY = new Set([10, 20, 40]);
+const LEGACY_DELAY_CHECK_CONCURRENCY = new Set([40, 150, 200]);
+
+function persistNormalizedDelayCheckConcurrency(value: number) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(DELAY_CHECK_CONCURRENCY_STORAGE_KEY, String(value));
+  } catch {
+    // ignore localStorage failure
+  }
+}
 
 function resolveInitialDelayCheckConcurrency(): number {
   if (typeof window === "undefined") return DEFAULT_DELAY_CHECK_CONCURRENCY;
   try {
     const raw = localStorage.getItem(DELAY_CHECK_CONCURRENCY_STORAGE_KEY);
+    if (raw == null || raw === "") {
+      return DEFAULT_DELAY_CHECK_CONCURRENCY;
+    }
     const parsed = Number(raw);
     if ((DELAY_CHECK_CONCURRENCY_PRESETS as readonly number[]).includes(parsed)) {
       return parsed;
     }
     if (LEGACY_DELAY_CHECK_CONCURRENCY.has(parsed)) {
-      return 30;
+      persistNormalizedDelayCheckConcurrency(DEFAULT_DELAY_CHECK_CONCURRENCY);
+      return DEFAULT_DELAY_CHECK_CONCURRENCY;
     }
+    persistNormalizedDelayCheckConcurrency(DEFAULT_DELAY_CHECK_CONCURRENCY);
     return DEFAULT_DELAY_CHECK_CONCURRENCY;
   } catch {
     return DEFAULT_DELAY_CHECK_CONCURRENCY;

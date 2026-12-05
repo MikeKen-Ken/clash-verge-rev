@@ -402,6 +402,9 @@ impl IVerge {
                     {
                         config.start_page = Some(String::from("/"));
                     }
+                    if matches!(config.health_check_timeout, Some(250 | 300)) {
+                        config.health_check_timeout = Some(2000);
+                    }
                     config
                 }
                 Err(err) => {
@@ -470,6 +473,7 @@ impl IVerge {
             auto_check_update: Some(true),
             enable_builtin_enhanced: Some(true),
             default_latency_test: Some("https://www.gstatic.com/generate_204".into()),
+            health_check_timeout: Some(2000),
             auto_log_clean: Some(2), // 1: 1天, 2: 7天, 3: 30天, 4: 90天
             enable_auto_backup_schedule: Some(false),
             auto_backup_interval_hours: Some(24),

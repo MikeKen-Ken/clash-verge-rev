@@ -112,3 +112,37 @@ test("cross-group bulk reuse ignores short-timeout timeouts for longer-timeout g
   assert.equal(mod.canReuseBulkDelay(strictMap.get("slow"), 1500), true);
   assert.equal(mod.canReuseBulkDelay({ delay: 0, updatedAt: Date.now(), timeoutMs: 1500 }, 5000), false);
 });
+
+test("delay timeout default and concurrency presets stay within safe practical bounds", () => {
+  const storage = new Map([["health_check_concurrency", "200"]]);
+  const mod = createLoader(
+    {
+      "@/services/proxy-connectivity-stats": {
+        hydrateConnectivityStatsFromDisk: noop,
+      },
+      "@/utils/debug": { debugLog: noop },
+      "tauri-plugin-mihomo-api": {
+        delayProxyByName: async () => ({ delay: 75 }),
+      },
+    },
+    {
+      window: {},
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+      },
+    },
+  )("src/services/delay.ts");
+
+  assert.equal(mod.DEFAULT_GROUP_TIMEOUT_MS, 2000);
+  assert.deepEqual(Array.from(mod.DELAY_CHECK_CONCURRENCY_PRESETS), [10, 20, 30, 50, 100]);
+  assert.equal(mod.getDelayCheckConcurrency(), 30);
+  assert.equal(storage.get("health_check_concurrency"), "30");
+
+  mod.setDelayCheckConcurrency(200);
+  assert.equal(mod.getDelayCheckConcurrency(), 30);
+  mod.setDelayCheckConcurrency(150);
+  assert.equal(mod.getDelayCheckConcurrency(), 30);
+  mod.setDelayCheckConcurrency(20);
+  assert.equal(mod.getDelayCheckConcurrency(), 20);
+});

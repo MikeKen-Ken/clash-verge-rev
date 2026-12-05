@@ -66,10 +66,10 @@ const isMode = (value: unknown): value is Mode =>
 
 const DEFAULT_AUTO_REFRESH_INTERVAL_SECONDS = 5;
 
-const DEFAULT_HEALTH_TIMEOUT_MS = 250;
+const DEFAULT_HEALTH_TIMEOUT_MS = 2000;
 
 /** 健康检测相关下拉预设（ms） */
-const HEALTH_CHECK_PRESETS = [250, 300, 500, 1000, 3000, 5000] as const;
+const HEALTH_CHECK_PRESETS = [500, 1000, 2000, 3000, 5000] as const;
 
 const STORAGE_KEY_UI_MODE = "proxies_ui_mode";
 
