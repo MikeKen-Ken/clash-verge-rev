@@ -12,6 +12,7 @@ use std::{
     env::current_exe,
     path::{Path, PathBuf},
     process::Command as StdCommand,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio::sync::Mutex;
@@ -437,17 +438,33 @@ pub(super) async fn stop_core_by_service() -> Result<()> {
     Ok(())
 }
 
+static SERVICE_IPC_MISSING_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn should_warn_missing_service_ipc(tun_enabled: bool, is_admin: bool, already_warned: bool) -> bool {
+    tun_enabled && !is_admin && !already_warned
+}
+
 /// 检查服务是否正在运行
 pub async fn is_service_available() -> Result<()> {
     if let Err(e) = Path::metadata(clash_verge_service_ipc::IPC_PATH.as_ref()) {
         let verge = Config::verge().await;
         let verge_last = verge.latest_arc();
         let is_enable = verge_last.enable_tun_mode.unwrap_or(false);
-        if is_enable {
+        let is_admin = crate::core::handle::Handle::try_app_handle()
+            .is_some_and(tauri_plugin_clash_verge_sysinfo::is_current_app_handle_admin);
+        if should_warn_missing_service_ipc(
+            is_enable,
+            is_admin,
+            SERVICE_IPC_MISSING_WARNED.load(Ordering::Relaxed),
+        ) && !SERVICE_IPC_MISSING_WARNED.swap(true, Ordering::Relaxed)
+        {
             logging!(warn, Type::Service, "Some issue with service IPC Path: {}", e);
+        } else {
+            logging!(debug, Type::Service, "Service IPC Path unavailable: {}", e);
         }
         return Err(e.into());
     }
+    SERVICE_IPC_MISSING_WARNED.store(false, Ordering::Relaxed);
     match probe_service_version().await {
         Ok(ServiceStatus::Ready) => Ok(()),
         Ok(ServiceStatus::NeedsReinstall) => {
@@ -649,7 +666,7 @@ pub static SERVICE_MANAGER: Lazy<Mutex<ServiceManager>> = Lazy::new(|| Mutex::ne
 
 #[cfg(test)]
 mod tests {
-    use super::{ServiceManager, macos_admin_command, shell_single_quote};
+    use super::{ServiceManager, macos_admin_command, shell_single_quote, should_warn_missing_service_ipc};
     use std::time::Duration;
 
     #[test]
@@ -664,5 +681,13 @@ mod tests {
     #[test]
     fn service_ipc_timeout_allows_macos_daemon_startup() {
         assert!(ServiceManager::config().default_timeout >= Duration::from_secs(3));
+    }
+
+    #[test]
+    fn missing_service_ipc_warning_skips_admin_and_repeats() {
+        assert!(!should_warn_missing_service_ipc(true, true, false));
+        assert!(!should_warn_missing_service_ipc(false, false, false));
+        assert!(should_warn_missing_service_ipc(true, false, false));
+        assert!(!should_warn_missing_service_ipc(true, false, true));
     }
 }

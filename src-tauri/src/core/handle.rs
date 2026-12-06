@@ -51,6 +51,10 @@ impl Handle {
         APP_HANDLE.get().expect("App handle not initialized")
     }
 
+    pub fn try_app_handle() -> Option<&'static AppHandle> {
+        APP_HANDLE.get()
+    }
+
     pub async fn mihomo() -> RwLockReadGuard<'static, Mihomo> {
         Self::app_handle().mihomo().read().await
     }
