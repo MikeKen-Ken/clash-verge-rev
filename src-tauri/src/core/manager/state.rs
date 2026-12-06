@@ -151,6 +151,8 @@ impl CoreManager {
             }
         });
 
+        let _ = crate::utils::mihomo_ipc::wait_for_ipc_ready(Duration::from_millis(2000)).await;
+
         Ok(())
     }
 

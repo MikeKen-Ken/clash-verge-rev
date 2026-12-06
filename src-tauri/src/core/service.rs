@@ -494,6 +494,30 @@ pub fn is_service_ipc_path_exists() -> bool {
     Path::new(clash_verge_service_ipc::IPC_PATH).exists()
 }
 
+/// 快速检查系统是否注册了 Clash Verge Service；未安装服务时无需等待 IPC 超时。
+pub fn is_service_registered() -> bool {
+    if is_service_ipc_path_exists() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let is_registered = |name: &str| {
+            StdCommand::new("sc.exe")
+                .args(["query", name])
+                .creation_flags(0x08000000)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        is_registered("clash_verge_service") || is_registered("clash-verge-service")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 /// 探测服务版本：就绪 / 确认版本不匹配 / 暂时连不上
 async fn probe_service_version() -> std::result::Result<ServiceStatus, String> {
     match clash_verge_service_ipc::get_version().await {
@@ -553,6 +577,10 @@ impl ServiceManager {
     }
 
     pub async fn init(&mut self) -> Result<()> {
+        if !clash_verge_service_ipc::is_ipc_path_exists() {
+            self.0 = ServiceStatus::Unavailable("服务未安装".into());
+            bail!("Service IPC path does not exist");
+        }
         if let Err(e) = clash_verge_service_ipc::connect().await {
             self.0 = ServiceStatus::Unavailable(format!("服务连接失败: {e}"));
             return Err(e);
@@ -689,5 +717,18 @@ mod tests {
         assert!(!should_warn_missing_service_ipc(false, false, false));
         assert!(should_warn_missing_service_ipc(true, false, false));
         assert!(!should_warn_missing_service_ipc(true, false, true));
+    }
+
+    #[tokio::test]
+    async fn init_returns_fast_when_ipc_path_missing() {
+        if super::is_service_ipc_path_exists() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let mut manager = ServiceManager::default();
+        let res = manager.init().await;
+        assert!(res.is_err());
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(matches!(manager.current(), super::ServiceStatus::Unavailable(_)));
     }
 }

@@ -35,7 +35,12 @@ impl CoreManager {
             Config::verge().await.latest_arc().enable_tun_mode,
             crate::config::tun_privilege_available().await,
         ) {
-            if let Err(err) = crate::utils::mihomo_ipc::post_traffic_reset().await {
+            let mut reset_res = crate::utils::mihomo_ipc::post_traffic_reset().await;
+            if reset_res.is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                reset_res = crate::utils::mihomo_ipc::post_traffic_reset().await;
+            }
+            if let Err(err) = reset_res {
                 logging!(
                     warn,
                     Type::Core,
@@ -132,6 +137,16 @@ impl CoreManager {
                     let _ = manager.refresh().await;
                 }
             }
+            return;
+        }
+
+        // 未安装系统服务时，无需空等数秒重复探测不存在的服务 IPC 路径（直接走 Sidecar 模式）。
+        if !crate::core::service::is_service_registered() {
+            logging!(
+                debug,
+                Type::Service,
+                "Service is not registered; skipping service wait and starting in sidecar mode"
+            );
             return;
         }
 

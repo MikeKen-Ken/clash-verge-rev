@@ -31,20 +31,26 @@ type TaskID = u64;
 /// values (e.g. 1e17) register DelayTimer one-shots.
 const MAX_UPDATE_INTERVAL_MINUTES: u64 = 30 * 24 * 60;
 
+static WARNED_ABSURD_INTERVALS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<(std::string::String, u64)>>> =
+    std::sync::OnceLock::new();
+
 /// Returns `None` when the interval should not schedule a timer.
 fn sanitize_update_interval(uid: &str, interval: u64) -> Option<u64> {
     if interval == 0 {
         return None;
     }
     if interval > MAX_UPDATE_INTERVAL_MINUTES {
-        logging!(
-            warn,
-            Type::Timer,
-            "Ignoring absurd update_interval for uid={}: {}min (max {}min)",
-            uid,
-            interval,
-            MAX_UPDATE_INTERVAL_MINUTES
-        );
+        let cache = WARNED_ABSURD_INTERVALS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()));
+        if cache.lock().insert((uid.to_string(), interval)) {
+            logging!(
+                warn,
+                Type::Timer,
+                "Ignoring absurd update_interval for uid={}: {}min (max {}min)",
+                uid,
+                interval,
+                MAX_UPDATE_INTERVAL_MINUTES
+            );
+        }
         return None;
     }
     Some(interval)

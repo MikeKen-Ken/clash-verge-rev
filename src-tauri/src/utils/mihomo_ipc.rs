@@ -197,6 +197,29 @@ pub async fn post_traffic_reset() -> Result<()> {
     Ok(())
 }
 
+/// 轮询等待 Mihomo 控制面 IPC（命名管道 / Unix socket）真正可响应请求，消除启动后竞态失败。
+pub async fn wait_for_ipc_ready(max_wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok((socket_path, headers)) = build_ipc_headers().await
+            && std::path::Path::new(&socket_path).exists()
+            && let Ok(client) = build_raw_ipc_client(&socket_path, true)
+            && let Ok(resp) = client
+                .get("http://localhost/version")
+                .headers(headers)
+                .timeout(Duration::from_millis(250))
+                .send()
+                .await
+            && resp.status().is_success()
+        {
+            clear_ipc_client_cache();
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
 async fn post_typed_network_recovery_request(kind: &str, reason: &str) -> Result<reqwest::Response> {
     let (client, headers) = build_ipc_client().await?;
 

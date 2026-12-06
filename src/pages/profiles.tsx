@@ -274,7 +274,8 @@ const ProfilePage = () => {
       (item) =>
         item?.type === "remote" &&
         (item.option?.allow_auto_update !== false ||
-          item.option?.update_interval != null),
+          (item.option?.update_interval != null &&
+            item.option.update_interval !== 0)),
     );
     for (const item of remoteItems) {
       try {
@@ -282,7 +283,7 @@ const ProfilePage = () => {
           option: {
             ...(item.option || {}),
             allow_auto_update: false,
-            update_interval: undefined,
+            update_interval: 0,
           },
         });
       } catch {

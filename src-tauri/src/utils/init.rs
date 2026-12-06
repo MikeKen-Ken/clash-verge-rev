@@ -13,12 +13,66 @@ use crate::{
 use anyhow::Result;
 use chrono::{Local, TimeZone as _};
 use clash_verge_logging::Type;
-use std::{path::PathBuf, str::FromStr as _};
+use std::path::PathBuf;
 use tauri_plugin_shell::ShellExt as _;
 use tokio::fs;
-use tokio::fs::DirEntry;
 
 // TODO flexi_logger 提供了最大保留天数，或许我们应该用内置删除log文件
+/// 解析主程序、sidecar 与 service 日志文件名中的日期（支持 `YYYY-MM-DD_HH-MM-SS(.restart-XXXX)?.log`、
+/// `sidecar_YYYY-MM-DD_...`、`service_YYYY-MM-DD_...` 以及旧格式 `YYYY-MM-DD-HH.log`）；`latest.log` 系列返回 `None`。
+fn parse_log_date(file_name: &str) -> Option<chrono::NaiveDate> {
+    if !file_name.ends_with(".log") || file_name.ends_with("latest.log") {
+        return None;
+    }
+    let stem = &file_name[..file_name.len() - 4];
+    let date_part = stem
+        .strip_prefix("sidecar_")
+        .or_else(|| stem.strip_prefix("service_"))
+        .unwrap_or(stem);
+    let prefix = date_part.get(..10)?;
+    chrono::NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
+}
+
+fn is_active_latest_log(file_name: &str) -> bool {
+    matches!(file_name, "latest.log" | "sidecar_latest.log" | "service_latest.log")
+}
+
+async fn clean_log_dir(dir: &std::path::Path, keep_days: i64, now: chrono::DateTime<Local>) -> Result<usize> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut deleted = 0usize;
+    let mut read_dir = fs::read_dir(dir).await?;
+    while let Some(entry) = read_dir.next_entry().await? {
+        let file_name_os = entry.file_name();
+        let file_name = file_name_os.to_string_lossy();
+        if !file_name.ends_with(".log") || is_active_latest_log(&file_name) {
+            continue;
+        }
+
+        let file_time = if let Some(date) = parse_log_date(&file_name)
+            && let Some(naive_dt) = date.and_hms_opt(0, 0, 0)
+            && let Some(local_dt) = Local.from_local_datetime(&naive_dt).single()
+        {
+            local_dt
+        } else if let Ok(meta) = entry.metadata().await
+            && let Ok(modified) = meta.modified()
+        {
+            chrono::DateTime::<Local>::from(modified)
+        } else {
+            continue;
+        };
+
+        if now.signed_duration_since(file_time).num_days() > keep_days {
+            if entry.path().remove_if_exists().await.is_ok() {
+                deleted += 1;
+                logging!(info, Type::Setup, "delete log file: {}", file_name);
+            }
+        }
+    }
+    Ok(deleted)
+}
+
 /// 删除log文件
 pub async fn delete_log() -> Result<()> {
     let log_dir = dirs::app_logs_dir()?;
@@ -43,54 +97,10 @@ pub async fn delete_log() -> Result<()> {
 
     logging!(info, Type::Setup, "try to delete log files, day: {}", day);
 
-    // %Y-%m-%d to NaiveDateTime
-    let parse_time_str = |s: &str| {
-        let sa: Vec<&str> = s.split('-').collect();
-        if sa.len() != 4 {
-            return Err(anyhow::anyhow!("invalid time str"));
-        }
-
-        let year = i32::from_str(sa[0])?;
-        let month = u32::from_str(sa[1])?;
-        let day = u32::from_str(sa[2])?;
-        let time = chrono::NaiveDate::from_ymd_opt(year, month, day)
-            .ok_or_else(|| anyhow::anyhow!("invalid time str"))?
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid time str"))?;
-        Ok(time)
-    };
-
-    let process_file = async move |file: DirEntry| -> Result<()> {
-        let file_name = file.file_name();
-        let file_name = file_name.to_str().unwrap_or_default();
-
-        if file_name.ends_with(".log") {
-            let now = Local::now();
-            let created_time = parse_time_str(&file_name[0..file_name.len() - 4])?;
-            let file_time = Local
-                .from_local_datetime(&created_time)
-                .single()
-                .ok_or_else(|| anyhow::anyhow!("invalid local datetime"))?;
-
-            let duration = now.signed_duration_since(file_time);
-            if duration.num_days() > day {
-                let _ = file.path().remove_if_exists().await;
-                logging!(info, Type::Setup, "delete log file: {}", file_name);
-            }
-        }
-        Ok(())
-    };
-
-    let mut log_read_dir = fs::read_dir(&log_dir).await?;
-    while let Some(entry) = log_read_dir.next_entry().await? {
-        std::mem::drop(process_file(entry).await);
-    }
-
-    let service_log_dir = log_dir.join("service");
-    let mut service_log_read_dir = fs::read_dir(service_log_dir).await?;
-    while let Some(entry) = service_log_read_dir.next_entry().await? {
-        std::mem::drop(process_file(entry).await);
-    }
+    let now = Local::now();
+    let _ = clean_log_dir(&log_dir, day, now).await?;
+    let _ = clean_log_dir(&log_dir.join("sidecar"), day, now).await?;
+    let _ = clean_log_dir(&log_dir.join("service"), day, now).await?;
 
     Ok(())
 }
@@ -440,4 +450,83 @@ async fn handle_copy(src: &PathBuf, dest: &PathBuf, file: &str) {
             );
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_log_dir, parse_log_date};
+    use chrono::{Local, NaiveDate, TimeZone as _};
+
+    #[test]
+    fn parses_flexi_logger_main_sidecar_and_legacy_names() {
+        assert_eq!(
+            parse_log_date("2026-11-15_08-24-16.log"),
+            NaiveDate::from_ymd_opt(2026, 11, 15)
+        );
+        assert_eq!(
+            parse_log_date("2026-11-15_08-24-16.restart-0000.log"),
+            NaiveDate::from_ymd_opt(2026, 11, 15)
+        );
+        assert_eq!(
+            parse_log_date("sidecar_2026-12-06_08-48-24.restart-0000.log"),
+            NaiveDate::from_ymd_opt(2026, 12, 6)
+        );
+        assert_eq!(
+            parse_log_date("service_2026-12-01_10-00-00.log"),
+            NaiveDate::from_ymd_opt(2026, 12, 1)
+        );
+        assert_eq!(
+            parse_log_date("2026-11-08-16.log"),
+            NaiveDate::from_ymd_opt(2026, 11, 8)
+        );
+        assert_eq!(parse_log_date("latest.log"), None);
+        assert_eq!(parse_log_date("sidecar_latest.log"), None);
+        assert_eq!(parse_log_date("service_latest.log"), None);
+    }
+
+    #[tokio::test]
+    async fn clean_log_dir_removes_expired_logs_preserves_latest_and_handles_missing_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "clash-verge-log-clean-test-{}",
+            nanoid::nanoid!(8)
+        ));
+        let sidecar = dir.join("sidecar");
+        tokio::fs::create_dir_all(&sidecar).await.unwrap();
+
+        for name in [
+            "2026-11-15_08-24-16.log",
+            "2026-11-15_08-24-16.restart-0000.log",
+            "2026-12-06_11-38-14.log",
+            "latest.log",
+        ] {
+            tokio::fs::write(dir.join(name), b"x").await.unwrap();
+        }
+        for name in [
+            "sidecar_2026-11-15_08-24-16.log",
+            "sidecar_2026-12-06_11-38-23.log",
+            "sidecar_latest.log",
+        ] {
+            tokio::fs::write(sidecar.join(name), b"x").await.unwrap();
+        }
+
+        let now = Local
+            .from_local_datetime(&NaiveDate::from_ymd_opt(2026, 12, 6).unwrap().and_hms_opt(12, 0, 0).unwrap())
+            .single()
+            .unwrap();
+
+        assert_eq!(clean_log_dir(&dir, 1, now).await.unwrap(), 2);
+        assert_eq!(clean_log_dir(&sidecar, 1, now).await.unwrap(), 1);
+        assert_eq!(clean_log_dir(&dir.join("service"), 1, now).await.unwrap(), 0);
+
+        assert!(!dir.join("2026-11-15_08-24-16.log").exists());
+        assert!(!dir.join("2026-11-15_08-24-16.restart-0000.log").exists());
+        assert!(dir.join("2026-12-06_11-38-14.log").exists());
+        assert!(dir.join("latest.log").exists());
+
+        assert!(!sidecar.join("sidecar_2026-11-15_08-24-16.log").exists());
+        assert!(sidecar.join("sidecar_2026-12-06_11-38-23.log").exists());
+        assert!(sidecar.join("sidecar_latest.log").exists());
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }

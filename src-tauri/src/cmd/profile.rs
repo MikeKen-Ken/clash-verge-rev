@@ -433,22 +433,77 @@ pub async fn patch_profiles_config_by_profile_index(profile_index: String) -> Cm
     patch_profiles_config(profiles).await
 }
 
+fn compute_timer_refresh_needed(old_profile: &PrfItem, patch: &PrfItem) -> bool {
+    let Some(new_option) = patch.option.as_ref() else {
+        return false;
+    };
+    let merged_option = crate::config::PrfOption::merge(old_profile.option.as_ref(), Some(new_option));
+    let old_interval = old_profile.option.as_ref().and_then(|o| o.update_interval);
+    let new_interval = merged_option.as_ref().and_then(|o| o.update_interval);
+    let old_allow = old_profile.option.as_ref().and_then(|o| o.allow_auto_update);
+    let new_allow = merged_option.as_ref().and_then(|o| o.allow_auto_update);
+    (old_interval != new_interval) || (old_allow != new_allow)
+}
+
+fn is_profile_patch_effective(old_profile: &PrfItem, patch: &PrfItem) -> bool {
+    let mut changed = false;
+    if patch.itype.is_some() && patch.itype != old_profile.itype {
+        changed = true;
+    }
+    if patch.name.is_some() && patch.name != old_profile.name {
+        changed = true;
+    }
+    if patch.desc.is_some() && patch.desc != old_profile.desc {
+        changed = true;
+    }
+    if patch.file.is_some() && patch.file != old_profile.file {
+        changed = true;
+    }
+    if patch.url.is_some() && patch.url != old_profile.url {
+        changed = true;
+    }
+    if patch.updated.is_some() && patch.updated != old_profile.updated {
+        changed = true;
+    }
+    if let Some(ref new_home) = patch.home {
+        let normalized = if new_home.is_empty() { None } else { Some(new_home.clone()) };
+        if normalized != old_profile.home {
+            changed = true;
+        }
+    }
+    if patch.selected.is_some() {
+        changed = true;
+    }
+    if patch.extra.is_some() {
+        changed = true;
+    }
+    if patch.option.is_some() {
+        let merged = crate::config::PrfOption::merge(old_profile.option.as_ref(), patch.option.as_ref());
+        if merged != old_profile.option {
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// 修改某个profile item的
 #[tauri::command]
 pub async fn patch_profile(index: String, profile: PrfItem) -> CmdResult {
-    // 保存修改前检查是否有更新 update_interval
+    // 保存修改前按 PrfOption::merge 的真实语义检查是否有实质变更及是否变更 update_interval
     let profiles = Config::profiles().await;
-    let should_refresh_timer = if let Ok(old_profile) = profiles.latest_arc().get_item(&index)
-        && let Some(new_option) = profile.option.as_ref()
-    {
-        let old_interval = old_profile.option.as_ref().and_then(|o| o.update_interval);
-        let new_interval = new_option.update_interval;
-        let old_allow_auto_update = old_profile.option.as_ref().and_then(|o| o.allow_auto_update);
-        let new_allow_auto_update = new_option.allow_auto_update;
-        (old_interval != new_interval) || (old_allow_auto_update != new_allow_auto_update)
-    } else {
-        false
-    };
+    let (should_refresh_timer, has_effective_change) =
+        if let Ok(old_profile) = profiles.latest_arc().get_item(&index) {
+            (
+                compute_timer_refresh_needed(old_profile, &profile),
+                is_profile_patch_effective(old_profile, &profile),
+            )
+        } else {
+            (false, true)
+        };
+
+    if !has_effective_change {
+        return Ok(());
+    }
 
     profiles_patch_item_safe(&index, &profile).await.stringify_err()?;
 
@@ -510,4 +565,58 @@ pub async fn get_next_update_time(uid: String) -> CmdResult<Option<i64>> {
     let timer = Timer::global();
     let next_time = timer.get_next_update_time(&uid).await;
     Ok(next_time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_timer_refresh_needed, is_profile_patch_effective};
+    use crate::config::{PrfItem, PrfOption};
+
+    #[test]
+    fn noop_option_patch_does_not_refresh_timer_or_trigger_change() {
+        let old = PrfItem {
+            uid: Some("u1".into()),
+            option: Some(PrfOption {
+                allow_auto_update: Some(false),
+                update_interval: Some(0),
+                ..PrfOption::default()
+            }),
+            ..PrfItem::default()
+        };
+        let patch = PrfItem {
+            option: Some(PrfOption {
+                allow_auto_update: Some(false),
+                update_interval: None,
+                ..PrfOption::default()
+            }),
+            ..PrfItem::default()
+        };
+
+        assert!(!compute_timer_refresh_needed(&old, &patch));
+        assert!(!is_profile_patch_effective(&old, &patch));
+    }
+
+    #[test]
+    fn changing_update_interval_from_sentinel_to_zero_refreshes_timer_and_is_effective() {
+        let old = PrfItem {
+            uid: Some("u1".into()),
+            option: Some(PrfOption {
+                allow_auto_update: Some(false),
+                update_interval: Some(100_000_000_000_000_000),
+                ..PrfOption::default()
+            }),
+            ..PrfItem::default()
+        };
+        let patch = PrfItem {
+            option: Some(PrfOption {
+                allow_auto_update: Some(false),
+                update_interval: Some(0),
+                ..PrfOption::default()
+            }),
+            ..PrfItem::default()
+        };
+
+        assert!(compute_timer_refresh_needed(&old, &patch));
+        assert!(is_profile_patch_effective(&old, &patch));
+    }
 }
