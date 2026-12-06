@@ -1,5 +1,5 @@
 use crate::{
-    config::Config,
+    config::{Config, prfitem::MAX_UPDATE_INTERVAL_MINUTES},
     core::profile_update_retry::ProfileUpdateRetry,
     feat::{self, handle_update_retry_side_effects},
     singleton,
@@ -25,11 +25,6 @@ use tokio::{
 };
 
 type TaskID = u64;
-
-/// Profile auto-update intervals above this are treated as corrupt and skipped.
-/// 30 days covers normal subscription cadences without letting overflow-sized
-/// values (e.g. 1e17) register DelayTimer one-shots.
-const MAX_UPDATE_INTERVAL_MINUTES: u64 = 30 * 24 * 60;
 
 static WARNED_ABSURD_INTERVALS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<(std::string::String, u64)>>> =
     std::sync::OnceLock::new();

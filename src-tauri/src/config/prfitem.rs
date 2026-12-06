@@ -13,6 +13,11 @@ use smartstring::alias::String;
 use std::time::Duration;
 use tokio::fs;
 
+/// Profile auto-update intervals above this are treated as corrupt and cleared.
+/// 30 days covers normal subscription cadences without letting overflow-sized
+/// values (e.g. 1e17) register DelayTimer one-shots.
+pub const MAX_UPDATE_INTERVAL_MINUTES: u64 = 30 * 24 * 60;
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct PrfItem {
     pub uid: Option<String>,

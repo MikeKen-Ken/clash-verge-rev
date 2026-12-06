@@ -183,7 +183,7 @@ impl Logger {
                 .basename("sidecar")
                 .suppress_timestamp(),
         )
-        .format(clash_verge_logger::file_format_without_level)
+        .format(format_sidecar_log)
         .rotate(
             Criterion::Size(log_max_size * 1024),
             flexi_logger::Naming::TimestampsCustomFormat {
@@ -217,5 +217,106 @@ impl Logger {
         };
 
         Ok(writer_config)
+    }
+}
+
+fn has_leading_iso_timestamp(msg: &str) -> bool {
+    let bytes = msg.as_bytes();
+    bytes.len() >= 11
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[10] == b'T'
+}
+
+fn format_sidecar_log(
+    w: &mut dyn std::io::Write,
+    now: &mut DeferredNow,
+    record: &Record,
+) -> std::io::Result<()> {
+    let rendered = record.args().to_string();
+    let trimmed = rendered.trim_end_matches(['\r', '\n']);
+    if has_leading_iso_timestamp(trimmed) {
+        write!(w, "{trimmed}")
+    } else {
+        write!(w, "[{}] {}", now.format("%Y-%m-%d %H:%M:%S%.3f"), trimmed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_sidecar_log, has_leading_iso_timestamp};
+    use flexi_logger::{
+        Cleanup, Criterion, DeferredNow, FileSpec, Naming,
+        writers::{FileLogWriter, LogWriter as _},
+    };
+    use log::{Level, Record};
+
+    #[test]
+    fn detects_leading_iso_timestamp() {
+        assert!(has_leading_iso_timestamp(
+            "2026-12-06T13:27:15.763+08:00 [信息] test"
+        ));
+        assert!(!has_leading_iso_timestamp("Process terminated with code: 0"));
+        assert!(!has_leading_iso_timestamp("2026-12-06 13:27:15 [info]"));
+    }
+
+    #[test]
+    fn sidecar_writer_avoids_double_newlines_and_duplicate_timestamps() {
+        let dir = std::env::temp_dir().join(format!(
+            "clash-verge-sidecar-logger-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let writer = FileLogWriter::builder(
+            FileSpec::default()
+                .directory(&dir)
+                .basename("sidecar")
+                .suppress_timestamp(),
+        )
+        .format(format_sidecar_log)
+        .rotate(
+            Criterion::Size(1024 * 1024),
+            Naming::TimestampsCustomFormat {
+                current_infix: Some("latest"),
+                format: "%Y-%m-%d_%H-%M-%S",
+            },
+            Cleanup::KeepLogFiles(2),
+        )
+        .try_build()
+        .unwrap();
+
+        let mut now = DeferredNow::default();
+        let mihomo_msg = "2026-12-06T13:27:15.763+08:00 [信息] ready\r\n";
+        let mihomo_rec = Record::builder()
+            .args(format_args!("{mihomo_msg}"))
+            .level(Level::Info)
+            .target("sidecar")
+            .build();
+        writer.write(&mut now, &mihomo_rec).unwrap();
+
+        let term_msg = "Process terminated with code: 0";
+        let term_rec = Record::builder()
+            .args(format_args!("{term_msg}"))
+            .level(Level::Info)
+            .target("sidecar")
+            .build();
+        writer.write(&mut now, &term_rec).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let content = std::fs::read_to_string(dir.join("sidecar_latest.log")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(!content.contains("\n\n"), "unexpected double newline: {content:?}");
+        assert!(!content.contains("\r\n\r\n"), "unexpected double CRLF: {content:?}");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 lines, got {lines:?}");
+        assert_eq!(lines[0], "2026-12-06T13:27:15.763+08:00 [信息] ready");
+        assert!(lines[1].starts_with('[') && lines[1].ends_with("] Process terminated with code: 0"));
     }
 }

@@ -1,4 +1,7 @@
-use super::{PrfOption, prfitem::PrfItem};
+use super::{
+    PrfOption,
+    prfitem::{MAX_UPDATE_INTERVAL_MINUTES, PrfItem},
+};
 use crate::utils::{
     dirs::{self, PathBufExec as _},
     help,
@@ -70,6 +73,12 @@ impl IProfiles {
                         item.uid = Some(help::get_uid("d").into());
                     }
                 }
+                let sanitized = Self::sanitize_absurd_update_intervals(items);
+                if sanitized > 0
+                    && let Err(err) = profiles.save_file().await
+                {
+                    logging!(warn, Type::Config, "Failed to persist sanitized profiles.yaml: {err}");
+                }
                 profiles
             }
             Err(err) => {
@@ -77,6 +86,29 @@ impl IProfiles {
                 Self::default()
             }
         }
+    }
+
+    pub(crate) fn sanitize_absurd_update_intervals(items: &mut [PrfItem]) -> usize {
+        let mut sanitized = 0usize;
+        for item in items.iter_mut() {
+            let Some(opt) = item.option.as_mut() else {
+                continue;
+            };
+            if let Some(interval) = opt.update_interval
+                && interval > MAX_UPDATE_INTERVAL_MINUTES
+            {
+                logging!(
+                    warn,
+                    Type::Config,
+                    "Sanitizing absurd update_interval for uid={}: {}min -> None",
+                    item.uid.as_deref().unwrap_or("<unknown>"),
+                    interval
+                );
+                opt.update_interval = None;
+                sanitized += 1;
+            }
+        }
+        sanitized
     }
 
     pub async fn save_file(&self) -> Result<()> {
@@ -495,4 +527,48 @@ pub async fn profiles_draft_update_item_safe(index: &String, item: &mut PrfItem)
             Ok((profiles, ()))
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IProfiles, MAX_UPDATE_INTERVAL_MINUTES, PrfItem, PrfOption};
+
+    fn item_with_interval(uid: &str, update_interval: Option<u64>) -> PrfItem {
+        PrfItem {
+            uid: Some(uid.into()),
+            option: Some(PrfOption {
+                update_interval,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sanitize_absurd_update_intervals_clears_only_overflow_values() {
+        let mut items = vec![
+            item_with_interval("absurd", Some(100_000_000_000_000_000)),
+            item_with_interval("zero", Some(0)),
+            item_with_interval("normal", Some(1440)),
+            item_with_interval("max_ok", Some(MAX_UPDATE_INTERVAL_MINUTES)),
+            item_with_interval("none", None),
+            PrfItem {
+                uid: Some("no_opt".into()),
+                option: None,
+                ..Default::default()
+            },
+        ];
+
+        let count = IProfiles::sanitize_absurd_update_intervals(&mut items);
+        assert_eq!(count, 1);
+        assert_eq!(items[0].option.as_ref().unwrap().update_interval, None);
+        assert_eq!(items[1].option.as_ref().unwrap().update_interval, Some(0));
+        assert_eq!(items[2].option.as_ref().unwrap().update_interval, Some(1440));
+        assert_eq!(
+            items[3].option.as_ref().unwrap().update_interval,
+            Some(MAX_UPDATE_INTERVAL_MINUTES)
+        );
+        assert_eq!(items[4].option.as_ref().unwrap().update_interval, None);
+        assert!(items[5].option.is_none());
+    }
 }

@@ -95,9 +95,24 @@ impl CoreManager {
         AsyncHandler::spawn(move || async move {
             while let Some(event) = rx.recv().await {
                 match event {
-                    tauri_plugin_shell::process::CommandEvent::Stdout(line)
-                    | tauri_plugin_shell::process::CommandEvent::Stderr(line) => {
-                        let message = CompactString::from(&*String::from_utf8_lossy(&line));
+                    tauri_plugin_shell::process::CommandEvent::Stdout(line) => {
+                        let Some(message) = normalize_sidecar_line(&line) else {
+                            continue;
+                        };
+                        if let Some((group, proxy)) = parse_max_connect_times_test_log(message.as_str()) {
+                            notify_event(NotificationEvent::MaxConnectTimesDelayTest {
+                                group: group.as_str(),
+                                proxy: proxy.as_str(),
+                            })
+                            .await;
+                        }
+                        Logger::global().writer_sidecar_log(Level::Info, &message);
+                        CLASH_LOGGER.append_log(message).await;
+                    }
+                    tauri_plugin_shell::process::CommandEvent::Stderr(line) => {
+                        let Some(message) = normalize_sidecar_line(&line) else {
+                            continue;
+                        };
                         if let Some((group, proxy)) = parse_max_connect_times_test_log(message.as_str()) {
                             notify_event(NotificationEvent::MaxConnectTimesDelayTest {
                                 group: group.as_str(),
@@ -265,9 +280,41 @@ fn parse_max_connect_times_test_log(message: &str) -> Option<(String, String)> {
     Some((group, proxy))
 }
 
+fn normalize_sidecar_line(line: &[u8]) -> Option<CompactString> {
+    let text = String::from_utf8_lossy(line);
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    if trimmed.trim().is_empty() {
+        return None;
+    }
+    Some(CompactString::from(trimmed))
+}
+
 fn trim_log_field(value: &str) -> String {
     value
         .trim()
         .trim_matches(|c| c == '"' || c == '\r' || c == '\n')
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_sidecar_line;
+
+    #[test]
+    fn normalize_sidecar_line_strips_trailing_newlines_and_skips_blank_lines() {
+        assert_eq!(
+            normalize_sidecar_line(b"2026-12-06T13:27:15.763+08:00 info line\n").as_deref(),
+            Some("2026-12-06T13:27:15.763+08:00 info line")
+        );
+        assert_eq!(
+            normalize_sidecar_line(b"2026-12-06T13:27:15.763+08:00 info line\r\n").as_deref(),
+            Some("2026-12-06T13:27:15.763+08:00 info line")
+        );
+        assert_eq!(
+            normalize_sidecar_line(b"bare line").as_deref(),
+            Some("bare line")
+        );
+        assert_eq!(normalize_sidecar_line(b"\r\n"), None);
+        assert_eq!(normalize_sidecar_line(b"   \n"), None);
+    }
 }
