@@ -156,7 +156,10 @@ fn setup_window_close_listener() {
             }));
             logging!(info, Type::Lightweight, "监听到关闭请求，开始轻量模式计时");
         });
-        WINDOW_CLOSE_HANDLER_ID.store(handler_id, Ordering::Release);
+        let prev = WINDOW_CLOSE_HANDLER_ID.swap(handler_id, Ordering::AcqRel);
+        if prev != 0 {
+            window.unlisten(prev);
+        }
     }
 }
 
@@ -176,7 +179,10 @@ fn setup_webview_focus_listener() {
             logging_error!(Type::Lightweight, cancel_light_weight_timer());
             logging!(debug, Type::Lightweight, "监听到窗口获得焦点，取消轻量模式计时");
         });
-        WEBVIEW_FOCUS_HANDLER_ID.store(handler_id, Ordering::Release);
+        let prev = WEBVIEW_FOCUS_HANDLER_ID.swap(handler_id, Ordering::AcqRel);
+        if prev != 0 {
+            window.unlisten(prev);
+        }
     }
 }
 

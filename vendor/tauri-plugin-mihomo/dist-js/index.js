@@ -297,86 +297,61 @@ async function clearAllWsConnections() {
     await invoke("plugin:mihomo|clear_all_ws_connections");
 }
 class MihomoWebSocket {
-    constructor(id, listeners) {
+    constructor(id, listeners, channel) {
         this.id = id;
         this.listeners = listeners;
+        this.channel = channel;
+    }
+    static async connectChannel(command, args = {}) {
+        const listeners = new Set();
+        const onMessage = new Channel();
+        onMessage.onmessage = (message) => {
+            listeners.forEach((l) => {
+                l(message);
+            });
+        };
+        try {
+            const id = await invoke(command, {
+                ...args,
+                onMessage,
+            });
+            const instance = new MihomoWebSocket(id, listeners, onMessage);
+            MihomoWebSocket.instances.add(instance);
+            return instance;
+        }
+        catch (err) {
+            onMessage.onmessage = () => { };
+            onMessage.cleanupCallback?.();
+            throw err;
+        }
     }
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的流量监控
      * @returns WebSocket 实例
      */
     static async connect_traffic() {
-        const listeners = new Set();
-        const onMessage = new Channel();
-        onMessage.onmessage = (message) => {
-            listeners.forEach((l) => {
-                l(message);
-            });
-        };
-        const id = await invoke("plugin:mihomo|ws_traffic", {
-            onMessage,
-        });
-        const instance = new MihomoWebSocket(id, listeners);
-        MihomoWebSocket.instances.add(instance);
-        return instance;
+        return MihomoWebSocket.connectChannel("plugin:mihomo|ws_traffic");
     }
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的内存监控
      * @returns WebSocket 实例
      */
     static async connect_memory() {
-        const listeners = new Set();
-        const onMessage = new Channel();
-        onMessage.onmessage = (message) => {
-            listeners.forEach((l) => {
-                l(message);
-            });
-        };
-        const id = await invoke("plugin:mihomo|ws_memory", {
-            onMessage,
-        });
-        const instance = new MihomoWebSocket(id, listeners);
-        MihomoWebSocket.instances.add(instance);
-        return instance;
+        return MihomoWebSocket.connectChannel("plugin:mihomo|ws_memory");
     }
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的连接监控
      * @returns WebSocket 实例
      */
     static async connect_connections() {
-        const listeners = new Set();
-        const onMessage = new Channel();
-        onMessage.onmessage = (message) => {
-            listeners.forEach((l) => {
-                l(message);
-            });
-        };
-        const id = await invoke("plugin:mihomo|ws_connections", {
-            onMessage,
-        });
-        const instance = new MihomoWebSocket(id, listeners);
-        MihomoWebSocket.instances.add(instance);
-        return instance;
+        return MihomoWebSocket.connectChannel("plugin:mihomo|ws_connections");
     }
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的日志监控
      * @returns WebSocket 实例
      */
     static async connect_logs(level) {
-        const listeners = new Set();
-        const onMessage = new Channel();
-        onMessage.onmessage = (message) => {
-            listeners.forEach((l) => {
-                l(message);
-            });
-        };
-        const id = await invoke("plugin:mihomo|ws_logs", {
-            level,
-            onMessage,
-        });
-        const instance = new MihomoWebSocket(id, listeners);
-        MihomoWebSocket.instances.add(instance);
-        return instance;
+        return MihomoWebSocket.connectChannel("plugin:mihomo|ws_logs", { level });
     }
     /**
      * 添加处理 WebSocket 连接后接受的数据的回调函数
@@ -417,12 +392,16 @@ class MihomoWebSocket {
                 id: this.id,
                 forceTimeout: 0,
             });
-            this.listeners.clear();
         }
         catch (ignore) {
             // ignore
         }
         finally {
+            this.listeners.clear();
+            if (this.channel) {
+                this.channel.onmessage = () => { };
+                this.channel.cleanupCallback?.();
+            }
             MihomoWebSocket.instances.delete(this);
         }
     }

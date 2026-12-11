@@ -280,12 +280,12 @@ interface IConnections {
 }
 
 /** 已关闭连接保留条数可选值 */
-const CLOSED_CONNECTIONS_LIMITS = [1000, 5000, 10000, 20000] as const;
+const CLOSED_CONNECTIONS_LIMITS = [1000, 2000, 5000, 10000, 20000] as const;
 type ClosedConnectionsLimit = (typeof CLOSED_CONNECTIONS_LIMITS)[number];
 
 interface IConnectionSetting {
   layout: "table" | "list";
-  /** 已关闭连接保留条数上限，默认 5000 */
+  /** 已关闭连接保留条数上限，默认 2000 */
   closedConnectionsLimit?: ClosedConnectionsLimit;
   /** 活跃连接页视图模式，默认 connections */
   connectionsView?: "connections" | "devices";

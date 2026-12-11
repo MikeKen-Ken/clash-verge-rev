@@ -1,6 +1,6 @@
 import { useLocalStorage } from "foxact/use-local-storage";
 import { useCallback, useEffect, useRef } from "react";
-import { mutate, type MutatorCallback } from "swr";
+import { mutate, useSWRConfig, type MutatorCallback } from "swr";
 import useSWRSubscription from "swr/subscription";
 import { type Message, type MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
@@ -46,6 +46,8 @@ export const useMihomoWsSubscription = <T>(
   const [date, setDate] = useLocalStorage(storageKey, Date.now());
   const subscriptKey = buildSubscriptKey(date);
   const subscriptionCacheKey = subscriptKey ? `$sub$${subscriptKey}` : null;
+  const { cache } = useSWRConfig();
+  const prevNonNullCacheKeyRef = useRef<string | null>(null);
 
   const wsRef = useRef<MihomoWebSocket | null>(null);
   const wsFirstConnectionRef = useRef<boolean>(true);
@@ -175,9 +177,16 @@ export const useMihomoWsSubscription = <T>(
 
   useEffect(() => {
     if (subscriptionCacheKey) {
+      if (
+        prevNonNullCacheKeyRef.current &&
+        prevNonNullCacheKeyRef.current !== subscriptionCacheKey
+      ) {
+        (cache as Map<string, unknown>).delete(prevNonNullCacheKeyRef.current);
+      }
+      prevNonNullCacheKeyRef.current = subscriptionCacheKey;
       mutate(subscriptionCacheKey);
     }
-  }, [subscriptionCacheKey]);
+  }, [cache, subscriptionCacheKey]);
 
   const refresh = useCallback(() => {
     setDate(Date.now());

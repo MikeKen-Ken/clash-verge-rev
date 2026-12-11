@@ -9,7 +9,7 @@ function loadConnectionMerge() {
     "./use-mihomo-ws-subscription": {},
     "./use-system-state": {},
     "./use-verge": {},
-    "./use-connection-setting": { DEFAULT_CLOSED_CONNECTIONS_LIMIT: 5000 },
+    "./use-connection-setting": { DEFAULT_CLOSED_CONNECTIONS_LIMIT: 2000 },
     "@/utils/closed-connections-storage": {
       setClosedConnectionsInStorage() {},
     },

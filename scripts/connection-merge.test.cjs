@@ -114,3 +114,16 @@ test("mergeConnectionSnapshot batch-inserts REJECT and non-REJECT closed items w
   const ids = Array.from(batchClosed.closedConnections, (c) => c.id).sort();
   assert.deepEqual(ids, ["3", "4", "5", "6"]);
 });
+
+test("default closed connections limit is 2000 and unchanged snapshots retain closedConnections reference", () => {
+  const settingMod = createLoader({
+    "foxact/use-local-storage": { useLocalStorage: () => [null, () => {}] },
+  })("src/hooks/use-connection-setting.ts");
+  assert.equal(settingMod.DEFAULT_CLOSED_CONNECTIONS_LIMIT, 2000);
+
+  const merge = loadConnectionMerge();
+  const first = merge({ connections: [connection(1)] });
+  const closed = merge({ connections: [] }, first);
+  const next = merge({ connections: [connection(2)] }, closed);
+  assert.equal(next.closedConnections, closed.closedConnections);
+});

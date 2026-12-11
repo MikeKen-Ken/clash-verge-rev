@@ -19,6 +19,8 @@ type StoredSnapshot = Omit<ConnectionSnapshot, "closedConnections">;
 let pendingClosed: IConnectionsItem[] | null = null;
 let pendingSnapshot: StoredSnapshot | null = null;
 let latestClosed: IConnectionsItem[] | null = null;
+let lastWrittenClosed: IConnectionsItem[] | null = null;
+let lastWrittenActiveConnections: IConnectionsItem[] | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleHooked = false;
 let writes: Promise<void> = Promise.resolve();
@@ -69,8 +71,15 @@ async function writeNow(
       tx.onabort = () => reject(tx.error);
       tx.onerror = () => reject(tx.error);
       const store = tx.objectStore(STORE_NAME);
-      if (closed != null) store.put(closed, KEY);
-      if (snapshot != null) store.put(snapshot, SNAPSHOT_KEY);
+      if (closed != null && closed !== lastWrittenClosed) {
+        store.put(closed, KEY);
+      }
+      if (
+        snapshot != null &&
+        snapshot.activeConnections !== lastWrittenActiveConnections
+      ) {
+        store.put(snapshot, SNAPSHOT_KEY);
+      }
     });
   } finally {
     db.close();
@@ -85,12 +94,26 @@ export function flushConnectionPersist(): Promise<void> {
   const snapshot = pendingSnapshot;
   pendingClosed = null;
   pendingSnapshot = null;
-  if (closed == null && snapshot == null) return writes;
+  const writeClosed = closed != null && closed !== lastWrittenClosed;
+  const writeSnapshot =
+    snapshot != null &&
+    snapshot.activeConnections !== lastWrittenActiveConnections;
+  if (!writeClosed && !writeSnapshot) return writes;
   writes = writes
-    .then(() => writeNow(closed, snapshot))
+    .then(() =>
+      writeNow(writeClosed ? closed : null, writeSnapshot ? snapshot : null),
+    )
+    .then(() => {
+      if (writeClosed) lastWrittenClosed = closed;
+      if (writeSnapshot) {
+        lastWrittenActiveConnections = snapshot.activeConnections;
+      }
+    })
     .catch(() => {
       // Best-effort storage; allow a later snapshot to retry after a failure.
       if (latestClosed === closed) latestClosed = null;
+      if (writeClosed) lastWrittenClosed = null;
+      if (writeSnapshot) lastWrittenActiveConnections = null;
     });
   return writes;
 }
@@ -99,6 +122,9 @@ export function setClosedConnectionsInStorage(
   closed: IConnectionsItem[],
   options?: ConnectionPersistOptions,
 ): Promise<void> {
+  if (latestClosed === closed && lastWrittenClosed === closed) {
+    return options?.immediate ? writes : Promise.resolve();
+  }
   latestClosed = closed;
   pendingClosed = closed;
   schedulePersist();
@@ -109,16 +135,46 @@ export function setConnectionSnapshot(
   data: ConnectionSnapshot,
   options?: ConnectionPersistOptions,
 ): void {
+  const closedUnchanged =
+    latestClosed === data.closedConnections &&
+    lastWrittenClosed === data.closedConnections;
+  const activeUnchanged =
+    lastWrittenActiveConnections === data.activeConnections;
+  if (closedUnchanged && activeUnchanged) {
+    pendingClosed = null;
+    pendingSnapshot = null;
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (options?.immediate) void flushConnectionPersist();
+    return;
+  }
   // Immutable snapshots reuse history when it has not changed.
-  if (latestClosed !== data.closedConnections) {
+  if (data.closedConnections === lastWrittenClosed) {
+    latestClosed = data.closedConnections;
+    pendingClosed = null;
+  } else if (latestClosed !== data.closedConnections) {
     latestClosed = data.closedConnections;
     pendingClosed = data.closedConnections;
   }
-  pendingSnapshot = {
-    uploadTotal: 0,
-    downloadTotal: 0,
-    activeConnections: data.activeConnections,
-  };
+  if (activeUnchanged) {
+    pendingSnapshot = null;
+  } else {
+    pendingSnapshot = {
+      uploadTotal: 0,
+      downloadTotal: 0,
+      activeConnections: data.activeConnections,
+    };
+  }
+  if (pendingClosed == null && pendingSnapshot == null) {
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (options?.immediate) void flushConnectionPersist();
+    return;
+  }
   schedulePersist();
   if (options?.immediate) void flushConnectionPersist();
 }

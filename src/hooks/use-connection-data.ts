@@ -461,6 +461,7 @@ export const useConnectionData = () => {
           },
           cleanup: () => {
             clearFlushTimer();
+            pendingRaw = null;
             if (flushNowRef.current === flushNow) {
               flushNowRef.current = null;
             }

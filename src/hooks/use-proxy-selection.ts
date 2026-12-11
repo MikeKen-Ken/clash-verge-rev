@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { selectNodeForGroup } from "@/services/proxy-select-node";
 
 import { markManualProxySelectionStarted } from "@/hooks/use-fallback-switch-notify";
@@ -33,6 +33,28 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
   const { current, mutateProfiles } = useProfiles();
 
   const { onSuccess, onRefreshSelectedNodeOnly } = options;
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const mountedRef = useRef(true);
+
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    if (!mountedRef.current) return;
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      if (!mountedRef.current) return;
+      fn();
+    }, ms);
+    timersRef.current.add(id);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = timersRef.current;
+    return () => {
+      mountedRef.current = false;
+      timers.forEach((id) => clearTimeout(id));
+      timers.clear();
+    };
+  }, []);
 
   const clearManualSelection = useCallback(
     async (groupName: string, skipConfigSave: boolean = false) => {
@@ -49,10 +71,10 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
       console.warn("[ProxySelection] clear syncTray failed (non-critical)", err);
       });
       onSuccess?.();
-      setTimeout(() => onSuccess?.(), 450);
-      setTimeout(() => onSuccess?.(), 1000);
+      scheduleTimer(() => onSuccess?.(), 450);
+      scheduleTimer(() => onSuccess?.(), 1000);
     },
-    [current, onSuccess, mutateProfiles],
+    [current, onSuccess, mutateProfiles, scheduleTimer],
   );
 
   // 切换节点：先等核心与 profile 同步完成，再刷新代理列表，避免过早刷新拿到旧 now 导致界面「选不上」
@@ -95,7 +117,7 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
           parallelDoneAt.selectNode = Math.round(
             performance.now() - tParallel0,
           );
-          setTimeout(() => onSuccess?.(), 50);
+          scheduleTimer(() => onSuccess?.(), 50);
           return result;
         }).catch((err) => {
           console.error("=== [CoreSwitch] selectNodeForGroup call failed ===", {
@@ -166,12 +188,12 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
               onSuccess?.();
             }
           };
-          setTimeout(() => runRefresh("首次", delayMs), delayMs);
-          setTimeout(() => runRefresh("二次", delayMs2), delayMs2);
-          setTimeout(() => runRefresh("三次(兜底)", delayMs3), delayMs3);
+          scheduleTimer(() => runRefresh("首次", delayMs), delayMs);
+          scheduleTimer(() => runRefresh("二次", delayMs2), delayMs2);
+          scheduleTimer(() => runRefresh("三次(兜底)", delayMs3), delayMs3);
 
           // 选择后 3.5s 时查询一次：若提供 onRefreshSelectedNodeOnly 则只刷新当前节点延迟，否则全量刷新
-          setTimeout(
+          scheduleTimer(
             () => runRefreshSelectedNodeOnly("轮询(3.5s)", 3500),
             3500,
           );
@@ -183,10 +205,16 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
             组名: groupName,
             目标节点: proxyName,
           });
-          setTimeout(() => onSuccess?.(), delayMs);
+          scheduleTimer(() => onSuccess?.(), delayMs);
         });
     },
-    [current, mutateProfiles, onSuccess, onRefreshSelectedNodeOnly],
+    [
+      current,
+      mutateProfiles,
+      onSuccess,
+      onRefreshSelectedNodeOnly,
+      scheduleTimer,
+    ],
   );
 
   const handleSelectChange = useCallback(

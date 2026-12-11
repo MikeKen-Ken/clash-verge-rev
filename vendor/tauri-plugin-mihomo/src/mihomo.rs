@@ -12,6 +12,7 @@ use http::{
 };
 use reqwest::{Method, RequestBuilder};
 use serde_json::json;
+use tokio::sync::oneshot;
 use tokio_tungstenite::{
     client_async, connect_async,
     tungstenite::{Message, client::IntoClientRequest, protocol::CloseFrame as ProtocolCloseFrame},
@@ -22,8 +23,8 @@ use crate::{
     ipc::LocalSocket,
     models::{
         BaseConfig, CloseFrame, ConnectionId, ConnectionManager, Connections, CoreUpdaterChannel, ErrorResponse,
-        Groups, LogLevel, MihomoVersion, Protocol, Proxies, Proxy, ProxyDelay, ProxyProvider, ProxyProviders,
-        RuleProviders, Rules, WebSocketMessage, WebSocketWriter,
+        Groups, LogLevel, ManagedWebSocket, MihomoVersion, Protocol, Proxies, Proxy, ProxyDelay, ProxyProvider,
+        ProxyProviders, RuleProviders, Rules, WebSocketMessage, WebSocketWriter,
     },
     ret_failed_resp, utils,
 };
@@ -207,14 +208,14 @@ impl Mihomo {
                 let request = url.into_client_request()?;
                 let (ws_stream, _) = connect_async(request).await?;
                 let (writer, reader) = ws_stream.split();
+                let (cancel_tx, cancel_rx) = oneshot::channel();
 
-                manager
-                    .0
-                    .write()
-                    .await
-                    .insert(id, WebSocketWriter::TcpStreamWriter(writer));
+                manager.0.write().await.insert(
+                    id,
+                    ManagedWebSocket::new(WebSocketWriter::TcpStreamWriter(writer), cancel_tx),
+                );
 
-                tokio::spawn(drive_ws_reader(id, manager, reader, on_message));
+                tokio::spawn(drive_ws_reader(id, manager, reader, cancel_rx, on_message));
 
                 Ok(id)
             }
@@ -233,14 +234,14 @@ impl Mihomo {
                         .body(())?;
                     let (ws_stream, _) = client_async(request, stream).await?;
                     let (writer, reader) = ws_stream.split();
+                    let (cancel_tx, cancel_rx) = oneshot::channel();
 
-                    manager
-                        .0
-                        .write()
-                        .await
-                        .insert(id, WebSocketWriter::SocketStreamWriter(writer));
+                    manager.0.write().await.insert(
+                        id,
+                        ManagedWebSocket::new(WebSocketWriter::SocketStreamWriter(writer), cancel_tx),
+                    );
 
-                    tokio::spawn(drive_ws_reader(id, manager, reader, on_message));
+                    tokio::spawn(drive_ws_reader(id, manager, reader, cancel_rx, on_message));
                     Ok(id)
                 } else {
                     log::error!("missing socket path parameter");
@@ -257,7 +258,7 @@ impl Mihomo {
     async fn send(&self, id: ConnectionId, message: WebSocketMessage) -> Result<()> {
         let manager = Arc::clone(&self.connection_manager);
         let mut manager = manager.0.write().await;
-        if let Some(writer) = manager.get_mut(&id) {
+        if let Some(conn) = manager.get_mut(&id) {
             let data = match message {
                 WebSocketMessage::Text(t) => Message::Text(t.into()),
                 WebSocketMessage::Binary(t) => Message::Binary(t.into()),
@@ -268,7 +269,7 @@ impl Mihomo {
                     reason: v.reason.into(),
                 })),
             };
-            writer.send(data).await?;
+            conn.writer.send(data).await?;
             Ok(())
         } else {
             log::error!("connection not found: {id}");
@@ -280,20 +281,28 @@ impl Mihomo {
     pub async fn disconnect(&self, id: ConnectionId, force_timeout: Option<u64>) -> Result<()> {
         log::debug!("disconnecting connection: {id}");
         let mut manager = self.connection_manager.0.write().await;
-        if let Some(writer) = manager.get_mut(&id) {
+        if let Some(conn) = manager.get_mut(&id) {
             let close_message = Message::Close(Some(ProtocolCloseFrame {
                 code: 1000.into(),
                 reason: "Disconnected by client".into(),
             }));
             // ignore send error
-            let _ = writer.send(close_message).await;
+            let _ = conn.writer.send(close_message).await;
             if let Some(timeout) = force_timeout {
-                let manager_ = Arc::clone(&self.connection_manager);
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(timeout)).await;
-                    log::debug!("force close websocket connection");
-                    manager_.0.write().await.remove(&id);
-                });
+                if timeout == 0 {
+                    if let Some(mut removed) = manager.remove(&id) {
+                        removed.cancel();
+                    }
+                } else {
+                    let manager_ = Arc::clone(&self.connection_manager);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(timeout)).await;
+                        log::debug!("force close websocket connection");
+                        if let Some(mut removed) = manager_.0.write().await.remove(&id) {
+                            removed.cancel();
+                        }
+                    });
+                }
             }
             Ok(())
         } else {
@@ -306,7 +315,9 @@ impl Mihomo {
         log::debug!("start to clear all websocket connections");
         let mut manager = self.connection_manager.0.write().await;
         log::debug!("manage_ids: {:?}", manager.keys());
-        manager.clear();
+        for (_, mut conn) in manager.drain() {
+            conn.cancel();
+        }
         log::debug!("clear all done, manager_ids: {:?}", manager.keys());
         drop(manager);
         Ok(())
@@ -945,6 +956,7 @@ pub(crate) async fn drive_ws_reader<S, E, F>(
     id: ConnectionId,
     manager: Arc<ConnectionManager>,
     mut reader: S,
+    mut cancel_rx: oneshot::Receiver<()>,
     on_message: F,
 ) where
     S: futures_util::Stream<Item = std::result::Result<Message, E>> + Unpin,
@@ -956,7 +968,16 @@ pub(crate) async fn drive_ws_reader<S, E, F>(
             log::debug!("connection [{id}] is removed from manager");
             break;
         }
-        let Some(message) = reader.next().await else {
+        let next_item = tokio::select! {
+            biased;
+            _ = &mut cancel_rx => {
+                log::debug!("connection [{id}] cancelled");
+                manager.0.write().await.remove(&id);
+                break;
+            }
+            item = reader.next() => item,
+        };
+        let Some(message) = next_item else {
             log::debug!("connection [{id}] stream ended");
             manager.0.write().await.remove(&id);
             break;
@@ -988,7 +1009,7 @@ mod tests {
         tungstenite::{Error as WsError, protocol::Role},
     };
 
-    fn insert_dummy_connection(manager: &ConnectionManager, id: ConnectionId) {
+    fn insert_dummy_connection(manager: &ConnectionManager, id: ConnectionId) -> oneshot::Receiver<()> {
         tauri::async_runtime::block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
             let addr = listener.local_addr().expect("local_addr");
@@ -1000,27 +1021,34 @@ mod tests {
             )
             .await;
             let (writer, _reader) = ws.split();
-            manager
-                .0
-                .write()
-                .await
-                .insert(id, WebSocketWriter::TcpStreamWriter(writer));
-        });
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            manager.0.write().await.insert(
+                id,
+                ManagedWebSocket::new(WebSocketWriter::TcpStreamWriter(writer), cancel_tx),
+            );
+            cancel_rx
+        })
     }
 
     #[test]
     fn ws_reader_exits_and_cleans_up_on_eof() {
         let manager = Arc::new(ConnectionManager::default());
         let id = 101;
-        insert_dummy_connection(&manager, id);
+        let cancel_rx = insert_dummy_connection(&manager, id);
         let delivered = Arc::new(AtomicUsize::new(0));
         let delivered_clone = Arc::clone(&delivered);
 
         let reader = stream::iter(vec![Ok::<Message, WsError>(Message::Text("hello".into()))]);
-        tauri::async_runtime::block_on(drive_ws_reader(id, Arc::clone(&manager), reader, move |_| {
-            delivered_clone.fetch_add(1, Ordering::SeqCst);
-            true
-        }));
+        tauri::async_runtime::block_on(drive_ws_reader(
+            id,
+            Arc::clone(&manager),
+            reader,
+            cancel_rx,
+            move |_| {
+                delivered_clone.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        ));
 
         assert_eq!(delivered.load(Ordering::SeqCst), 1);
         assert!(tauri::async_runtime::block_on(async {
@@ -1032,7 +1060,7 @@ mod tests {
     fn ws_reader_exits_and_cleans_up_on_error() {
         let manager = Arc::new(ConnectionManager::default());
         let id = 202;
-        insert_dummy_connection(&manager, id);
+        let cancel_rx = insert_dummy_connection(&manager, id);
         let delivered = Arc::new(AtomicUsize::new(0));
         let delivered_clone = Arc::clone(&delivered);
 
@@ -1040,10 +1068,16 @@ mod tests {
             Err(WsError::ConnectionClosed),
             Ok(Message::Text("unreachable".into())),
         ]);
-        tauri::async_runtime::block_on(drive_ws_reader(id, Arc::clone(&manager), reader, move |_| {
-            delivered_clone.fetch_add(1, Ordering::SeqCst);
-            true
-        }));
+        tauri::async_runtime::block_on(drive_ws_reader(
+            id,
+            Arc::clone(&manager),
+            reader,
+            cancel_rx,
+            move |_| {
+                delivered_clone.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        ));
 
         assert_eq!(delivered.load(Ordering::SeqCst), 1);
         assert!(tauri::async_runtime::block_on(async {
@@ -1055,7 +1089,7 @@ mod tests {
     fn ws_reader_stops_when_channel_closes() {
         let manager = Arc::new(ConnectionManager::default());
         let id = 303;
-        insert_dummy_connection(&manager, id);
+        let cancel_rx = insert_dummy_connection(&manager, id);
         let delivered = Arc::new(AtomicUsize::new(0));
         let delivered_clone = Arc::clone(&delivered);
 
@@ -1063,14 +1097,40 @@ mod tests {
             Ok::<Message, WsError>(Message::Text("first".into())),
             Ok::<Message, WsError>(Message::Text("second".into())),
         ]);
-        tauri::async_runtime::block_on(drive_ws_reader(id, Arc::clone(&manager), reader, move |_| {
-            delivered_clone.fetch_add(1, Ordering::SeqCst);
-            false
-        }));
+        tauri::async_runtime::block_on(drive_ws_reader(
+            id,
+            Arc::clone(&manager),
+            reader,
+            cancel_rx,
+            move |_| {
+                delivered_clone.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+        ));
 
         assert_eq!(delivered.load(Ordering::SeqCst), 1);
         assert!(tauri::async_runtime::block_on(async {
             !manager.0.read().await.contains_key(&id)
         }));
+    }
+
+    #[test]
+    fn ws_reader_exits_immediately_when_cancelled() {
+        let manager = Arc::new(ConnectionManager::default());
+        let id = 404;
+        let cancel_rx = insert_dummy_connection(&manager, id);
+        let reader = stream::pending::<std::result::Result<Message, WsError>>();
+
+        tauri::async_runtime::block_on(async {
+            let task = tokio::spawn(drive_ws_reader(id, Arc::clone(&manager), reader, cancel_rx, |_| true));
+            if let Some(mut removed) = manager.0.write().await.remove(&id) {
+                removed.cancel();
+            }
+            tokio::time::timeout(Duration::from_millis(500), task)
+                .await
+                .expect("drive_ws_reader should exit immediately on cancel")
+                .expect("reader task panicked");
+            assert!(!manager.0.read().await.contains_key(&id));
+        });
     }
 }

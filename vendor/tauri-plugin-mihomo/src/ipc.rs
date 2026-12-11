@@ -484,15 +484,59 @@ impl IpcConnection {
     }
 }
 
+struct PendingExtraPermitGuard<'a> {
+    sem: &'a Semaphore,
+    armed: bool,
+}
+
+impl Drop for PendingExtraPermitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.sem.forget_permits(1);
+        }
+    }
+}
+
+struct TrackedPermit<'a> {
+    permit: Option<SemaphorePermit<'a>>,
+    is_extra: bool,
+}
+
+impl<'a> TrackedPermit<'a> {
+    fn regular(permit: SemaphorePermit<'a>) -> Self {
+        Self {
+            permit: Some(permit),
+            is_extra: false,
+        }
+    }
+
+    fn extra(permit: SemaphorePermit<'a>) -> Self {
+        Self {
+            permit: Some(permit),
+            is_extra: true,
+        }
+    }
+}
+
+impl Drop for TrackedPermit<'_> {
+    fn drop(&mut self) {
+        if self.is_extra
+            && let Some(permit) = self.permit.take()
+        {
+            permit.forget();
+        }
+    }
+}
+
 // IPC 连接池
 /// 连接池 permit：普通请求同时占用 general 与 total；优先请求只占用 total（可用预留槽）
 enum PoolPermit<'a> {
     General {
-        _general: SemaphorePermit<'a>,
+        _general: TrackedPermit<'a>,
         _total: SemaphorePermit<'a>,
     },
     Priority {
-        _total: SemaphorePermit<'a>,
+        _total: TrackedPermit<'a>,
     },
 }
 
@@ -574,6 +618,9 @@ impl IpcConnectionPool {
                 false
             }
         });
+        if connections.capacity() > connections.len().saturating_mul(2).max(16) {
+            connections.shrink_to_fit();
+        }
         log::debug!(
             "cleanup connections done, before: {}, after: {}",
             before,
@@ -598,19 +645,25 @@ impl IpcConnectionPool {
         &'a self,
         sem: &'a Semaphore,
         label: &str,
-    ) -> Result<SemaphorePermit<'a>> {
+    ) -> Result<TrackedPermit<'a>> {
         log::debug!("acquire {label} permit");
         match sem.try_acquire() {
-            Ok(permit) => Ok(permit),
+            Ok(permit) => Ok(TrackedPermit::regular(permit)),
             Err(_) => match self.config.reject_policy {
                 RejectPolicy::New => {
                     log::debug!("{label}: max permit acquired, temporarily add one");
+                    let mut pending_guard = PendingExtraPermitGuard {
+                        sem,
+                        armed: true,
+                    };
                     sem.add_permits(1);
                     match sem.acquire().await {
-                        Ok(permit) => Ok(permit),
+                        Ok(permit) => {
+                            pending_guard.armed = false;
+                            Ok(TrackedPermit::extra(permit))
+                        }
                         Err(e) => {
                             log::error!("{label}: failed to acquire permit, forget permit");
-                            sem.forget_permits(1);
                             Err(Error::ConnectionFailed(e.to_string()))
                         }
                     }
@@ -618,13 +671,13 @@ impl IpcConnectionPool {
                 RejectPolicy::Reject => Err(Error::ConnectionPoolFull),
                 RejectPolicy::Timeout(timeout_duration) => {
                     match timeout(timeout_duration, sem.acquire()).await {
-                        Ok(Ok(permit)) => Ok(permit),
+                        Ok(Ok(permit)) => Ok(TrackedPermit::regular(permit)),
                         Ok(Err(_)) => Err(Error::ConnectionPoolFull),
                         Err(e) => Err(Error::Timeout(e)),
                     }
                 }
                 RejectPolicy::Wait => match sem.acquire().await {
-                    Ok(permit) => Ok(permit),
+                    Ok(permit) => Ok(TrackedPermit::regular(permit)),
                     Err(_) => Err(Error::ConnectionPoolFull),
                 },
             },
@@ -692,8 +745,7 @@ impl IpcConnectionPool {
         );
         connection.last_used = Instant::now();
 
-        if self.semaphore.available_permits() >= self.config.total_connections() {
-            self.semaphore.forget_permits(1);
+        if connections.len() >= self.config.total_connections() {
             drop(connection);
         } else {
             log::trace!("push connection to pool");

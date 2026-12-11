@@ -13,6 +13,7 @@ import {
   markManualProxySelectionStarted,
 } from "@/hooks/use-fallback-switch-notify";
 import { useVerge } from "@/hooks/use-verge";
+import { useVisibility } from "@/hooks/use-visibility";
 import {
   calcuProxies,
   calcuProxyProviders,
@@ -138,6 +139,11 @@ export const AppDataProvider = ({
   const initialNowByGroupRef = useRef<Map<string, string> | null>(null);
   const pollingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollingCountRef = useRef(0);
+  const visible = useVisibility();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const lastLiveOrderSyncAtRef = useRef(0);
+  const syncLiveOrderFnRef = useRef<((force?: boolean) => void) | null>(null);
 
   // 任意节点延迟更新时触发一次刷新，使 UI 自动显示最新延迟（测速/健康检测完成后）
   useEffect(() => {
@@ -158,6 +164,7 @@ export const AppDataProvider = ({
     let unlisten: (() => void) | undefined;
     const lastAppliedSignatures = new Map<string, string>();
     const syncLiveOrderFromDisk = (force = false) => {
+      lastLiveOrderSyncAtRef.current = Date.now();
       void hydrateConnectivityStatsFromDisk().finally(() => {
         if (disposed) return;
         const groups = (proxiesDataRef.current?.groups ??
@@ -212,17 +219,32 @@ export const AppDataProvider = ({
       else unlisten = fn;
     });
 
+    syncLiveOrderFnRef.current = syncLiveOrderFromDisk;
     const LIVE_ORDER_SYNC_INTERVAL_MS = 120_000;
     const intervalId = setInterval(() => {
+      if (!visibleRef.current) return;
       syncLiveOrderFromDisk(false);
     }, LIVE_ORDER_SYNC_INTERVAL_MS);
 
     return () => {
       disposed = true;
+      if (syncLiveOrderFnRef.current === syncLiveOrderFromDisk) {
+        syncLiveOrderFnRef.current = null;
+      }
       clearInterval(intervalId);
       unlisten?.();
     };
   }, [refreshProxy]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (
+      lastLiveOrderSyncAtRef.current > 0 &&
+      Date.now() - lastLiveOrderSyncAtRef.current >= 120_000
+    ) {
+      syncLiveOrderFnRef.current?.(false);
+    }
+  }, [visible]);
 
   const POLL_INTERVAL_MS = 1500;
   const POLL_MAX_COUNT = 16;

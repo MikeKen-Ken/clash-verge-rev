@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { BaseConfig, Connections, CoreUpdaterChannel, Groups, LogLevel, MihomoVersion, Proxies, Proxy, ProxyDelay, ProxyProvider, ProxyProviders, RuleProviders, Rules } from "./bindings";
 export * from "./bindings";
 export type MihomoGroupDelay = Record<string, number>;
@@ -199,8 +200,9 @@ export type Message = MessageKind<"Text", string> | MessageKind<"Binary", number
 export declare class MihomoWebSocket {
     id: number;
     private readonly listeners;
+    private readonly channel?;
     private static instances;
-    constructor(id: number, listeners: Set<(arg: Message) => void>);
+    constructor(id: number, listeners: Set<(arg: Message) => void>, channel?: Channel<Message>);
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的流量监控
      * @returns WebSocket 实例

@@ -36,7 +36,11 @@ fn sanitize_update_interval(uid: &str, interval: u64) -> Option<u64> {
     }
     if interval > MAX_UPDATE_INTERVAL_MINUTES {
         let cache = WARNED_ABSURD_INTERVALS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()));
-        if cache.lock().insert((uid.to_string(), interval)) {
+        let mut guard = cache.lock();
+        if guard.len() >= 1024 {
+            guard.clear();
+        }
+        if guard.insert((uid.to_string(), interval)) {
             logging!(
                 warn,
                 Type::Timer,

@@ -403,11 +403,43 @@ export type Message =
 export class MihomoWebSocket {
   id: number;
   private readonly listeners: Set<(arg: Message) => void>;
+  private readonly channel?: Channel<Message>;
   private static instances = new Set<MihomoWebSocket>();
 
-  constructor(id: number, listeners: Set<(arg: Message) => void>) {
+  constructor(
+    id: number,
+    listeners: Set<(arg: Message) => void>,
+    channel?: Channel<Message>,
+  ) {
     this.id = id;
     this.listeners = listeners;
+    this.channel = channel;
+  }
+
+  private static async connectChannel(
+    command: string,
+    args: Record<string, unknown> = {},
+  ): Promise<MihomoWebSocket> {
+    const listeners: Set<(arg: Message) => void> = new Set();
+    const onMessage = new Channel<Message>();
+    onMessage.onmessage = (message: Message): void => {
+      listeners.forEach((l) => {
+        l(message);
+      });
+    };
+    try {
+      const id = await invoke<number>(command, {
+        ...args,
+        onMessage,
+      });
+      const instance = new MihomoWebSocket(id, listeners, onMessage);
+      MihomoWebSocket.instances.add(instance);
+      return instance;
+    } catch (err) {
+      onMessage.onmessage = () => {};
+      (onMessage as { cleanupCallback?: () => void }).cleanupCallback?.();
+      throw err;
+    }
   }
 
   /**
@@ -415,19 +447,7 @@ export class MihomoWebSocket {
    * @returns WebSocket 实例
    */
   static async connect_traffic(): Promise<MihomoWebSocket> {
-    const listeners: Set<(arg: Message) => void> = new Set();
-    const onMessage = new Channel<Message>();
-    onMessage.onmessage = (message: Message): void => {
-      listeners.forEach((l) => {
-        l(message);
-      });
-    };
-    const id = await invoke<number>("plugin:mihomo|ws_traffic", {
-      onMessage,
-    });
-    const instance = new MihomoWebSocket(id, listeners);
-    MihomoWebSocket.instances.add(instance);
-    return instance;
+    return MihomoWebSocket.connectChannel("plugin:mihomo|ws_traffic");
   }
 
   /**
@@ -435,19 +455,7 @@ export class MihomoWebSocket {
    * @returns WebSocket 实例
    */
   static async connect_memory(): Promise<MihomoWebSocket> {
-    const listeners: Set<(arg: Message) => void> = new Set();
-    const onMessage = new Channel<Message>();
-    onMessage.onmessage = (message: Message): void => {
-      listeners.forEach((l) => {
-        l(message);
-      });
-    };
-    const id = await invoke<number>("plugin:mihomo|ws_memory", {
-      onMessage,
-    });
-    const instance = new MihomoWebSocket(id, listeners);
-    MihomoWebSocket.instances.add(instance);
-    return instance;
+    return MihomoWebSocket.connectChannel("plugin:mihomo|ws_memory");
   }
 
   /**
@@ -455,19 +463,7 @@ export class MihomoWebSocket {
    * @returns WebSocket 实例
    */
   static async connect_connections(): Promise<MihomoWebSocket> {
-    const listeners: Set<(arg: Message) => void> = new Set();
-    const onMessage = new Channel<Message>();
-    onMessage.onmessage = (message: Message): void => {
-      listeners.forEach((l) => {
-        l(message);
-      });
-    };
-    const id = await invoke<number>("plugin:mihomo|ws_connections", {
-      onMessage,
-    });
-    const instance = new MihomoWebSocket(id, listeners);
-    MihomoWebSocket.instances.add(instance);
-    return instance;
+    return MihomoWebSocket.connectChannel("plugin:mihomo|ws_connections");
   }
 
   /**
@@ -475,20 +471,7 @@ export class MihomoWebSocket {
    * @returns WebSocket 实例
    */
   static async connect_logs(level: LogLevel): Promise<MihomoWebSocket> {
-    const listeners: Set<(arg: Message) => void> = new Set();
-    const onMessage = new Channel<Message>();
-    onMessage.onmessage = (message: Message): void => {
-      listeners.forEach((l) => {
-        l(message);
-      });
-    };
-    const id = await invoke<number>("plugin:mihomo|ws_logs", {
-      level,
-      onMessage,
-    });
-    const instance = new MihomoWebSocket(id, listeners);
-    MihomoWebSocket.instances.add(instance);
-    return instance;
+    return MihomoWebSocket.connectChannel("plugin:mihomo|ws_logs", { level });
   }
 
   /**
@@ -532,10 +515,14 @@ export class MihomoWebSocket {
         id: this.id,
         forceTimeout: 0,
       });
-      this.listeners.clear();
     } catch (ignore) {
       // ignore
     } finally {
+      this.listeners.clear();
+      if (this.channel) {
+        this.channel.onmessage = () => {};
+        (this.channel as { cleanupCallback?: () => void }).cleanupCallback?.();
+      }
       MihomoWebSocket.instances.delete(this);
     }
   }

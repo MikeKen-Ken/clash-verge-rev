@@ -339,6 +339,9 @@ impl WindowManager {
             if let Ok(url) = window.url() {
                 *MAIN_WINDOW_RESUME_PATH.lock() = Some(url.path().to_owned());
             }
+            crate::process::AsyncHandler::spawn(|| async {
+                let _ = handle::Handle::mihomo().await.clear_all_ws_connections().await;
+            });
             let _ = window.destroy();
             crate::module::window_liveness::note_window_destroyed();
             logging!(info, Type::Window, "窗口已摧毁");

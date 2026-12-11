@@ -2,7 +2,10 @@ use std::{collections::HashMap, fmt::Display};
 
 use futures_util::{SinkExt, stream::SplitSink};
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpStream, sync::RwLock};
+use tokio::{
+    net::TcpStream,
+    sync::{RwLock, oneshot},
+};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 use ts_rs::TS;
 
@@ -919,5 +922,31 @@ impl WebSocketWriter {
     }
 }
 
+pub struct ManagedWebSocket {
+    pub writer: WebSocketWriter,
+    pub cancel: Option<oneshot::Sender<()>>,
+}
+
+impl ManagedWebSocket {
+    pub fn new(writer: WebSocketWriter, cancel: oneshot::Sender<()>) -> Self {
+        Self {
+            writer,
+            cancel: Some(cancel),
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(tx) = self.cancel.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for ManagedWebSocket {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 #[derive(Default)]
-pub struct ConnectionManager(pub RwLock<HashMap<ConnectionId, WebSocketWriter>>);
+pub struct ConnectionManager(pub RwLock<HashMap<ConnectionId, ManagedWebSocket>>);

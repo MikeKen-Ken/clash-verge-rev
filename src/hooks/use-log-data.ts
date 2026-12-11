@@ -249,6 +249,7 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
         },
         cleanup: () => {
           clearFlushTimer();
+          buffer.length = 0;
           if (flushRef.current === flushNow) {
             flushRef.current = null;
           }

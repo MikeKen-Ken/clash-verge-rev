@@ -1,10 +1,12 @@
 import { useLocalStorage } from "foxact/use-local-storage";
 
 /** 已关闭连接保留条数可选值 */
-export const CLOSED_CONNECTIONS_LIMITS = [1000, 5000, 10000, 20000] as const;
+export const CLOSED_CONNECTIONS_LIMITS = [
+  1000, 2000, 5000, 10000, 20000,
+] as const;
 export type ClosedConnectionsLimit = (typeof CLOSED_CONNECTIONS_LIMITS)[number];
 
-export const DEFAULT_CLOSED_CONNECTIONS_LIMIT: ClosedConnectionsLimit = 5000;
+export const DEFAULT_CLOSED_CONNECTIONS_LIMIT: ClosedConnectionsLimit = 2000;
 
 const defaultConnectionSetting: IConnectionSetting = {
   layout: "table",
@@ -41,6 +43,7 @@ const migrateSetting = (raw: unknown): IConnectionSetting => {
     // 历史 500/1000/3000/5000 映射到最接近的新档位
     const legacy = o.closedConnectionsLimit;
     if (legacy <= 1000) limit = 1000;
+    else if (legacy <= 2000) limit = 2000;
     else if (legacy <= 5000) limit = 5000;
     else if (legacy <= 10000) limit = 10000;
     else limit = 20000;
