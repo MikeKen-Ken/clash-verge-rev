@@ -394,3 +394,36 @@ test("1.5d half-life and stronger Google throughput penalty demote throttled nod
     0,
   );
 });
+
+test("stronger Auto and Google throughput weights demote 160KB/s node below 1500KB/s node with single failure", () => {
+  const today = formatTodayKey();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const mod = setup({
+    v: 2,
+    data: {
+      "slow-160": {
+        days: { [today]: { s: 40, f: 0, ds: 40 * 450 } },
+        ls: nowSec,
+        tp: 160,
+        tpn: 20,
+        tpt: nowSec,
+      },
+      "fast-1500": {
+        days: { [today]: { s: 40, f: 0, ds: 40 * 480 } },
+        ls: nowSec - 120,
+        lf: nowSec - 60,
+        cf: 1,
+        tp: 1500,
+        tpn: 10,
+        tpt: nowSec,
+      },
+    },
+  });
+  const ctx = mod.buildConnectivityScoreContext();
+  for (const group of ["Auto", "Google"]) {
+    assert.ok(
+      ctx.scoreFor("fast-1500", group) > ctx.scoreFor("slow-160", group),
+      `expected fast-1500 to outrank slow-160 in ${group}`,
+    );
+  }
+});

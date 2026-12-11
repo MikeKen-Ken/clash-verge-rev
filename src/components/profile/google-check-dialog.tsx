@@ -52,6 +52,8 @@ import {
   type GoogleCheckConfig,
   loadGoogleCheckConfig,
   loadGoogleCheckLastRunAt,
+  MAX_GLOBAL_CONCURRENCY,
+  MAX_PER_SUBSCRIPTION_CONCURRENCY,
   MAX_PROBES_PER_NODE,
   MIN_PROBES_PER_NODE,
   type NodeGoogleCheckItem,
@@ -321,10 +323,14 @@ const validateGoogleCheckConfig = (
       error: "送中冷却天数须为 0–30 之间的整数",
     };
   }
-  if (!Number.isFinite(concurrency) || concurrency < 1 || concurrency > 8) {
+  if (
+    !Number.isFinite(concurrency) ||
+    concurrency < 1 ||
+    concurrency > MAX_GLOBAL_CONCURRENCY
+  ) {
     return {
       ok: false,
-      error: "全局并发数须为 1–8 之间的整数",
+      error: `全局并发数须为 1–${MAX_GLOBAL_CONCURRENCY} 之间的整数`,
     };
   }
   if (
@@ -672,8 +678,9 @@ const GoogleCheckDialogBody = ({
               display="block"
               sx={{ mb: 1.5 }}
             >
-              全流程纯匿名无痕请求（不带个人账号 Cookie/Token）；单订阅内严格限
-              1 并发并自动退避 429，凑够目标干净节点即停止。
+              全流程纯匿名无痕请求（不带个人账号 Cookie/Token）；单订阅内最多{" "}
+              {MAX_PER_SUBSCRIPTION_CONCURRENCY} 并发并自动退避
+              429；目标数为 0 时全量检测，大于 0 时凑够即停。
             </Typography>
 
             {configError && (
@@ -700,7 +707,7 @@ const GoogleCheckDialogBody = ({
                       targetCleanCount: Number(e.target.value),
                     }))
                   }
-                  helperText="凑够即停，0 为全量检测"
+                  helperText="0 为全量检测（默认），大于 0 时凑够即停"
                   slotProps={{ htmlInput: { min: 0, max: 100 } }}
                   sx={{ width: 170 }}
                 />
@@ -765,8 +772,10 @@ const GoogleCheckDialogBody = ({
                       concurrency: Number(e.target.value),
                     }))
                   }
-                  helperText="单订阅内始终串行 (1–8)"
-                  slotProps={{ htmlInput: { min: 1, max: 8 } }}
+                  helperText={`单订阅最多 ${MAX_PER_SUBSCRIPTION_CONCURRENCY} 并发 (1–${MAX_GLOBAL_CONCURRENCY})`}
+                  slotProps={{
+                    htmlInput: { min: 1, max: MAX_GLOBAL_CONCURRENCY },
+                  }}
                   sx={{ width: 155 }}
                 />
               </Stack>
@@ -924,7 +933,11 @@ const GoogleCheckDialogBody = ({
         {!report ? (
           <Box sx={{ py: 4, textAlign: "center" }}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              将按各订阅轮转分波、每节点多轮纯匿名探测，凑够目标干净节点即停；明确送中节点按指纹冷却{" "}
+              将按各订阅轮转分波、每节点多轮纯匿名探测，
+              {configDraft.targetCleanCount > 0
+                ? "凑够目标干净节点即停"
+                : "全量检测所有合规候选节点"}
+              ；明确送中节点按指纹冷却{" "}
               {configDraft.quarantineDays}{" "}
               天，不满足保底时自动复查早期冷却节点。
             </Typography>

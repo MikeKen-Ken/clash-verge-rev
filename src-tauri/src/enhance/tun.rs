@@ -37,6 +37,9 @@ pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
         });
         let ipv6_key = Value::from("ipv6");
         let ipv6_val = config.get(&ipv6_key).and_then(|v| v.as_bool()).unwrap_or(false);
+        if !ipv6_val {
+            tun_val.remove(Value::from("inet6-address"));
+        }
 
         // 检查现有的 enhanced-mode 设置
         let current_mode = dns_val
@@ -147,5 +150,32 @@ mod tests {
         let result = use_tun(config, true);
         let tun = tun_of(&result);
         assert_eq!(tun.get("enable").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn use_tun_strips_inet6_address_when_ipv6_disabled() {
+        let mut config = Mapping::new();
+        config.insert("ipv6".into(), false.into());
+        let mut tun = Mapping::new();
+        tun.insert(
+            "inet6-address".into(),
+            Value::Sequence(vec![Value::String("fdfe:dcba:9876::1/64".into())]),
+        );
+        config.insert("tun".into(), tun.into());
+
+        let result = use_tun(config, true);
+        assert!(!tun_of(&result).contains_key(Value::from("inet6-address")));
+
+        let mut config_v6 = Mapping::new();
+        config_v6.insert("ipv6".into(), true.into());
+        let mut tun_v6 = Mapping::new();
+        tun_v6.insert(
+            "inet6-address".into(),
+            Value::Sequence(vec![Value::String("fdfe:dcba:9876::1/64".into())]),
+        );
+        config_v6.insert("tun".into(), tun_v6.into());
+
+        let result_v6 = use_tun(config_v6, true);
+        assert!(tun_of(&result_v6).contains_key(Value::from("inet6-address")));
     }
 }

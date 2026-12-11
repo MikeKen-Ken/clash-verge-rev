@@ -416,14 +416,14 @@ test("targetCleanCount stops early once enough round-robin clean nodes pass and 
   assert.ok(probed.length <= 10);
 });
 
-test("per-subscription concurrency is strictly capped at 1 while different subscriptions run concurrently", async () => {
+test("per-subscription concurrency is strictly capped at 2 while different subscriptions run concurrently", async () => {
   const { checkMod } = loadGoogleRegionModules();
   const cfg = checkMod.saveGoogleCheckConfig({
     probesPerNode: 1,
     quarantineDays: 7,
     targetCleanCount: 0,
     minCleanNodes: 1,
-    concurrency: 4,
+    concurrency: 6,
   });
 
   const candidates = [
@@ -455,6 +455,13 @@ test("per-subscription concurrency is strictly capped at 1 while different subsc
       subscriptionUid: "sub_b",
       subscriptionName: "SubB",
     },
+    {
+      proxyName: "🇸🇬 SubA 03",
+      fingerprint: "ss|10.0.0.5:443",
+      flag: "🇸🇬",
+      subscriptionUid: "sub_a",
+      subscriptionName: "SubA",
+    },
   ];
 
   const inFlightBySub = new Map();
@@ -483,9 +490,9 @@ test("per-subscription concurrency is strictly capped at 1 while different subsc
     },
   });
 
-  assert.equal(maxBySub.get("sub_a"), 1);
-  assert.equal(maxBySub.get("sub_b"), 1);
-  assert.ok(maxGlobalInFlight >= 2);
+  assert.equal(maxBySub.get("sub_a"), 2);
+  assert.ok(maxBySub.get("sub_b") <= 2);
+  assert.ok(maxGlobalInFlight >= 3);
 });
 
 test("minimum floor rescue re-probes oldest quarantined nodes first when clean nodes fall below minCleanNodes", async () => {
@@ -716,11 +723,11 @@ test("runGoogleRegionCheck supports onlyRetestFailedOrUntested and autoApply pre
 test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule fields", () => {
   const { checkMod, dispatchedEvents } = loadGoogleRegionModules();
   const def = checkMod.loadGoogleCheckConfig();
-  assert.equal(def.probesPerNode, 5);
+  assert.equal(def.probesPerNode, 3);
   assert.equal(def.quarantineDays, 7);
-  assert.equal(def.concurrency, 4);
-  assert.equal(def.targetCleanCount, 30);
-  assert.equal(def.minCleanNodes, 5);
+  assert.equal(def.concurrency, 12);
+  assert.equal(def.targetCleanCount, 0);
+  assert.equal(def.minCleanNodes, 10);
   assert.equal(def.autoCheckIntervalHours, 6);
 
   const saved = checkMod.saveGoogleCheckConfig({
@@ -733,7 +740,7 @@ test("GoogleCheckConfig clamps all wave, quarantine, concurrency, and schedule f
   });
   assert.equal(saved.probesPerNode, 10);
   assert.equal(saved.quarantineDays, 0);
-  assert.equal(saved.concurrency, 8);
+  assert.equal(saved.concurrency, 16);
   assert.equal(saved.targetCleanCount, 100);
   assert.equal(saved.minCleanNodes, 1);
   assert.equal(saved.autoCheckIntervalHours, 168);
@@ -1169,7 +1176,7 @@ test("superseded run during applyMergedProfileFn does not set autoApplied or cle
   assert.equal(checkMod.isGoogleRegionCheckRunning(), false);
 });
 
-test("legacy config migration upgrades probesPerNode 2 to 5 while preserving custom values and explicit post-migration edits", () => {
+test("legacy config migration upgrades v1/v3/v4 defaults to v5 while preserving custom values and post-migration edits", () => {
   const { checkMod, storage } = loadGoogleRegionModules();
 
   storage.setItem(
@@ -1177,30 +1184,88 @@ test("legacy config migration upgrades probesPerNode 2 to 5 while preserving cus
     JSON.stringify({
       url: "https://gemini.google.com/?hl=en",
       probesPerNode: 2,
+      targetCleanCount: 10,
       quarantineDays: 7,
     }),
   );
-  const migratedDefault = checkMod.loadGoogleCheckConfig();
-  assert.equal(migratedDefault.probesPerNode, 5);
+  const migratedV1 = checkMod.loadGoogleCheckConfig();
+  assert.equal(migratedV1.probesPerNode, 3);
+  assert.equal(migratedV1.targetCleanCount, 0);
+  assert.equal(migratedV1.minCleanNodes, 10);
+  assert.equal(migratedV1.concurrency, 12);
 
-  // Explicit choice after migration (back to 2) must be preserved on subsequent loads.
-  checkMod.saveGoogleCheckConfig({ probesPerNode: 2 });
-  assert.equal(checkMod.loadGoogleCheckConfig().probesPerNode, 2);
-
-  // Legacy custom value other than 2 is preserved during v1->v2 migration.
+  // Explicit v3 config migrates default targetCleanCount 30 -> 0 while keeping explicit probesPerNode 2.
   storage.setItem(
     checkMod.GOOGLE_CHECK_CONFIG_STORAGE_KEY,
     JSON.stringify({
+      configVersion: 3,
       url: "https://gemini.google.com/?hl=en",
-      probesPerNode: 3,
+      probesPerNode: 2,
+      targetCleanCount: 30,
+      minCleanNodes: 5,
+      concurrency: 4,
+      quarantineDays: 7,
+    }),
+  );
+  const migratedV3 = checkMod.loadGoogleCheckConfig();
+  assert.equal(migratedV3.probesPerNode, 2);
+  assert.equal(migratedV3.targetCleanCount, 0);
+  assert.equal(migratedV3.minCleanNodes, 10);
+  assert.equal(migratedV3.concurrency, 12);
+
+  // Explicit v4 config upgrades v4 defaults (probesPerNode 5, minCleanNodes 5, concurrency 4) -> v5 defaults.
+  storage.setItem(
+    checkMod.GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+    JSON.stringify({
+      configVersion: 4,
+      url: "https://gemini.google.com/?hl=en",
+      probesPerNode: 5,
+      targetCleanCount: 0,
+      minCleanNodes: 5,
+      concurrency: 4,
+      quarantineDays: 7,
+    }),
+  );
+  const migratedV4 = checkMod.loadGoogleCheckConfig();
+  assert.equal(migratedV4.probesPerNode, 3);
+  assert.equal(migratedV4.targetCleanCount, 0);
+  assert.equal(migratedV4.minCleanNodes, 10);
+  assert.equal(migratedV4.concurrency, 12);
+
+  // Explicit choice after migration (e.g. 5 rounds, 30 target, 5 min, 8 concurrency) must be preserved.
+  checkMod.saveGoogleCheckConfig({
+    probesPerNode: 5,
+    targetCleanCount: 30,
+    minCleanNodes: 5,
+    concurrency: 8,
+  });
+  const afterEdit = checkMod.loadGoogleCheckConfig();
+  assert.equal(afterEdit.probesPerNode, 5);
+  assert.equal(afterEdit.targetCleanCount, 30);
+  assert.equal(afterEdit.minCleanNodes, 5);
+  assert.equal(afterEdit.concurrency, 8);
+
+  // Legacy custom values (non-default in v3/v4) are preserved during v4->v5 migration.
+  storage.setItem(
+    checkMod.GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+    JSON.stringify({
+      configVersion: 4,
+      url: "https://gemini.google.com/?hl=en",
+      probesPerNode: 4,
+      targetCleanCount: 18,
+      minCleanNodes: 8,
+      concurrency: 8,
       quarantineDays: 7,
     }),
   );
   const migratedCustom = checkMod.loadGoogleCheckConfig();
-  assert.equal(migratedCustom.probesPerNode, 3);
+  assert.equal(migratedCustom.probesPerNode, 4);
+  assert.equal(migratedCustom.targetCleanCount, 18);
+  assert.equal(migratedCustom.minCleanNodes, 8);
+  assert.equal(migratedCustom.concurrency, 8);
 });
 
-test("manual runGoogleRegionCheck defaults to 5 rounds and honors saved probesPerNode without explicit config", async () => {
+test("manual runGoogleRegionCheck defaults to 3 rounds and honors saved probesPerNode without explicit config", async () => {
   const { checkMod } = loadGoogleRegionModules();
   const candidates = [
     {
@@ -1222,12 +1287,12 @@ test("manual runGoogleRegionCheck defaults to 5 rounds and honors saved probesPe
       return { status: "ok", supported: true, region: "JP", latencyMs: 30 };
     },
   });
-  assert.equal(defaultProbeCount, 5);
-  assert.equal(defaultReport.totalRounds, 5);
-  assert.equal(defaultReport.nodes[0].roundsPassed, 5);
-  assert.equal(defaultReport.nodes[0].roundsRequired, 5);
+  assert.equal(defaultProbeCount, 3);
+  assert.equal(defaultReport.totalRounds, 3);
+  assert.equal(defaultReport.nodes[0].roundsPassed, 3);
+  assert.equal(defaultReport.nodes[0].roundsRequired, 3);
 
-  checkMod.saveGoogleCheckConfig({ probesPerNode: 3 });
+  checkMod.saveGoogleCheckConfig({ probesPerNode: 5 });
   let savedProbeCount = 0;
   const savedReport = await checkMod.runGoogleRegionCheck({
     triggeredBy: "manual",
@@ -1238,10 +1303,10 @@ test("manual runGoogleRegionCheck defaults to 5 rounds and honors saved probesPe
       return { status: "ok", supported: true, region: "JP", latencyMs: 30 };
     },
   });
-  assert.equal(savedProbeCount, 3);
-  assert.equal(savedReport.totalRounds, 3);
-  assert.equal(savedReport.nodes[0].roundsPassed, 3);
-  assert.equal(savedReport.nodes[0].roundsRequired, 3);
+  assert.equal(savedProbeCount, 5);
+  assert.equal(savedReport.totalRounds, 5);
+  assert.equal(savedReport.nodes[0].roundsPassed, 5);
+  assert.equal(savedReport.nodes[0].roundsRequired, 5);
 });
 
 test("onlyRetestFailedOrUntested re-probes previous ok nodes when probesPerNode increases", async () => {

@@ -372,20 +372,20 @@ fn compute_throughput_delta_ms(stats: WeightedStats, profile: ScoreProfile, now_
         }
         ScoreProfile::Google => {
             if tp < 512.0 {
-                1000.0 * ((512.0 - tp) / 512.0) * w
+                1600.0 * ((512.0 - tp) / 512.0) * w
             } else if tp >= 768.0 {
                 let bonus = ((tp / 768.0).log2() / 4.0).min(1.0);
-                -180.0 * bonus * w
+                -280.0 * bonus * w
             } else {
                 0.0
             }
         }
         ScoreProfile::Default => {
             if tp < 512.0 {
-                500.0 * ((512.0 - tp) / 512.0) * w
-            } else if tp >= 2048.0 {
-                let bonus = ((tp / 2048.0).log2() / 4.0).min(1.0);
-                -40.0 * bonus * w
+                1000.0 * ((512.0 - tp) / 512.0) * w
+            } else if tp >= 1024.0 {
+                let bonus = ((tp / 1024.0).log2() / 4.0).min(1.0);
+                -120.0 * bonus * w
             } else {
                 0.0
             }
@@ -1165,5 +1165,45 @@ proxy-groups:
             ),
             0.0
         );
+    }
+
+    #[test]
+    fn auto_and_google_outrank_throttled_node_over_fast_node_with_single_stale_failure() {
+        let now_sec = Local::now().timestamp();
+        let today_key = Local::now().date_naive().format("%Y-%m-%d").to_string();
+
+        let mut slow_days = HashMap::new();
+        slow_days.insert(today_key.clone(), DayCounts { s: 40, f: 0, ds: 40 * 450, ..DayCounts::default() });
+        let mut slow = sum_weighted_days(&slow_days, Local::now().date_naive());
+        slow.last_success_at = now_sec;
+        slow.throughput_kbps = 160;
+        slow.throughput_samples = 20;
+        slow.throughput_updated_at = now_sec;
+
+        let mut fast_days = HashMap::new();
+        fast_days.insert(today_key, DayCounts { s: 40, f: 0, ds: 40 * 480, ..DayCounts::default() });
+        let mut fast = sum_weighted_days(&fast_days, Local::now().date_naive());
+        fast.last_success_at = now_sec - 120;
+        fast.last_failure_at = now_sec - 60;
+        fast.consecutive_failures = 1;
+        fast.throughput_kbps = 1500;
+        fast.throughput_samples = 10;
+        fast.throughput_updated_at = now_sec;
+
+        let mut stats = HashMap::new();
+        stats.insert("slow-160".into(), slow);
+        stats.insert("fast-1500".into(), fast);
+        let prior = compute_prior_effective_delay_ms(&stats);
+
+        for group in ["Auto", "Google"] {
+            let sorted = sort_names_by_connectivity_for_group(
+                &["slow-160".into(), "fast-1500".into()],
+                &stats,
+                prior,
+                now_sec,
+                group,
+            );
+            assert_eq!(sorted[0], "fast-1500", "expected fast-1500 to beat slow-160 in {group}");
+        }
     }
 }

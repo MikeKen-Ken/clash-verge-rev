@@ -810,20 +810,20 @@ export function computeThroughputDeltaMs(
   }
   if (profile === "google") {
     if (tp < 512) {
-      return 1000 * ((512 - tp) / 512) * w;
+      return 1600 * ((512 - tp) / 512) * w;
     }
     if (tp >= 768) {
       const bonus = Math.min(1, Math.log2(tp / 768) / 4);
-      return -180 * bonus * w;
+      return -280 * bonus * w;
     }
     return 0;
   }
   if (tp < 512) {
-    return 500 * ((512 - tp) / 512) * w;
+    return 1000 * ((512 - tp) / 512) * w;
   }
-  if (tp >= 2048) {
-    const bonus = Math.min(1, Math.log2(tp / 2048) / 4);
-    return -40 * bonus * w;
+  if (tp >= 1024) {
+    const bonus = Math.min(1, Math.log2(tp / 1024) / 4);
+    return -120 * bonus * w;
   }
   return 0;
 }

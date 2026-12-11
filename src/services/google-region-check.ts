@@ -122,11 +122,17 @@ const DEFAULT_PACING_MS = 250;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 3000;
 const PUBLISH_THROTTLE_MS = 150;
 
-export const GOOGLE_CHECK_CONFIG_VERSION = 3;
+export const GOOGLE_CHECK_CONFIG_VERSION = 5;
 export const MIN_PROBES_PER_NODE = 1;
 export const MAX_PROBES_PER_NODE = 10;
-const LEGACY_DEFAULT_PROBES_PER_NODE = 2;
-const LEGACY_DEFAULT_TARGET_CLEAN_COUNT = 10;
+export const MAX_GLOBAL_CONCURRENCY = 16;
+export const MAX_PER_SUBSCRIPTION_CONCURRENCY = 2;
+const LEGACY_V1_PROBES_PER_NODE = 2;
+const LEGACY_V2_PROBES_PER_NODE = 5;
+const LEGACY_V1_TARGET_CLEAN_COUNT = 10;
+const LEGACY_V3_TARGET_CLEAN_COUNT = 30;
+const LEGACY_V4_MIN_CLEAN_NODES = 5;
+const LEGACY_V4_CONCURRENCY = 4;
 
 export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   url: "https://gemini.google.com/?hl=en",
@@ -137,11 +143,11 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   autoCheckEnabled: true,
   autoCheckIntervalHours: 6,
   autoApplyOnSchedule: true,
-  probesPerNode: 5,
+  probesPerNode: 3,
   quarantineDays: 7,
-  concurrency: 4,
-  targetCleanCount: 30,
-  minCleanNodes: 5,
+  concurrency: 12,
+  targetCleanCount: 0,
+  minCleanNodes: 10,
 };
 
 const INFO_NODE_RE =
@@ -210,7 +216,7 @@ function normalizeGoogleCheckConfig(
     raw?.concurrency,
     DEFAULT_GOOGLE_CHECK_CONFIG.concurrency,
     1,
-    8,
+    MAX_GLOBAL_CONCURRENCY,
   );
   const targetCleanCount = clampInt(
     raw?.targetCleanCount,
@@ -269,12 +275,34 @@ export function loadGoogleCheckConfig(): GoogleCheckConfig {
 
     if (storedVersion < GOOGLE_CHECK_CONFIG_VERSION) {
       const migratedRaw: Partial<GoogleCheckConfig> = { ...(parsed ?? {}) };
-      if (parsed?.probesPerNode === LEGACY_DEFAULT_PROBES_PER_NODE) {
+      if (
+        (storedVersion < 2 &&
+          parsed?.probesPerNode === LEGACY_V1_PROBES_PER_NODE) ||
+        (storedVersion < 5 &&
+          parsed?.probesPerNode === LEGACY_V2_PROBES_PER_NODE)
+      ) {
         migratedRaw.probesPerNode = DEFAULT_GOOGLE_CHECK_CONFIG.probesPerNode;
       }
-      if (parsed?.targetCleanCount === LEGACY_DEFAULT_TARGET_CLEAN_COUNT) {
+      if (
+        (storedVersion < 3 &&
+          parsed?.targetCleanCount === LEGACY_V1_TARGET_CLEAN_COUNT) ||
+        (storedVersion < 4 &&
+          parsed?.targetCleanCount === LEGACY_V3_TARGET_CLEAN_COUNT)
+      ) {
         migratedRaw.targetCleanCount =
           DEFAULT_GOOGLE_CHECK_CONFIG.targetCleanCount;
+      }
+      if (
+        storedVersion < 5 &&
+        parsed?.minCleanNodes === LEGACY_V4_MIN_CLEAN_NODES
+      ) {
+        migratedRaw.minCleanNodes = DEFAULT_GOOGLE_CHECK_CONFIG.minCleanNodes;
+      }
+      if (
+        storedVersion < 5 &&
+        parsed?.concurrency === LEGACY_V4_CONCURRENCY
+      ) {
+        migratedRaw.concurrency = DEFAULT_GOOGLE_CHECK_CONFIG.concurrency;
       }
       const normalized = normalizeGoogleCheckConfig(migratedRaw);
       try {
@@ -906,7 +934,7 @@ export async function runGoogleRegionCheck(
     options.concurrency ?? effectiveConfig.concurrency,
     effectiveConfig.concurrency,
     1,
-    8,
+    MAX_GLOBAL_CONCURRENCY,
   );
   const probesPerNode = effectiveConfig.probesPerNode;
   const quarantineDays = effectiveConfig.quarantineDays;
@@ -917,7 +945,7 @@ export async function runGoogleRegionCheck(
     0,
     options.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS,
   );
-  const timeoutMs = options.timeoutMs ?? 10000;
+  const timeoutMs = options.timeoutMs ?? 8000;
   const triggeredBy = options.triggeredBy ?? "manual";
   const probeOptions = buildProbeOptionsFromConfig(effectiveConfig, timeoutMs);
   const probeFn = options.probeFn ?? checkProxyGoogleRegion;
@@ -1098,8 +1126,16 @@ export async function runGoogleRegionCheck(
 
   publish(true);
 
-  const activeSubs = new Set<string>();
+  const activeSubCounts = new Map<string, number>();
   const subNextAllowedAt = new Map<string, number>();
+  const releaseSub = (subUid: string) => {
+    const nextCount = (activeSubCounts.get(subUid) ?? 0) - 1;
+    if (nextCount > 0) {
+      activeSubCounts.set(subUid, nextCount);
+    } else {
+      activeSubCounts.delete(subUid);
+    }
+  };
 
   const runSingleRound = async (
     repIndexes: number[],
@@ -1144,7 +1180,10 @@ export async function runGoogleRegionCheck(
         for (let i = 0; i < queue.length; i++) {
           const idx = queue[i];
           const subUid = report.nodes[idx].subscriptionUid;
-          if (activeSubs.has(subUid)) {
+          if (
+            (activeSubCounts.get(subUid) ?? 0) >=
+            MAX_PER_SUBSCRIPTION_CONCURRENCY
+          ) {
             continue;
           }
           const allowedAt = subNextAllowedAt.get(subUid) ?? 0;
@@ -1170,7 +1209,13 @@ export async function runGoogleRegionCheck(
         const [repIdx] = queue.splice(pickedPos, 1);
         const node = report.nodes[repIdx];
         const subUid = node.subscriptionUid;
-        activeSubs.add(subUid);
+        activeSubCounts.set(subUid, (activeSubCounts.get(subUid) ?? 0) + 1);
+        if (pacingMs > 0) {
+          subNextAllowedAt.set(
+            subUid,
+            Math.max(subNextAllowedAt.get(subUid) ?? 0, now + pacingMs),
+          );
+        }
         node.status = "running";
         publish();
 
@@ -1187,7 +1232,7 @@ export async function runGoogleRegionCheck(
             if (triggeredBy === "manual") {
               showNotice.error(report.error);
             }
-            activeSubs.delete(subUid);
+            releaseSub(subUid);
             notifyWaiters();
             return;
           }
@@ -1203,8 +1248,11 @@ export async function runGoogleRegionCheck(
         const cooldownMs = isRateLimitResult(result)
           ? rateLimitBackoffMs
           : pacingMs;
-        subNextAllowedAt.set(subUid, finishNow + cooldownMs);
-        activeSubs.delete(subUid);
+        subNextAllowedAt.set(
+          subUid,
+          Math.max(subNextAllowedAt.get(subUid) ?? 0, finishNow + cooldownMs),
+        );
+        releaseSub(subUid);
 
         if (controller.signal.aborted) {
           if (node.status === "running") {
