@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, prfitem::MAX_UPDATE_INTERVAL_MINUTES},
+    config::{Config, MAX_UPDATE_INTERVAL_MINUTES},
     core::profile_update_retry::ProfileUpdateRetry,
     feat::{self, handle_update_retry_side_effects},
     singleton,

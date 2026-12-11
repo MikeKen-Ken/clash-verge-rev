@@ -292,20 +292,28 @@ mod tests {
 
         let mut now = DeferredNow::default();
         let mihomo_msg = "2026-12-06T13:27:15.763+08:00 [信息] ready\r\n";
-        let mihomo_rec = Record::builder()
-            .args(format_args!("{mihomo_msg}"))
-            .level(Level::Info)
-            .target("sidecar")
-            .build();
-        writer.write(&mut now, &mihomo_rec).unwrap();
+        writer
+            .write(
+                &mut now,
+                &Record::builder()
+                    .args(format_args!("{mihomo_msg}"))
+                    .level(Level::Info)
+                    .target("sidecar")
+                    .build(),
+            )
+            .unwrap();
 
         let term_msg = "Process terminated with code: 0";
-        let term_rec = Record::builder()
-            .args(format_args!("{term_msg}"))
-            .level(Level::Info)
-            .target("sidecar")
-            .build();
-        writer.write(&mut now, &term_rec).unwrap();
+        writer
+            .write(
+                &mut now,
+                &Record::builder()
+                    .args(format_args!("{term_msg}"))
+                    .level(Level::Info)
+                    .target("sidecar")
+                    .build(),
+            )
+            .unwrap();
         writer.flush().unwrap();
         drop(writer);
 
