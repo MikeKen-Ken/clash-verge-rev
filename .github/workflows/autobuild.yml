@@ -361,7 +361,8 @@ jobs:
 
   shorten-autobuild-assets:
     name: Shorten autobuild asset names
-    needs: autobuild-windows-macos
+    needs: [check_commit, update_tag, autobuild-windows-macos]
+    if: ${{ !cancelled() && needs.check_commit.outputs.should_run == 'true' && needs.update_tag.result == 'success' && needs.autobuild-windows-macos.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -377,7 +378,8 @@ jobs:
 
   upload-autobuild-update-json:
     name: Upload autobuild update.json
-    needs: [autobuild-windows-macos, shorten-autobuild-assets]
+    needs: [check_commit, update_tag, autobuild-windows-macos, shorten-autobuild-assets]
+    if: ${{ !cancelled() && needs.check_commit.outputs.should_run == 'true' && needs.update_tag.result == 'success' && needs.shorten-autobuild-assets.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
