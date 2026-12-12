@@ -1,0 +1,251 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const createLoader = require("./helpers/load-typescript.cjs");
+
+function makeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+  };
+}
+
+function loadPricingAndStats(initialStorage = {}) {
+  const savedFiles = [];
+  const storage = makeStorage(initialStorage);
+  const load = createLoader(
+    {
+      "@tauri-apps/api/core": {
+        invoke: async (cmd, args) => {
+          if (cmd === "save_proxy_pricing_file") {
+            savedFiles.push(args.rawJson);
+          }
+          return null;
+        },
+      },
+      "@/services/proxy-connectivity-sync": {
+        publishConnectivityReset: async () => {},
+        runConnectivityPersistenceTransaction: async (fn) => fn(),
+        scheduleConnectivityPersistenceSync: () => {},
+      },
+    },
+    {
+      localStorage: storage,
+      window: {},
+    },
+  );
+  const pricing = load("src/services/proxy-pricing.ts");
+  const stats = load("src/services/proxy-connectivity-stats.ts");
+  return { pricing, stats, storage, savedFiles };
+}
+
+test("extractNodeTrafficMultiplier handles real airport names and avoids false positives", () => {
+  const { pricing } = loadPricingAndStats();
+  const extract = pricing.extractNodeTrafficMultiplier;
+
+  const positive = [
+    ["🇭🇰 香港 01 3x", 3],
+    ["🇯🇵 游戏专线 [2X]", 2],
+    ["🇺🇸 洛杉矶 0.2倍", 0.2],
+    ["🇸🇬 狮城 倍率:5", 5],
+    ["🇹🇼 台北 倍率：1.5", 1.5],
+    ["🇰🇷 首尔 ×2.5", 2.5],
+    ["🇺🇸 100Mbps 2倍", 2],
+    ["🇩🇪 法兰克福 x0.5", 0.5],
+    ["🇬🇧 伦敦 [×4]", 4],
+    ["🇯🇵 东京 20x", 20],
+    ["🇸🇬 坡县 0.05x", 0.05],
+  ];
+  for (const [name, expected] of positive) {
+    assert.equal(extract(name), expected, `failed on ${name}`);
+  }
+
+  const unchanged = [
+    "🇭🇰 HK-X2 01",
+    "🇺🇸 CN2 GIA 01",
+    "🇯🇵 Hysteria2 01",
+    "🇸🇬 x64 Relay",
+    "🇹🇼 x86 Tunnel",
+    "🇺🇸 xudp Node",
+    "🇭🇰 0x Invalid",
+    "🇯🇵 1x Normal",
+    "🇺🇸 100x OverLimit",
+    "",
+  ];
+  for (const name of unchanged) {
+    assert.equal(extract(name), 1, `false positive on ${name}`);
+  }
+});
+
+test("resolveNodeCostFactor and longest-mark unicode fallback", () => {
+  const { pricing } = loadPricingAndStats();
+  const cfg = pricing.sanitizeProxyPricingConfig({
+    v: 1,
+    enabled: true,
+    sensitivity: "balanced",
+    subscriptionTiers: {
+      sub_cheap: "cheap",
+      sub_expensive: "expensive",
+    },
+    subscriptionNameTiers: {
+      VIP: "normal",
+      "VIP Pro": "expensive",
+      "✅": "cheap",
+    },
+    nodeSources: {
+      "🇯🇵 ✅ 01": "sub_cheap",
+      "🇯🇵 游戏 01": "sub_expensive",
+      "🇭🇰 VIP 01": "sub_missing",
+    },
+    nodeMultipliers: {
+      "🇯🇵 游戏 01": 3.0,
+    },
+  });
+
+  assert.ok(Math.abs(pricing.resolveNodeCostFactor("🇯🇵 ✅ 01", cfg) - 0.5) < 1e-9);
+  assert.ok(Math.abs(pricing.resolveNodeCostFactor("🇯🇵 游戏 01", cfg) - 7.5) < 1e-9);
+  assert.ok(Math.abs(pricing.resolveNodeCostFactor("🇺🇸 VIP Pro 01", cfg) - 2.5) < 1e-9);
+  assert.ok(Math.abs(pricing.resolveNodeCostFactor("🇸🇬 Unknown 01", cfg) - 1.0) < 1e-9);
+});
+
+test("applyCostAdjustment matches Go and Rust numerical parity vectors", () => {
+  const { pricing } = loadPricingAndStats();
+  const balanced = pricing.sanitizeProxyPricingConfig({
+    v: 1,
+    enabled: true,
+    sensitivity: "balanced",
+  });
+  const aggressive = pricing.sanitizeProxyPricingConfig({
+    v: 1,
+    enabled: true,
+    sensitivity: "aggressive",
+  });
+
+  // Vector 1: quality=100, cost=0.5, balanced, default
+  const v1 = pricing.applyCostAdjustment(100, 0.5, true, "default", balanced);
+  assert.ok(Math.abs(v1 - 100 * Math.pow(0.5, 0.22)) < 1e-6);
+
+  // Vector 2: quality=100, cost=7.5, balanced, google (scale 0.6 => beta=0.132)
+  const v2 = pricing.applyCostAdjustment(100, 7.5, true, "google", balanced);
+  assert.ok(Math.abs(v2 - 100 * Math.pow(7.5, 0.132)) < 1e-6);
+
+  // Vector 3: quality=100, cost=7.5, aggressive, download => clamped to 180.0
+  const v3 = pricing.applyCostAdjustment(100, 7.5, true, "download", aggressive);
+  assert.ok(Math.abs(v3 - 180.0) < 1e-6);
+
+  // Vector 4: cold-start guard (untested cheap node does not get discount)
+  const v4 = pricing.applyCostAdjustment(400, 0.5, false, "default", balanced);
+  assert.ok(Math.abs(v4 - 400.0) < 1e-6);
+
+  // Vector 5: untested expensive node still penalized
+  const v5 = pricing.applyCostAdjustment(400, 2.5, false, "default", balanced);
+  assert.ok(Math.abs(v5 - 400 * Math.pow(2.5, 0.22)) < 1e-6);
+});
+
+test("proxy-connectivity-stats integrates pricing into sorting while preserving quality delay", () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const todayKey = `${y}-${m}-${d}`;
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  const statsPayload = {
+    v: 2,
+    data: {
+      "cheap-node": {
+        days: { [todayKey]: { s: 20, f: 0, ds: 20 * 120 } },
+        ls: nowSec,
+      },
+      "expensive-node": {
+        days: { [todayKey]: { s: 20, f: 0, ds: 20 * 105 } },
+        ls: nowSec,
+      },
+      "unstable-cheap": {
+        days: { [todayKey]: { s: 20, f: 0, ds: 20 * 110 } },
+        ls: nowSec - 120,
+        lf: nowSec - 60,
+        cf: 1,
+      },
+    },
+  };
+
+  const pricingPayload = {
+    v: 1,
+    enabled: true,
+    sensitivity: "balanced",
+    subscriptionTiers: {
+      sub_cheap: "cheap",
+      sub_exp: "expensive",
+    },
+    nodeSources: {
+      "cheap-node": "sub_cheap",
+      "unstable-cheap": "sub_cheap",
+      "expensive-node": "sub_exp",
+    },
+  };
+
+  const { stats } = loadPricingAndStats({
+    "proxy.connectivityStats": JSON.stringify(statsPayload),
+    "proxy.pricingConfig": JSON.stringify(pricingPayload),
+  });
+
+  const ctx = stats.buildConnectivityScoreContext();
+  assert.ok(
+    ctx.scoreFor("cheap-node", "Auto") > ctx.scoreFor("expensive-node", "Auto"),
+    "cheap-node should outrank expensive-node when scores are close",
+  );
+  assert.ok(
+    ctx.scoreFor("expensive-node", "Auto") >
+      ctx.scoreFor("unstable-cheap", "Auto"),
+    "expensive-node should outrank unstable-cheap after consecutive failure",
+  );
+
+  // Quality delay remains untouched while effectiveScoreFor exposes adjusted score + costFactor
+  const cheapDelay = stats.effectiveDelayMsFor("cheap-node", "Auto");
+  const expDelay = stats.effectiveDelayMsFor("expensive-node", "Auto");
+  assert.ok(cheapDelay > expDelay, "raw quality effective delay stays honest");
+
+  const cheapInfo = stats.effectiveScoreFor("cheap-node", "Auto");
+  const expInfo = stats.effectiveScoreFor("expensive-node", "Auto");
+  assert.ok(cheapInfo.score > expInfo.score);
+  assert.equal(cheapInfo.costFactor, 0.5);
+  assert.equal(expInfo.costFactor, 2.5);
+
+  const rows = stats.listConnectivityScoreRows([
+    "expensive-node",
+    "cheap-node",
+    "unstable-cheap",
+  ]);
+  assert.equal(rows[0].name, "cheap-node");
+  assert.equal(rows[1].name, "expensive-node");
+  assert.equal(rows[2].name, "unstable-cheap");
+  assert.ok(rows[0].qualityScore < rows[0].score);
+});
+
+test("badge display mode defaults to score and toggles cleanly", () => {
+  const { pricing, storage } = loadPricingAndStats();
+  assert.equal(pricing.getProxyBadgeMode(), "score");
+
+  let notifications = 0;
+  const unsub = pricing.subscribeProxyBadgeMode(() => {
+    notifications += 1;
+  });
+  pricing.setProxyBadgeMode("delay");
+  assert.equal(pricing.getProxyBadgeMode(), "delay");
+  assert.equal(storage.getItem("proxy-badge-mode"), "delay");
+  assert.equal(notifications, 1);
+
+  pricing.setProxyBadgeMode("score");
+  assert.equal(pricing.getProxyBadgeMode(), "score");
+  assert.equal(storage.getItem("proxy-badge-mode"), "score");
+  assert.equal(notifications, 2);
+  unsub();
+});

@@ -391,6 +391,15 @@ pub async fn create_backup() -> Result<(String, PathBuf), Error> {
         Err(err) => logging!(warn, Type::Backup, "跳过 UI 偏好备份: {err:#?}"),
     }
 
+    match feat::proxy_pricing_backup_path().await {
+        Ok(Some(path)) => match fs::read(&path).await {
+            Ok(bytes) => backup_entries.push((crate::constants::files::PROXY_PRICING.to_string(), bytes)),
+            Err(err) => logging!(warn, Type::Backup, "跳过节点价格配置备份: {err:#?}"),
+        },
+        Ok(None) => {}
+        Err(err) => logging!(warn, Type::Backup, "跳过节点价格配置备份: {err:#?}"),
+    }
+
     let zip_path_for_write = zip_path.clone();
     AsyncHandler::spawn_blocking(move || -> Result<(), Error> {
         let file = std::fs::File::create(&zip_path_for_write)?;

@@ -48,3 +48,29 @@ pub async fn reset_connectivity_stats_sync_baseline(proxy_name: Option<String>) 
         .await
         .map_err(|error| error.to_string().into())
 }
+
+#[tauri::command]
+pub async fn get_proxy_pricing_file() -> CmdResult<String> {
+    feat::get_proxy_pricing_file().await.map_err(|e| e.to_string().into())
+}
+
+#[tauri::command]
+pub async fn save_proxy_pricing_file(raw_json: String) -> CmdResult<()> {
+    feat::save_proxy_pricing_file(&raw_json)
+        .await
+        .map_err(|e| e.to_string().into())
+}
+
+#[tauri::command]
+pub async fn upload_proxy_pricing_webdav() -> CmdResult<()> {
+    feat::upload_proxy_pricing_webdav()
+        .await
+        .map_err(|e| e.to_string().into())
+}
+
+#[tauri::command]
+pub async fn download_proxy_pricing_webdav() -> CmdResult<Option<String>> {
+    feat::download_proxy_pricing_webdav()
+        .await
+        .map_err(|e| e.to_string().into())
+}

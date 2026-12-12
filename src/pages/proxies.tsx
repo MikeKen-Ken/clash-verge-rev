@@ -46,6 +46,12 @@ import {
   getRegionFlagLabel,
   listAvailableRegionsFromProxyGroups,
 } from "@/services/proxy-region-sort";
+import {
+  getProxyBadgeMode,
+  setProxyBadgeMode,
+  subscribeProxyBadgeMode,
+  type ProxyBadgeDisplayMode,
+} from "@/services/proxy-pricing";
 import { ConnectivityStatsDialog } from "@/components/proxy/connectivity-stats-dialog";
 import { HideUnavailableNodesControl } from "@/components/proxy/hide-unavailable-nodes-control";
 import { ProviderButton } from "@/components/proxy/provider-button";
@@ -131,6 +137,10 @@ const ProxyPage = () => {
       return true;
     }
   });
+  const [badgeMode, setBadgeModeState] = useState<ProxyBadgeDisplayMode>(() =>
+    getProxyBadgeMode(),
+  );
+  useEffect(() => subscribeProxyBadgeMode(() => setBadgeModeState(getProxyBadgeMode())), []);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [regionSelectOpen, setRegionSelectOpen] = useState(false);
 
@@ -393,6 +403,52 @@ const ProxyPage = () => {
             sx={{ ml: "auto" }}
           >
             <ProxySiteTestButtons mode={uiMode} selection={siteTestSelection} />
+            <Tooltip
+              title={
+                badgeMode === "score"
+                  ? t("proxies.page.tooltips.badgeModeScore", {
+                      defaultValue: "当前显示节点综合分，点击切换为有效延迟",
+                    })
+                  : t("proxies.page.tooltips.badgeModeDelay", {
+                      defaultValue: "当前显示节点有效延迟，点击切换为综合分",
+                    })
+              }
+            >
+              <Button
+                size="small"
+                variant="outlined"
+                aria-label={
+                  badgeMode === "score"
+                    ? t("proxies.page.tooltips.badgeModeScore", {
+                        defaultValue: "当前显示节点综合分，点击切换为有效延迟",
+                      })
+                    : t("proxies.page.tooltips.badgeModeDelay", {
+                        defaultValue: "当前显示节点有效延迟，点击切换为综合分",
+                      })
+                }
+                onClick={() => {
+                  setProxyBadgeMode(badgeMode === "score" ? "delay" : "score");
+                }}
+                sx={{
+                  minWidth: 34,
+                  height: 28,
+                  px: 0.75,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  lineHeight: 1,
+                  textTransform: "none",
+                  borderRadius: "8px",
+                }}
+              >
+                {badgeMode === "score"
+                  ? t("proxies.page.labels.badgeShortScore", {
+                      defaultValue: "分",
+                    })
+                  : t("proxies.page.labels.badgeShortDelay", {
+                      defaultValue: "ms",
+                    })}
+              </Button>
+            </Tooltip>
             <Tooltip
               title={
                 showProxyDetail

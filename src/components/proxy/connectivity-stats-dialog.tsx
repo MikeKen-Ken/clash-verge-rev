@@ -1,10 +1,14 @@
 import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
 import DeleteSweepRounded from "@mui/icons-material/DeleteSweepRounded";
+import ExpandLessRounded from "@mui/icons-material/ExpandLessRounded";
+import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import SyncRounded from "@mui/icons-material/SyncRounded";
 import {
   Box,
   Button,
   Checkbox,
+  Chip,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -17,7 +21,10 @@ import {
   ListItemText,
   MenuItem,
   Select,
+  Switch,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Tooltip,
   Typography,
   alpha,
@@ -30,10 +37,15 @@ import { Virtuoso } from "react-virtuoso";
 
 import { TooltipIcon } from "@/components/base";
 import { ConnectivityMergeStatusText } from "@/components/proxy/connectivity-merge-status";
+import { useProfiles } from "@/hooks/use-profiles";
 import { useVerge } from "@/hooks/use-verge";
 import { useAppData } from "@/providers/app-data-context";
 import { hasDelayCheckManualOverride } from "@/services/delay-check-manual-override";
 import { showNotice } from "@/services/notice-service";
+import {
+  filterMergeProfileItems,
+  getMergeSourceCandidates,
+} from "@/services/profile-merge";
 import {
   clearConnectivityStats,
   clearConnectivityStatsForProxy,
@@ -42,6 +54,15 @@ import {
   listConnectivityScoreRows,
   type ConnectivityScoreRow,
 } from "@/services/proxy-connectivity-stats";
+import {
+  getProxyPricingConfig,
+  saveProxyPricingConfig,
+  setSubscriptionPriceTier,
+  subscribeProxyPricing,
+  type ProxyPriceSensitivity,
+  type ProxyPriceTier,
+  type ProxyPricingConfig,
+} from "@/services/proxy-pricing";
 import {
   isConnectivityWebdavConfigured,
   isConnectivityWebdavHttps,
@@ -96,19 +117,31 @@ function formatRowSecondary(row: ConnectivityScoreRow, t: TFunction): string {
   const delay = Number.isFinite(row.effectiveAvgDelayMs)
     ? `${Math.round(row.effectiveAvgDelayMs)}ms`
     : "—";
+  const qualityDiffers =
+    typeof row.qualityScore === "number" &&
+    Math.abs(row.qualityScore - row.score) >= 0.5;
   const params = {
     score: row.score.toFixed(1),
+    qualityScore: (row.qualityScore ?? row.score).toFixed(1),
     success: formatCount(row.weightedSuccess),
     failure: formatCount(row.weightedFailure),
     delay,
   };
   if (row.lastSuccessAt && row.lastSuccessAt > 0) {
-    return t(`${KEY}.rowSummaryWithLastSuccess`, {
-      ...params,
-      time: formatLastSuccess(row.lastSuccessAt),
-    });
+    return t(
+      qualityDiffers
+        ? `${KEY}.rowSummaryWithQualityAndLastSuccess`
+        : `${KEY}.rowSummaryWithLastSuccess`,
+      {
+        ...params,
+        time: formatLastSuccess(row.lastSuccessAt),
+      },
+    );
   }
-  return t(`${KEY}.rowSummary`, params);
+  return t(
+    qualityDiffers ? `${KEY}.rowSummaryWithQuality` : `${KEY}.rowSummary`,
+    params,
+  );
 }
 
 function sortRows(rows: ConnectivityScoreRow[], mode: SortMode): ConnectivityScoreRow[] {
@@ -137,6 +170,7 @@ export const ConnectivityStatsDialog = ({
   const { t } = useTranslation();
   const { proxies, refreshProxy } = useAppData();
   const { verge, patchVerge } = useVerge();
+  const { profiles } = useProfiles();
   const [rows, setRows] = useState<ConnectivityScoreRow[]>([]);
   const [hasAnyStored, setHasAnyStored] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -144,7 +178,18 @@ export const ConnectivityStatsDialog = ({
   const [search, setSearch] = useState("");
   const [withStatsOnly, setWithStatsOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("score");
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const [pricingConfig, setPricingConfig] = useState<ProxyPricingConfig>(() =>
+    getProxyPricingConfig(),
+  );
   const manualMergeActiveRef = useRef(false);
+
+  const mergeSubscriptions = useMemo(() => {
+    const items = filterMergeProfileItems(profiles?.items);
+    const { candidates } = getMergeSourceCandidates(items);
+    if (candidates.length > 0) return candidates;
+    return items.filter((item) => item.type === "remote");
+  }, [profiles?.items]);
 
   const configuredSyncInterval = verge?.connectivity_sync_interval_hours ?? 24;
   const syncIntervalHours = CONNECTIVITY_SYNC_INTERVAL_OPTIONS.includes(
@@ -192,9 +237,48 @@ export const ConnectivityStatsDialog = ({
 
   useEffect(() => {
     if (open) {
+      setPricingConfig(getProxyPricingConfig());
       void reloadRows();
     }
   }, [open, reloadRows]);
+
+  useEffect(
+    () =>
+      subscribeProxyPricing(() => {
+        setPricingConfig(getProxyPricingConfig());
+        if (open) {
+          setRows(listConnectivityScoreRows(leafProxyNames));
+        }
+      }),
+    [open, leafProxyNames],
+  );
+
+  const syncPricingAfterEdit = useCallback(async () => {
+    setRows(listConnectivityScoreRows(leafProxyNames));
+    await reorderLiveAutoGroups();
+    await refreshProxy();
+  }, [leafProxyNames, reorderLiveAutoGroups, refreshProxy]);
+
+  const webdavSyncReady =
+    isConnectivityWebdavConfigured(verge) && isConnectivityWebdavHttps(verge);
+
+  const handlePricingChange = useLockFn(async (next: ProxyPricingConfig) => {
+    const saved = await saveProxyPricingConfig(next, {
+      syncWebdav: webdavSyncReady,
+    });
+    setPricingConfig(saved);
+    await syncPricingAfterEdit();
+  });
+
+  const handleTierChange = useLockFn(
+    async (uid: string, tier: ProxyPriceTier, name?: string) => {
+      const saved = await setSubscriptionPriceTier(uid, tier, name, {
+        syncWebdav: webdavSyncReady,
+      });
+      setPricingConfig(saved);
+      await syncPricingAfterEdit();
+    },
+  );
 
   const visibleRows = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -358,6 +442,167 @@ export const ConnectivityStatsDialog = ({
         </Box>
 
         <Box
+          sx={{
+            mb: 1.5,
+            px: 1.25,
+            py: 0.9,
+            borderRadius: 1.5,
+            border: 1,
+            borderColor: "divider",
+          }}
+        >
+          <Box
+            display="flex"
+            alignItems="center"
+            justifyContent="space-between"
+            gap={1}
+            flexWrap="wrap"
+          >
+            <Box display="flex" alignItems="center" gap={1}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={pricingConfig.enabled}
+                    onChange={(e) => {
+                      void handlePricingChange({
+                        ...pricingConfig,
+                        enabled: e.target.checked,
+                      });
+                    }}
+                  />
+                }
+                label={
+                  <Typography variant="body2" fontWeight={600}>
+                    {t(`${KEY}.pricingEnabled`, {
+                      defaultValue: "启用价格权重",
+                    })}
+                  </Typography>
+                }
+                sx={{ mr: 0 }}
+              />
+              {pricingConfig.enabled && (
+                <FormControl size="small" sx={{ minWidth: 132 }}>
+                  <Select
+                    aria-label={t(`${KEY}.pricingSensitivity`, {
+                      defaultValue: "省钱倾向",
+                    })}
+                    value={
+                      pricingConfig.sensitivity === "off"
+                        ? "balanced"
+                        : pricingConfig.sensitivity
+                    }
+                    onChange={(e) => {
+                      void handlePricingChange({
+                        ...pricingConfig,
+                        sensitivity: e.target.value as ProxyPriceSensitivity,
+                      });
+                    }}
+                  >
+                    <MenuItem value="light">
+                      {t(`${KEY}.pricingLight`, {
+                        defaultValue: "轻度（重体验）",
+                      })}
+                    </MenuItem>
+                    <MenuItem value="balanced">
+                      {t(`${KEY}.pricingBalanced`, { defaultValue: "均衡" })}
+                    </MenuItem>
+                    <MenuItem value="aggressive">
+                      {t(`${KEY}.pricingAggressive`, {
+                        defaultValue: "省钱优先",
+                      })}
+                    </MenuItem>
+                  </Select>
+                </FormControl>
+              )}
+            </Box>
+            <Button
+              size="small"
+              variant="text"
+              endIcon={
+                pricingOpen ? (
+                  <ExpandLessRounded fontSize="small" />
+                ) : (
+                  <ExpandMoreRounded fontSize="small" />
+                )
+              }
+              onClick={() => setPricingOpen((prev) => !prev)}
+            >
+              {t(`${KEY}.pricingSubsToggle`, {
+                defaultValue: "订阅价格档位（{{count}}）",
+                count: mergeSubscriptions.length,
+              })}
+            </Button>
+          </Box>
+
+          <Collapse in={pricingOpen}>
+            <Box sx={{ mt: 1, pt: 1, borderTop: 1, borderColor: "divider" }}>
+              {mergeSubscriptions.length === 0 ? (
+                <Typography variant="caption" color="text.secondary">
+                  {t(`${KEY}.pricingNoSubs`, {
+                    defaultValue: "暂无可配置价格的远端订阅",
+                  })}
+                </Typography>
+              ) : (
+                <Box display="flex" flexDirection="column" gap={0.75}>
+                  {mergeSubscriptions.map((sub) => {
+                    const label = sub.name || sub.desc || sub.uid;
+                    const tier: ProxyPriceTier =
+                      pricingConfig.subscriptionTiers[sub.uid] ?? "normal";
+                    return (
+                      <Box
+                        key={sub.uid}
+                        display="flex"
+                        alignItems="center"
+                        justifyContent="space-between"
+                        gap={1}
+                      >
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          title={label}
+                          sx={{ minWidth: 0, flex: 1 }}
+                        >
+                          {label}
+                        </Typography>
+                        <ToggleButtonGroup
+                          size="small"
+                          exclusive
+                          value={tier}
+                          onChange={(_, val: ProxyPriceTier | null) => {
+                            if (!val) return;
+                            void handleTierChange(sub.uid, val, label);
+                          }}
+                        >
+                          <ToggleButton
+                            value="cheap"
+                            sx={{ py: 0.25, px: 1, fontSize: 12 }}
+                          >
+                            {t(`${KEY}.tierCheap`, { defaultValue: "便宜" })}
+                          </ToggleButton>
+                          <ToggleButton
+                            value="normal"
+                            sx={{ py: 0.25, px: 1, fontSize: 12 }}
+                          >
+                            {t(`${KEY}.tierNormal`, { defaultValue: "普通" })}
+                          </ToggleButton>
+                          <ToggleButton
+                            value="expensive"
+                            sx={{ py: 0.25, px: 1, fontSize: 12 }}
+                          >
+                            {t(`${KEY}.tierExpensive`, { defaultValue: "贵" })}
+                          </ToggleButton>
+                        </ToggleButtonGroup>
+                      </Box>
+                    );
+                  })}
+                </Box>
+              )}
+            </Box>
+          </Collapse>
+        </Box>
+
+        <Box
           display="flex"
           alignItems="center"
           gap={1}
@@ -456,14 +701,27 @@ export const ConnectivityStatsDialog = ({
                   >
                     <ListItemText
                       primary={
-                        <Typography
-                          variant="subtitle1"
-                          component="div"
-                          noWrap
-                          title={row.name}
-                        >
-                          {row.name}
-                        </Typography>
+                        <Box display="flex" alignItems="center" gap={0.75} minWidth={0}>
+                          <Typography
+                            variant="subtitle1"
+                            component="div"
+                            noWrap
+                            title={row.name}
+                            sx={{ minWidth: 0 }}
+                          >
+                            {row.name}
+                          </Typography>
+                          {typeof row.costFactor === "number" &&
+                            Math.abs(row.costFactor - 1) >= 0.01 && (
+                              <Chip
+                                size="small"
+                                label={`${Math.round(row.costFactor * 100) / 100}x`}
+                                color={row.costFactor < 1 ? "success" : "warning"}
+                                variant="outlined"
+                                sx={{ height: 18, fontSize: 11, flexShrink: 0 }}
+                              />
+                            )}
+                        </Box>
                       }
                       secondary={formatRowSecondary(row, t)}
                       sx={{ pr: 6 }}

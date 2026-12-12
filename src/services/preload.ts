@@ -1,5 +1,7 @@
 import { getVergeConfig } from "./cmds";
 import { cacheLanguage, FALLBACK_LANGUAGE, initializeLanguage } from "./i18n";
+import { hydrateConnectivityStatsFromDisk } from "./proxy-connectivity-stats";
+import { hydrateProxyPricingFromDisk } from "./proxy-pricing";
 import { flushConnectivityPersistenceSync } from "./proxy-connectivity-sync";
 import {
   applyConnectionTableUiFromBackupFile,
@@ -72,6 +74,8 @@ export const preloadUiPreferences = async () => {
     await applyConnectionTableUiFromBackupFile();
     await applyGroupSubscriptionInclusionFromBackupFile();
     await applyGroupRegionFilterFromBackupFile();
+    await hydrateProxyPricingFromDisk();
+    await hydrateConnectivityStatsFromDisk();
   } catch (error) {
     console.warn("[preload.ts] Failed to load UI preferences:", error);
   }

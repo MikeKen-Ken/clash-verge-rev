@@ -19,6 +19,7 @@ import {
   loadGoogleNodeAllowlist,
 } from "@/services/google-node-allowlist";
 import { showNotice } from "@/services/notice-service";
+import { updatePricingFromMerge } from "@/services/proxy-pricing";
 import {
   isoCodeToFlag,
   resolveFlag,
@@ -89,6 +90,7 @@ export const UDP_FILTER_STORAGE_KEY = "profiles.udpFilterEnabled";
 export const MERGE_SCRIPT_UID = "MergeScript";
 export const MERGE_SOURCE_UID_SYMBOL = Symbol("mergeSourceUid");
 export const MERGE_SOURCE_NAME_SYMBOL = Symbol("mergeSourceName");
+export const MERGE_RAW_NAME_SYMBOL = Symbol("mergeRawName");
 export type {
   GroupRegionFilterMap,
   GroupRegionFilterMode,
@@ -998,9 +1000,14 @@ export const buildMergedYamlVariant = (
         referencedDownloadNames.add(name);
       }
     }
+    const finalGroupProxies =
+      groupName === DOWNLOAD_AUTO_GROUP_NAME &&
+      !groupProxyNames.includes("Auto")
+        ? [...groupProxyNames, "Auto"]
+        : groupProxyNames;
     const existing = profileGroups.find((g) => g?.name === groupName);
     if (existing && typeof existing === "object") {
-      existing.proxies = groupProxyNames;
+      existing.proxies = finalGroupProxies;
     } else if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
       profileGroups.splice(insertPos, 0, {
         name: groupName,
@@ -1009,7 +1016,7 @@ export const buildMergedYamlVariant = (
         interval: 600,
         timeout: 1500,
         lazy: true,
-        proxies: groupProxyNames,
+        proxies: finalGroupProxies,
       });
       insertPos += 1;
     } else {
@@ -1018,7 +1025,7 @@ export const buildMergedYamlVariant = (
         type: "fallback",
         url: "https://www.gstatic.com/generate_204",
         interval: 7200,
-        proxies: groupProxyNames,
+        proxies: finalGroupProxies,
       });
       insertPos += 1;
     }
@@ -1094,6 +1101,8 @@ async function runGenerateMergedProfile(
               ...proxy,
               [MERGE_SOURCE_UID_SYMBOL]: source.uid,
               [MERGE_SOURCE_NAME_SYMBOL]: sourceDisplayName,
+              [MERGE_RAW_NAME_SYMBOL]:
+                typeof proxy.name === "string" ? proxy.name : "",
             }
           : proxy,
       );
@@ -1147,6 +1156,13 @@ async function runGenerateMergedProfile(
     if (!generatedProxies.length) {
       throw new Error("源订阅未生成任何有效代理节点");
     }
+
+    await updatePricingFromMerge(
+      generatedProxies,
+      sources,
+      MERGE_RAW_NAME_SYMBOL,
+      MERGE_SOURCE_UID_SYMBOL,
+    );
 
     const allSortedProxies = sortProxiesByConnectivity(
       generatedProxies,

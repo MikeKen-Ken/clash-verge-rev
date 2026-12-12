@@ -8,6 +8,12 @@ import {
   runConnectivityPersistenceTransaction,
   scheduleConnectivityPersistenceSync,
 } from "@/services/proxy-connectivity-sync";
+import {
+  applyCostAdjustment,
+  getProxyPricingConfig,
+  resolveNodeCostFactor,
+  subscribeProxyPricing,
+} from "@/services/proxy-pricing";
 
 const STORAGE_KEY = "proxy.connectivityStats";
 const STORE_VERSION = 2;
@@ -699,14 +705,15 @@ let effectiveDelayCache: {
   priorDelayMs: number;
 } | null = null;
 
-/** Card number for one node. Null when that node has no samples of its own. */
-export function effectiveDelayMsFor(
-  proxyName: string,
-  groupName?: string,
-): number | null {
-  if (!proxyName) return null;
+if (typeof window !== "undefined") {
+  subscribeProxyPricing(() => {
+    effectiveDelayCache = null;
+    notifyConnectivityStats();
+  });
+}
+
+function getCachedWeightedSnapshot(now: Date) {
   const store = loadStore();
-  const now = new Date();
   const dayKey = formatDayKey(now);
   if (
     !effectiveDelayCache ||
@@ -721,16 +728,73 @@ export function effectiveDelayMsFor(
       priorDelayMs: computePriorEffectiveDelayMsFromProxies(byProxy),
     };
   }
-  const stats = effectiveDelayCache.byProxy[proxyName];
+  return effectiveDelayCache;
+}
+
+/** Card number for one node (pure quality effective delay in ms). Null when that node has no samples of its own. */
+export function effectiveDelayMsFor(
+  proxyName: string,
+  groupName?: string,
+): number | null {
+  if (!proxyName) return null;
+  const now = new Date();
+  const cache = getCachedWeightedSnapshot(now);
+  const stats = cache.byProxy[proxyName];
   if (!stats || (stats.success <= 0 && stats.failure <= 0)) return null;
   const ms = computeSmoothedEffectiveAvgDelay(
     stats,
-    effectiveDelayCache.priorDelayMs,
+    cache.priorDelayMs,
     Math.floor(now.getTime() / 1000),
     resolveConnectivityScoreProfile(groupName),
   );
   if (!Number.isFinite(ms) || ms < 0) return null;
   return Math.round(ms);
+}
+
+export interface EffectiveNodeScoreDetails {
+  score: number;
+  qualityScore: number;
+  effectiveDelayMs: number;
+  costFactor: number;
+}
+
+/** Cost-adjusted 0-100 display score + quality breakdown for one node. Null when node has no samples. */
+export function effectiveScoreFor(
+  proxyName: string,
+  groupName?: string,
+): EffectiveNodeScoreDetails | null {
+  if (!proxyName) return null;
+  const now = new Date();
+  const cache = getCachedWeightedSnapshot(now);
+  const stats = cache.byProxy[proxyName];
+  if (!stats || (stats.success <= 0 && stats.failure <= 0)) return null;
+  const profile = resolveConnectivityScoreProfile(groupName);
+  const qualityDelayMs = computeSmoothedEffectiveAvgDelay(
+    stats,
+    cache.priorDelayMs,
+    Math.floor(now.getTime() / 1000),
+    profile,
+  );
+  if (!Number.isFinite(qualityDelayMs) || qualityDelayMs < 0) return null;
+  const pricing = getProxyPricingConfig();
+  const costFactor = resolveNodeCostFactor(proxyName, pricing);
+  const sortDelayMs = applyCostAdjustment(
+    qualityDelayMs,
+    costFactor,
+    true,
+    profile,
+    pricing,
+  );
+  const score = Math.round(computeConnectivityDisplayScore(sortDelayMs));
+  const qualityScore = Math.round(
+    computeConnectivityDisplayScore(qualityDelayMs),
+  );
+  return {
+    score,
+    qualityScore,
+    effectiveDelayMs: Math.round(qualityDelayMs),
+    costFactor,
+  };
 }
 
 export function computeJitterPenaltyMs(stats: ProxyConnectivityStats): number {
@@ -901,6 +965,7 @@ export function buildConnectivityScoreContext(): ConnectivityScoreContext {
   const { byProxy } = collectWeightedStatsFromStore(loadStore(), now);
   const priorDelayMs = computePriorEffectiveDelayMsFromProxies(byProxy);
   const nowSec = Math.floor(now.getTime() / 1000);
+  const pricing = getProxyPricingConfig();
 
   return {
     priorDelayMs,
@@ -910,12 +975,23 @@ export function buildConnectivityScoreContext(): ConnectivityScoreContext {
         failure: 0,
         delaySum: 0,
       };
-      return computePenalizedDelayConnectivityScore(
+      const hasSamples = stats.success > 0 || stats.failure > 0;
+      const profile = resolveConnectivityScoreProfile(groupName);
+      const qualityAvg = computeSmoothedEffectiveAvgDelay(
         stats,
         priorDelayMs,
         nowSec,
-        resolveConnectivityScoreProfile(groupName),
+        profile,
       );
+      const costFactor = resolveNodeCostFactor(proxyName, pricing);
+      const sortAvg = applyCostAdjustment(
+        qualityAvg,
+        costFactor,
+        hasSamples,
+        profile,
+        pricing,
+      );
+      return computeConnectivityScoreFromAvgDelay(sortAvg);
     },
   };
 }
@@ -990,10 +1066,12 @@ export async function clearConnectivityStatsForProxy(
   }
 }
 
-/** 面板列表行：分数 + 加权成功/失败 + 平滑有效延迟 */
+/** 面板列表行：分数 + 质量分 + 成本系数 + 加权成功/失败 + 平滑有效延迟 */
 export interface ConnectivityScoreRow {
   name: string;
   score: number;
+  qualityScore?: number;
+  costFactor?: number;
   weightedSuccess: number;
   weightedFailure: number;
   effectiveAvgDelayMs: number;
@@ -1016,6 +1094,7 @@ export function listConnectivityScoreRows(
   // Compute prior across the entire store to match effectiveDelayMsFor & buildConnectivityScoreContext.
   const { byProxy } = collectWeightedStatsFromStore(store, now);
   const priorDelayMs = computePriorEffectiveDelayMsFromProxies(byProxy);
+  const pricing = getProxyPricingConfig();
 
   const keyed = proxyNames.map((name, index) => {
     const stats = byProxy[name] ?? { success: 0, failure: 0, delaySum: 0 };
@@ -1025,13 +1104,23 @@ export function listConnectivityScoreRows(
       priorDelayMs,
       nowSec,
     );
+    const costFactor = resolveNodeCostFactor(name, pricing);
+    const sortAvgDelayMs = applyCostAdjustment(
+      effectiveAvgDelayMs,
+      costFactor,
+      hasStats,
+      "default",
+      pricing,
+    );
     const lastSuccessAt = store[name]?.ls;
     return {
       index,
-      rankScore: computeConnectivityScoreFromAvgDelay(effectiveAvgDelayMs),
+      rankScore: computeConnectivityScoreFromAvgDelay(sortAvgDelayMs),
       row: {
         name,
-        score: computeConnectivityDisplayScore(effectiveAvgDelayMs),
+        score: computeConnectivityDisplayScore(sortAvgDelayMs),
+        qualityScore: computeConnectivityDisplayScore(effectiveAvgDelayMs),
+        costFactor,
         weightedSuccess: stats.success,
         weightedFailure: stats.failure,
         effectiveAvgDelayMs,

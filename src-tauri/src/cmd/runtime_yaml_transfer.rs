@@ -595,7 +595,15 @@ pub async fn export_runtime_yaml_webdav() -> CmdResult<()> {
     require_https_webdav().await.stringify_err()?;
     crate::cmd::runtime_yaml_publish::publish_running_runtime_yaml()
         .await
-        .stringify_err()
+        .stringify_err()?;
+    if let Err(err) = crate::feat::upload_proxy_pricing_webdav().await {
+        clash_verge_logging::logging!(
+            warn,
+            clash_verge_logging::Type::Network,
+            "同步节点价格配置到 WebDAV 失败: {err}"
+        );
+    }
+    Ok(())
 }
 
 /// Download the shared WebDAV runtime YAML and reuse dedicated local profiles (primary + optional all-nodes companion).
@@ -634,6 +642,13 @@ pub async fn import_runtime_yaml_from_webdav() -> CmdResult<String> {
     };
 
     let activate_all = was_on_all_variant && all_content.is_some();
+    if let Err(err) = crate::feat::download_proxy_pricing_webdav().await {
+        clash_verge_logging::logging!(
+            warn,
+            clash_verge_logging::Type::Network,
+            "拉取 WebDAV 节点价格配置失败: {err}"
+        );
+    }
     let prev_primary_snapshot = if activate_all {
         let profiles = Config::profiles().await.data_arc();
         let items = profiles.items.as_deref().unwrap_or(&[]);

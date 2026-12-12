@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type VirtuosoHandle } from "react-virtuoso";
-import { healthcheckProxyProvider } from "tauri-plugin-mihomo-api";
+import { getProxies, healthcheckProxyProvider } from "tauri-plugin-mihomo-api";
 
 import { markManualDelayCheckStarted } from "@/hooks/use-fallback-switch-notify";
 import { useProfiles } from "@/hooks/use-profiles";
@@ -53,7 +53,7 @@ import {
 } from "@/services/proxy-live-connectivity-order";
 import { compareProxyNamesByConnectivity } from "@/services/proxy-region-sort";
 import { selectNodeForGroup } from "@/services/proxy-select-node";
-import { closeConnectionsExcludingDirect } from "@/utils/close-connections";
+import { closeConnectionsForProxyGroup } from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
 
 import { GroupSubscriptionDialog } from "../profile/group-subscription-dialog";
@@ -638,6 +638,14 @@ export const ProxyGroups = (props: Props) => {
       markManualDelayCheckStarted();
       delayManager.beginBulkDelaySession();
 
+      // Snapshot before delay test so only groups whose selected node changed close connections.
+      const beforeNowByGroup = new Map<string, string>();
+      for (const g of availableGroups as IProxyGroupItem[]) {
+        if (g?.name && typeof g.now === "string") {
+          beforeNowByGroup.set(g.name, g.now);
+        }
+      }
+
       const allProviders = new Set<string>();
       const bulkReuseMap = new Map<string, DelayUpdate>();
       const earlyPickers: DelayTestEarlyPicker[] = [];
@@ -927,22 +935,34 @@ export const ProxyGroups = (props: Props) => {
           }
 
           // 测速结束后不解除任何固定：只有用户手动取消才会。
-
-          // 关闭连接可能较慢，不应阻塞测速完成后的 UI 刷新与通知收尾
-          void closeConnectionsExcludingDirect()
-            .then(() => {
-              onProxies();
-            })
-            .catch((error) => {
-              console.error(
-                "[ProxyGroups] Failed to close non-DIRECT connections",
-                error,
-              );
-            });
+          // 仅当测速未出错、未关闭自动断连、且某分组实际切换了活动节点时，关闭该分组旧连接。
+          if (!delayTestFailed && verge?.auto_close_connection !== false) {
+            void getProxies()
+              .then(async (proxiesData) => {
+                const proxiesMap = proxiesData?.proxies ?? {};
+                const changedGroups: string[] = [];
+                for (const [groupName, prevNow] of beforeNowByGroup) {
+                  const nextNow = proxiesMap[groupName]?.now;
+                  if (typeof nextNow === "string" && nextNow !== prevNow) {
+                    changedGroups.push(groupName);
+                  }
+                }
+                for (const groupName of changedGroups) {
+                  await closeConnectionsForProxyGroup(groupName);
+                }
+                onProxies();
+              })
+              .catch((error) => {
+                console.error(
+                  "[ProxyGroups] Failed to close connections for switched groups",
+                  error,
+                );
+              });
+          }
           onProxies();
           if (!delayTestFailed) {
             showNotice.success(
-              `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}，连接清理将在后台继续`,
+              `${t("proxies.page.tooltips.delayCheck")} ${t("tests.statuses.test.completed")}`,
             );
           }
         } finally {
@@ -956,7 +976,7 @@ export const ProxyGroups = (props: Props) => {
         }
       }
     },
-    [availableGroups, current, onProxies, t],
+    [availableGroups, current, onProxies, t, verge?.auto_close_connection],
   );
 
   useEffect(() => {

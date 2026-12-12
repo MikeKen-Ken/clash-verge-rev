@@ -75,19 +75,17 @@ export const useLanEndpoints = () => {
   const primaryCopyValue = lanEndpoints[0] ?? preferredLanIpv4;
 
   const handleToggleAllowLan = useLockFn(async (enabled: boolean) => {
-    const patchPayload: Partial<IConfigData> = { "allow-lan": enabled };
-    if (enabled && preferredLanIpv4) {
-      patchPayload["bind-address"] = preferredLanIpv4;
-    }
+    const patchPayload: Partial<IConfigData> = {
+      "allow-lan": enabled,
+      "bind-address": "*",
+    };
     mutateClash(
       (prev) =>
         prev != null
           ? {
               ...prev,
               "allow-lan": enabled,
-              ...(enabled && preferredLanIpv4
-                ? { "bind-address": preferredLanIpv4 }
-                : {}),
+              "bind-address": "*",
             }
           : prev,
       false,

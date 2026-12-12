@@ -14,6 +14,8 @@ import {
   ListItemIcon,
   ListItemText,
   Stack,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 import { useMemo, useState } from "react";
@@ -21,6 +23,11 @@ import { useMemo, useState } from "react";
 import { useProfiles } from "@/hooks/use-profiles";
 import { useAppData } from "@/providers/app-data-context";
 import { showNotice } from "@/services/notice-service";
+import {
+  getProxyPricingConfig,
+  saveProxyPricingConfig,
+  type ProxyPriceTier,
+} from "@/services/proxy-pricing";
 import {
   DEFAULT_DOWNLOAD_SUB_MARK,
   DEFAULT_GROUP_REGION_FILTERS,
@@ -110,6 +117,9 @@ const GroupSubscriptionDialogBody = ({
   const [regionDraft, setRegionDraft] = useState<GroupRegionFilterMap>(() =>
     loadGroupRegionFilterMap(),
   );
+  const [tierDraft, setTierDraft] = useState<Record<string, ProxyPriceTier>>(() => ({
+    ...getProxyPricingConfig().subscriptionTiers,
+  }));
   const [saving, setSaving] = useState(false);
 
   const mergeSources = useMemo(() => {
@@ -455,9 +465,29 @@ const GroupSubscriptionDialogBody = ({
 
     setSaving(true);
     try {
+      const currentPricing = getProxyPricingConfig();
+      const nextSubTiers: Record<string, ProxyPriceTier> = {};
+      const nextNameTiers: Record<string, ProxyPriceTier> = {};
+      for (const [uid, tier] of Object.entries(tierDraft)) {
+        if (tier !== "normal") {
+          nextSubTiers[uid] = tier;
+        }
+      }
+      for (const sub of mergeSources) {
+        const tier = nextSubTiers[sub.uid];
+        const subName = (sub.name || sub.desc || "").trim();
+        if (tier && subName) {
+          nextNameTiers[subName] = tier;
+        }
+      }
       await Promise.all([
         saveGroupSubscriptionInclusionMap(draft),
         saveGroupRegionFilterMap(sanitizedRegionDraft),
+        saveProxyPricingConfig({
+          ...currentPricing,
+          subscriptionTiers: nextSubTiers,
+          subscriptionNameTiers: nextNameTiers,
+        }),
       ]);
       await generateMergedProfile();
       onApplied?.();
@@ -680,6 +710,44 @@ const GroupSubscriptionDialogBody = ({
                     primary={title}
                     primaryTypographyProps={{ noWrap: true, variant: "body2" }}
                   />
+                  <ToggleButtonGroup
+                    size="small"
+                    exclusive
+                    value={tierDraft[sub.uid] ?? "normal"}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(_, val: ProxyPriceTier | null) => {
+                      if (!val) return;
+                      setTierDraft((prev) => {
+                        const next = { ...prev };
+                        if (val === "normal") {
+                          delete next[sub.uid];
+                        } else {
+                          next[sub.uid] = val;
+                        }
+                        return next;
+                      });
+                    }}
+                    sx={{ ml: 1, flexShrink: 0 }}
+                  >
+                    <ToggleButton
+                      value="cheap"
+                      sx={{ py: 0.1, px: 0.75, fontSize: 11, lineHeight: 1.4 }}
+                    >
+                      便宜
+                    </ToggleButton>
+                    <ToggleButton
+                      value="normal"
+                      sx={{ py: 0.1, px: 0.75, fontSize: 11, lineHeight: 1.4 }}
+                    >
+                      普通
+                    </ToggleButton>
+                    <ToggleButton
+                      value="expensive"
+                      sx={{ py: 0.1, px: 0.75, fontSize: 11, lineHeight: 1.4 }}
+                    >
+                      贵
+                    </ToggleButton>
+                  </ToggleButtonGroup>
                   {sub.type === "local" && (
                     <Chip
                       size="small"

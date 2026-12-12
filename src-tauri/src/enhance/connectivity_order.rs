@@ -8,6 +8,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 const STATS_FILE: &str = "proxy-connectivity-stats.json";
+const PRICING_FILE: &str = "proxy-pricing.json";
+const PRICING_MIN_MULT: f64 = 0.05;
+const PRICING_MAX_NODE_MULT: f64 = 20.0;
+const PRICING_MAX_COST: f64 = 50.0;
+const PRICING_MIN_ADJ_FACTOR: f64 = 0.65;
+const PRICING_MAX_ADJ_FACTOR: f64 = 1.80;
 const RETENTION_DAYS: i64 = 30;
 const DECAY_HALF_LIFE_DAYS: f64 = 1.5;
 const PRIOR_VIRTUAL_SAMPLES: f64 = 12.0;
@@ -445,6 +451,229 @@ fn penalized_delay_score_for_group(
     connectivity_score_from_avg_delay(avg)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PricingConfig {
+    #[serde(default = "default_pricing_enabled")]
+    enabled: bool,
+    #[serde(default = "default_pricing_sensitivity")]
+    sensitivity: String,
+    #[serde(default)]
+    subscription_tiers: HashMap<String, String>,
+    #[serde(default)]
+    subscription_name_tiers: HashMap<String, String>,
+    #[serde(default)]
+    node_sources: HashMap<String, String>,
+    #[serde(default)]
+    node_multipliers: HashMap<String, f64>,
+}
+
+fn default_pricing_enabled() -> bool {
+    true
+}
+
+fn default_pricing_sensitivity() -> String {
+    "balanced".to_string()
+}
+
+impl Default for PricingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sensitivity: "balanced".to_string(),
+            subscription_tiers: HashMap::new(),
+            subscription_name_tiers: HashMap::new(),
+            node_sources: HashMap::new(),
+            node_multipliers: HashMap::new(),
+        }
+    }
+}
+
+fn normalize_pricing_tier(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cheap" => Some("cheap"),
+        "normal" => Some("normal"),
+        "expensive" => Some("expensive"),
+        _ => None,
+    }
+}
+
+fn tier_factor(tier: &str) -> f64 {
+    match tier {
+        "cheap" => 0.5,
+        "expensive" => 2.5,
+        _ => 1.0,
+    }
+}
+
+fn sensitivity_base_beta(raw: &str) -> f64 {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => 0.12,
+        "balanced" => 0.22,
+        "aggressive" => 0.35,
+        _ => 0.0,
+    }
+}
+
+fn profile_beta_scale(profile: ScoreProfile) -> f64 {
+    match profile {
+        ScoreProfile::Google => 0.6,
+        ScoreProfile::Download => 1.5,
+        ScoreProfile::Default => 1.0,
+    }
+}
+
+fn clamp_node_multiplier(v: f64) -> Option<f64> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    let clamped = v.clamp(PRICING_MIN_MULT, PRICING_MAX_NODE_MULT);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    Some(rounded.max(PRICING_MIN_MULT))
+}
+
+fn resolve_node_cost_factor(pricing: &PricingConfig, proxy_name: &str) -> f64 {
+    if proxy_name.is_empty() {
+        return 1.0;
+    }
+    let mut tier: &str = "normal";
+    let mut resolved = false;
+    if let Some(uid) = pricing.node_sources.get(proxy_name).filter(|s| !s.is_empty())
+        && let Some(raw_tier) = pricing.subscription_tiers.get(uid)
+        && let Some(norm) = normalize_pricing_tier(raw_tier)
+    {
+        tier = norm;
+        resolved = true;
+    }
+    if !resolved && !pricing.subscription_name_tiers.is_empty() {
+        let mut best_mark: Option<&str> = None;
+        let mut best_len: usize = 0;
+        let mut best_tier: &str = "normal";
+        for (mark, raw_tier) in &pricing.subscription_name_tiers {
+            if mark.is_empty() || !proxy_name.contains(mark.as_str()) {
+                continue;
+            }
+            let Some(norm) = normalize_pricing_tier(raw_tier) else {
+                continue;
+            };
+            let len = mark.chars().count();
+            if len > best_len || (len == best_len && best_mark.is_some_and(|prev| mark.as_str() < prev)) {
+                best_len = len;
+                best_mark = Some(mark.as_str());
+                best_tier = norm;
+            }
+        }
+        if best_len > 0 {
+            tier = best_tier;
+        }
+    }
+
+    let mult = pricing
+        .node_multipliers
+        .get(proxy_name)
+        .copied()
+        .and_then(clamp_node_multiplier)
+        .unwrap_or(1.0);
+
+    (tier_factor(tier) * mult).clamp(PRICING_MIN_MULT, PRICING_MAX_COST)
+}
+
+fn apply_cost_adjustment(
+    quality_delay_ms: f64,
+    cost_factor: f64,
+    has_samples: bool,
+    profile: ScoreProfile,
+    pricing: &PricingConfig,
+) -> f64 {
+    if !pricing.enabled
+        || pricing.sensitivity.trim().eq_ignore_ascii_case("off")
+        || !cost_factor.is_finite()
+        || cost_factor <= 0.0
+        || (cost_factor - 1.0).abs() < 1e-9
+    {
+        return quality_delay_ms;
+    }
+    let beta = sensitivity_base_beta(&pricing.sensitivity) * profile_beta_scale(profile);
+    if beta <= 0.0 {
+        return quality_delay_ms;
+    }
+    let mut adj = cost_factor.powf(beta);
+    if !has_samples && adj < 1.0 {
+        adj = 1.0;
+    }
+    adj = adj.clamp(PRICING_MIN_ADJ_FACTOR, PRICING_MAX_ADJ_FACTOR);
+    (quality_delay_ms * adj).max(10.0)
+}
+
+fn load_pricing_config_from_dir(home: &PathBuf) -> PricingConfig {
+    let path = home.join(PRICING_FILE);
+    match std::fs::read_to_string(path) {
+        Ok(raw) if !raw.is_empty() => serde_json::from_str::<PricingConfig>(&raw).unwrap_or_default(),
+        _ => PricingConfig::default(),
+    }
+}
+
+fn load_pricing_config() -> PricingConfig {
+    let Ok(home) = dirs::app_home_dir() else {
+        return PricingConfig::default();
+    };
+    load_pricing_config_from_dir(&home)
+}
+
+fn penalized_delay_score_for_group_with_pricing(
+    proxy_name: &str,
+    stats: WeightedStats,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+    pricing: &PricingConfig,
+) -> f64 {
+    let profile = score_profile_for_group(group_name);
+    let quality = smoothed_effective_avg_delay_for_profile(stats, prior_delay_ms, now_sec, profile);
+    let has_samples = stats.success > 0.0 || stats.failure > 0.0;
+    let cost_factor = resolve_node_cost_factor(pricing, proxy_name);
+    let adjusted = apply_cost_adjustment(quality, cost_factor, has_samples, profile, pricing);
+    connectivity_score_from_avg_delay(adjusted)
+}
+
+fn sort_names_by_connectivity_for_group_with_pricing(
+    names: &[String],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+    pricing: &PricingConfig,
+) -> Vec<String> {
+    if names.len() <= 1 {
+        return names.to_vec();
+    }
+
+    let mut decorated: Vec<(usize, f64, String)> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let entry = stats.get(name).copied().unwrap_or_default();
+            let score = penalized_delay_score_for_group_with_pricing(
+                name,
+                entry,
+                prior_delay_ms,
+                now_sec,
+                group_name,
+                pricing,
+            );
+            (index, score, name.clone())
+        })
+        .collect();
+
+    decorated.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+
+    decorated.into_iter().map(|item| item.2).collect()
+}
+
 fn sort_names_by_connectivity(
     names: &[String],
     stats: &HashMap<String, WeightedStats>,
@@ -461,34 +690,22 @@ fn sort_names_by_connectivity_for_group(
     now_sec: i64,
     group_name: &str,
 ) -> Vec<String> {
-    if names.len() <= 1 {
-        return names.to_vec();
-    }
-
-    let mut decorated: Vec<(usize, f64, String)> = names
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let entry = stats.get(name).copied().unwrap_or_default();
-            let score = penalized_delay_score_for_group(entry, prior_delay_ms, now_sec, group_name);
-            (index, score, name.clone())
-        })
-        .collect();
-
-    decorated.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
-    });
-
-    decorated.into_iter().map(|item| item.2).collect()
+    sort_names_by_connectivity_for_group_with_pricing(
+        names,
+        stats,
+        prior_delay_ms,
+        now_sec,
+        group_name,
+        &PricingConfig::default(),
+    )
 }
 
-fn sort_proxy_mappings(
+fn sort_proxy_mappings_with_pricing(
     proxies: &mut [Value],
     stats: &HashMap<String, WeightedStats>,
     prior_delay_ms: f64,
     now_sec: i64,
+    pricing: &PricingConfig,
 ) {
     if proxies.len() <= 1 {
         return;
@@ -500,12 +717,43 @@ fn sort_proxy_mappings(
     if names.len() != proxies.len() {
         return;
     }
-    let sorted = sort_names_by_connectivity(&names, stats, prior_delay_ms, now_sec);
+    let sorted = sort_names_by_connectivity_for_group_with_pricing(&names, stats, prior_delay_ms, now_sec, "", pricing);
     let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
     proxies.sort_by_key(|item| {
         item.as_mapping()
             .and_then(|m| m.get("name"))
             .and_then(|v| v.as_str())
+            .and_then(|name| index_by_name.get(name).copied())
+            .unwrap_or(usize::MAX)
+    });
+}
+
+fn sort_proxy_mappings(
+    proxies: &mut [Value],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+) {
+    sort_proxy_mappings_with_pricing(proxies, stats, prior_delay_ms, now_sec, &PricingConfig::default());
+}
+
+fn sort_group_proxies_list_with_pricing(
+    list: &mut [Value],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+    pricing: &PricingConfig,
+) {
+    let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    if names.len() != list.len() || names.len() <= 1 {
+        return;
+    }
+    let sorted =
+        sort_names_by_connectivity_for_group_with_pricing(&names, stats, prior_delay_ms, now_sec, group_name, pricing);
+    let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
+    list.sort_by_key(|v| {
+        v.as_str()
             .and_then(|name| index_by_name.get(name).copied())
             .unwrap_or(usize::MAX)
     });
@@ -518,17 +766,7 @@ fn sort_group_proxies_list(
     now_sec: i64,
     group_name: &str,
 ) {
-    let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
-    if names.len() != list.len() || names.len() <= 1 {
-        return;
-    }
-    let sorted = sort_names_by_connectivity_for_group(&names, stats, prior_delay_ms, now_sec, group_name);
-    let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
-    list.sort_by_key(|v| {
-        v.as_str()
-            .and_then(|name| index_by_name.get(name).copied())
-            .unwrap_or(usize::MAX)
-    });
+    sort_group_proxies_list_with_pricing(list, stats, prior_delay_ms, now_sec, group_name, &PricingConfig::default());
 }
 
 fn group_type_is_auto_select(group_map: &Mapping) -> bool {
@@ -544,19 +782,36 @@ fn group_type_is_auto_select(group_map: &Mapping) -> bool {
 
 fn apply_connectivity_proxy_order_inner(config: Mapping) -> Mapping {
     let stats = load_weighted_connectivity_stats();
+    let pricing = load_pricing_config();
     let prior_delay_ms = compute_prior_effective_delay_ms(&stats);
     let now_sec = Local::now().timestamp();
-    apply_connectivity_proxy_order_with_stats(config, &stats, prior_delay_ms, now_sec)
+    apply_connectivity_proxy_order_with_stats_and_pricing(config, &stats, &pricing, prior_delay_ms, now_sec)
 }
 
 fn apply_connectivity_proxy_order_with_stats(
-    mut config: Mapping,
+    config: Mapping,
     stats: &HashMap<String, WeightedStats>,
     prior_delay_ms: f64,
     now_sec: i64,
 ) -> Mapping {
+    apply_connectivity_proxy_order_with_stats_and_pricing(
+        config,
+        stats,
+        &PricingConfig::default(),
+        prior_delay_ms,
+        now_sec,
+    )
+}
+
+fn apply_connectivity_proxy_order_with_stats_and_pricing(
+    mut config: Mapping,
+    stats: &HashMap<String, WeightedStats>,
+    pricing: &PricingConfig,
+    prior_delay_ms: f64,
+    now_sec: i64,
+) -> Mapping {
     if let Some(Value::Sequence(proxies)) = config.get_mut("proxies") {
-        sort_proxy_mappings(proxies, stats, prior_delay_ms, now_sec);
+        sort_proxy_mappings_with_pricing(proxies, stats, prior_delay_ms, now_sec, pricing);
     }
 
     if let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups") {
@@ -575,7 +830,7 @@ fn apply_connectivity_proxy_order_with_stats(
                 .unwrap_or("")
                 .to_string();
             if let Some(Value::Sequence(list)) = group_map.get_mut("proxies") {
-                sort_group_proxies_list(list, stats, prior_delay_ms, now_sec, &group_name);
+                sort_group_proxies_list_with_pricing(list, stats, prior_delay_ms, now_sec, &group_name, pricing);
             }
         }
     }
@@ -1205,5 +1460,68 @@ proxy-groups:
             );
             assert_eq!(sorted[0], "fast-1500", "expected fast-1500 to beat slow-160 in {group}");
         }
+    }
+
+    #[test]
+    fn pricing_cross_language_parity_and_sorting() {
+        let mut sub_tiers = HashMap::new();
+        sub_tiers.insert("sub_cheap".into(), "cheap".into());
+        sub_tiers.insert("sub_exp".into(), "expensive".into());
+        let mut name_tiers = HashMap::new();
+        name_tiers.insert("VIP".into(), "normal".into());
+        name_tiers.insert("VIP Pro".into(), "expensive".into());
+        let mut node_sources = HashMap::new();
+        node_sources.insert("cheap-node".into(), "sub_cheap".into());
+        node_sources.insert("exp-node".into(), "sub_exp".into());
+        let mut node_mults = HashMap::new();
+        node_mults.insert("exp-node".into(), 3.0);
+
+        let pricing = PricingConfig {
+            enabled: true,
+            sensitivity: "balanced".into(),
+            subscription_tiers: sub_tiers,
+            subscription_name_tiers: name_tiers,
+            node_sources,
+            node_multipliers: node_mults,
+        };
+
+        assert!((resolve_node_cost_factor(&pricing, "cheap-node") - 0.5).abs() < 1e-9);
+        assert!((resolve_node_cost_factor(&pricing, "exp-node") - 7.5).abs() < 1e-9);
+        assert!((resolve_node_cost_factor(&pricing, "🇺🇸 VIP Pro 01") - 2.5).abs() < 1e-9);
+
+        let v1 = apply_cost_adjustment(100.0, 0.5, true, ScoreProfile::Default, &pricing);
+        assert!((v1 - 100.0 * 0.5_f64.powf(0.22)).abs() < 1e-6);
+
+        let v2 = apply_cost_adjustment(100.0, 7.5, true, ScoreProfile::Google, &pricing);
+        assert!((v2 - 100.0 * 7.5_f64.powf(0.132)).abs() < 1e-6);
+
+        let agg = PricingConfig { sensitivity: "aggressive".into(), ..pricing.clone() };
+        let v3 = apply_cost_adjustment(100.0, 7.5, true, ScoreProfile::Download, &agg);
+        assert!((v3 - 180.0).abs() < 1e-6);
+
+        // Cold-start guard
+        let v4 = apply_cost_adjustment(400.0, 0.5, false, ScoreProfile::Default, &pricing);
+        assert!((v4 - 400.0).abs() < 1e-6);
+
+        // Close quality: cheap wins; large gap: expensive wins
+        let now_sec = Local::now().timestamp();
+        let mut close_stats = HashMap::new();
+        close_stats.insert(
+            "cheap-node".into(),
+            WeightedStats { success: 20.0, delay_sum: 20.0 * 120.0, ..WeightedStats::default() },
+        );
+        close_stats.insert(
+            "exp-node".into(),
+            WeightedStats { success: 20.0, delay_sum: 20.0 * 105.0, ..WeightedStats::default() },
+        );
+        let sorted_close = sort_names_by_connectivity_for_group_with_pricing(
+            &["exp-node".into(), "cheap-node".into()],
+            &close_stats,
+            400.0,
+            now_sec,
+            "Auto",
+            &pricing,
+        );
+        assert_eq!(sorted_close[0], "cheap-node");
     }
 }

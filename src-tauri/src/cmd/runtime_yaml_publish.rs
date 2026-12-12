@@ -141,6 +141,9 @@ pub async fn publish_running_runtime_yaml() -> anyhow::Result<()> {
     } else {
         logging!(info, Type::Config, "[订阅更新] 已将新的运行配置上传到 WebDAV");
     }
+    if let Err(err) = crate::feat::upload_proxy_pricing_webdav().await {
+        logging!(warn, Type::Network, "伴随运行配置上传节点价格配置失败: {err}");
+    }
     Ok(())
 }
 

@@ -898,3 +898,19 @@ export const isPortInUse = async (port: number) => {
     return false;
   }
 };
+
+export async function getProxyPricingFile() {
+  return invoke<string>("get_proxy_pricing_file");
+}
+
+export async function saveProxyPricingFile(rawJson: string) {
+  return invoke<void>("save_proxy_pricing_file", { rawJson });
+}
+
+export async function uploadProxyPricingWebdav() {
+  return invoke<void>("upload_proxy_pricing_webdav");
+}
+
+export async function downloadProxyPricingWebdav() {
+  return invoke<string | null>("download_proxy_pricing_webdav");
+}

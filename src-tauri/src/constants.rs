@@ -43,6 +43,8 @@ pub mod files {
     pub const WINDOW_STATE: &str = "window_state.json";
     /// 前端 UI 偏好（如连接表列顺序），随备份 zip 打包
     pub const UI_PREFERENCES: &str = "ui-preferences.json";
+    /// 节点价格层级与倍率配置（三端与 WebDAV 同步）
+    pub const PROXY_PRICING: &str = "proxy-pricing.json";
 }
 
 pub mod tun {
