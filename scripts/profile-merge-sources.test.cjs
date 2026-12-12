@@ -918,7 +918,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
     },
   ];
 
-  // Default: Download-Auto picks ✅ subscription excluding 🇨🇳 without Auto; Download select has [Download-Auto, Auto]
+  // Default: Download-Auto picks ✅ subscription excluding 🇨🇳 with trailing Auto fallback; Download select has [Download-Auto, Auto]
   const defaultMerged = jsYaml.load(
     mod.buildMergedYamlVariant(targetYaml, proxies, {}, null, {}),
   );
@@ -937,7 +937,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   assert.equal(downloadAutoGroup.type, "fallback");
   assert.equal(downloadAutoGroup.timeout, 1500);
   assert.equal(downloadAutoGroup.lazy, true);
-  assert.deepEqual(Array.from(downloadAutoGroup.proxies), ["🇭🇰 ✅ 01"]);
+  assert.deepEqual(Array.from(downloadAutoGroup.proxies), ["🇭🇰 ✅ 01", "Auto"]);
 
   // Explicit override: __all__: true + custom region allow 🇺🇸
   const overrideMerged = jsYaml.load(
@@ -953,7 +953,7 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   const overrideDownloadAuto = overrideEnhanced["proxy-groups"].find(
     (g) => g.name === "Download-Auto",
   );
-  assert.deepEqual(Array.from(overrideDownloadAuto.proxies), ["🇺🇸 备用 01"]);
+  assert.deepEqual(Array.from(overrideDownloadAuto.proxies), ["🇺🇸 备用 01", "Auto"]);
 
   // Verify Scheme B RULE_PIPELINE order & rule-providers
   assert.ok(defaultEnhanced["rule-providers"]["c-dl"]);
@@ -1046,6 +1046,7 @@ test("Download-Auto bypasses UDP filter and keeps non-UDP nodes while Auto and G
   assert.deepEqual(Array.from(downloadAutoGroup.proxies), [
     "🇭🇰 ✅ 01",
     "🇺🇸 ✅ 02",
+    "Auto",
   ]);
 
   const byName = Object.fromEntries(enhanced.proxies.map((p) => [p.name, p]));

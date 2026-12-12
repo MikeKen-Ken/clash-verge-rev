@@ -12,8 +12,8 @@ const PRICING_FILE: &str = "proxy-pricing.json";
 const PRICING_MIN_MULT: f64 = 0.05;
 const PRICING_MAX_NODE_MULT: f64 = 20.0;
 const PRICING_MAX_COST: f64 = 50.0;
-const PRICING_MIN_ADJ_FACTOR: f64 = 0.65;
-const PRICING_MAX_ADJ_FACTOR: f64 = 1.80;
+const PRICING_MIN_ADJ_FACTOR: f64 = 0.80;
+const PRICING_MAX_ADJ_FACTOR: f64 = 1.50;
 const RETENTION_DAYS: i64 = 30;
 const DECAY_HALF_LIFE_DAYS: f64 = 1.5;
 const PRIOR_VIRTUAL_SAMPLES: f64 = 12.0;
@@ -508,9 +508,9 @@ fn tier_factor(tier: &str) -> f64 {
 
 fn sensitivity_base_beta(raw: &str) -> f64 {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "light" => 0.12,
-        "balanced" => 0.22,
-        "aggressive" => 0.35,
+        "light" => 0.08,
+        "balanced" => 0.14,
+        "aggressive" => 0.24,
         _ => 0.0,
     }
 }
@@ -1490,14 +1490,16 @@ proxy-groups:
         assert!((resolve_node_cost_factor(&pricing, "🇺🇸 VIP Pro 01") - 2.5).abs() < 1e-9);
 
         let v1 = apply_cost_adjustment(100.0, 0.5, true, ScoreProfile::Default, &pricing);
-        assert!((v1 - 100.0 * 0.5_f64.powf(0.22)).abs() < 1e-6);
+        assert!((v1 - 100.0 * 0.5_f64.powf(0.14)).abs() < 1e-6);
 
         let v2 = apply_cost_adjustment(100.0, 7.5, true, ScoreProfile::Google, &pricing);
-        assert!((v2 - 100.0 * 7.5_f64.powf(0.132)).abs() < 1e-6);
+        assert!((v2 - 100.0 * 7.5_f64.powf(0.084)).abs() < 1e-6);
 
         let agg = PricingConfig { sensitivity: "aggressive".into(), ..pricing.clone() };
         let v3 = apply_cost_adjustment(100.0, 7.5, true, ScoreProfile::Download, &agg);
-        assert!((v3 - 180.0).abs() < 1e-6);
+        assert!((v3 - 150.0).abs() < 1e-6);
+        let v3b = apply_cost_adjustment(100.0, 0.05, true, ScoreProfile::Download, &agg);
+        assert!((v3b - 80.0).abs() < 1e-6);
 
         // Cold-start guard
         let v4 = apply_cost_adjustment(400.0, 0.5, false, ScoreProfile::Default, &pricing);

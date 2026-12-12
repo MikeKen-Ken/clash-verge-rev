@@ -130,15 +130,19 @@ test("applyCostAdjustment matches Go and Rust numerical parity vectors", () => {
 
   // Vector 1: quality=100, cost=0.5, balanced, default
   const v1 = pricing.applyCostAdjustment(100, 0.5, true, "default", balanced);
-  assert.ok(Math.abs(v1 - 100 * Math.pow(0.5, 0.22)) < 1e-6);
+  assert.ok(Math.abs(v1 - 100 * Math.pow(0.5, 0.14)) < 1e-6);
 
-  // Vector 2: quality=100, cost=7.5, balanced, google (scale 0.6 => beta=0.132)
+  // Vector 2: quality=100, cost=7.5, balanced, google (scale 0.6 => beta=0.084)
   const v2 = pricing.applyCostAdjustment(100, 7.5, true, "google", balanced);
-  assert.ok(Math.abs(v2 - 100 * Math.pow(7.5, 0.132)) < 1e-6);
+  assert.ok(Math.abs(v2 - 100 * Math.pow(7.5, 0.084)) < 1e-6);
 
-  // Vector 3: quality=100, cost=7.5, aggressive, download => clamped to 180.0
+  // Vector 3: quality=100, cost=7.5, aggressive, download => clamped to 150.0
   const v3 = pricing.applyCostAdjustment(100, 7.5, true, "download", aggressive);
-  assert.ok(Math.abs(v3 - 180.0) < 1e-6);
+  assert.ok(Math.abs(v3 - 150.0) < 1e-6);
+
+  // Vector 3b: lower clamp 0.05 under aggressive download => clamped to 80.0
+  const v3b = pricing.applyCostAdjustment(100, 0.05, true, "download", aggressive);
+  assert.ok(Math.abs(v3b - 80.0) < 1e-6);
 
   // Vector 4: cold-start guard (untested cheap node does not get discount)
   const v4 = pricing.applyCostAdjustment(400, 0.5, false, "default", balanced);
@@ -146,7 +150,7 @@ test("applyCostAdjustment matches Go and Rust numerical parity vectors", () => {
 
   // Vector 5: untested expensive node still penalized
   const v5 = pricing.applyCostAdjustment(400, 2.5, false, "default", balanced);
-  assert.ok(Math.abs(v5 - 400 * Math.pow(2.5, 0.22)) < 1e-6);
+  assert.ok(Math.abs(v5 - 400 * Math.pow(2.5, 0.14)) < 1e-6);
 });
 
 test("proxy-connectivity-stats integrates pricing into sorting while preserving quality delay", () => {
@@ -248,4 +252,86 @@ test("badge display mode defaults to score and toggles cleanly", () => {
   assert.equal(storage.getItem("proxy-badge-mode"), "score");
   assert.equal(notifications, 2);
   unsub();
+});
+
+test("buildMergedYamlVariant uses primary group name in Download-Auto fallback instead of dangling Auto", () => {
+  const path = require("node:path");
+  const yaml = require(path.resolve(__dirname, "../node_modules/js-yaml"));
+  const storage = makeStorage();
+  const load = createLoader(
+    {
+      "@tauri-apps/api/core": { invoke: async () => null },
+      "@/services/cmds": {
+        createProfile: async () => {},
+        deleteProfile: async () => {},
+        enhanceProfiles: async () => {},
+        exportRuntimeYamlWebdav: async () => {},
+        getProfiles: async () => ({}),
+        getVergeConfig: async () => ({}),
+        patchProfile: async () => {},
+        patchProfilesConfig: async () => {},
+        readProfileFile: async () => "",
+        saveProfileFile: async () => {},
+      },
+      "@/services/google-node-allowlist": {
+        isProxyAllowedByGoogleAllowlist: () => true,
+        loadGoogleNodeAllowlist: () => null,
+      },
+      "@/services/notice-service": {
+        showNotice: { info: () => {}, error: () => {}, success: () => {} },
+      },
+      "@/services/ui-preferences-backup": {
+        GROUP_SUBSCRIPTION_ALL_SENTINEL: "__all__",
+        normalizeGroupRegionFilter: (x) => x,
+        normalizeGroupSubscriptionInclusion: (x) => x,
+        readGroupRegionFilterFromStorage: () => ({}),
+        readGroupSubscriptionInclusionFromStorage: () => ({}),
+        syncGroupRegionFilterToBackupFile: async () => {},
+        syncGroupSubscriptionInclusionToBackupFile: async () => {},
+        writeGroupRegionFilterToStorage: () => {},
+        writeGroupSubscriptionInclusionToStorage: () => {},
+      },
+      "@/services/webdav-status": {
+        isHttpsWebdavUrl: () => false,
+        isWebdavConfigured: () => false,
+      },
+      "@/utils/debug": { debugLog: () => {} },
+      "@/services/proxy-connectivity-sync": {
+        publishConnectivityReset: async () => {},
+        runConnectivityPersistenceTransaction: async (fn) => fn(),
+        scheduleConnectivityPersistenceSync: () => {},
+      },
+      "js-yaml": { default: yaml, ...yaml },
+      swr: { mutate: async () => {} },
+    },
+    {
+      localStorage: storage,
+      window: {},
+    },
+  );
+  const mergeMod = load("src/services/profile-merge.ts");
+  const baseYaml = {
+    "proxy-groups": [
+      { name: "🚀 节点选择", type: "select", proxies: ["DIRECT"] },
+      { name: "🎯 全球直连", type: "select", proxies: ["DIRECT", "🚀 节点选择"] },
+      { name: "🐟 漏网之鱼", type: "select", proxies: ["🚀 节点选择", "DIRECT"] },
+    ],
+  };
+  const proxies = [
+    { name: "🇯🇵 ✅ 01", type: "ss", server: "1.1.1.1", port: 443 },
+  ];
+  const dumped = mergeMod.buildMergedYamlVariant(baseYaml, proxies, {
+    "Download-Auto": { subA: false },
+  });
+  const parsed = yaml.load(dumped);
+  const dlGroup = parsed["proxy-groups"].find((g) => g.name === "Download-Auto");
+  assert.ok(dlGroup, "Download-Auto group must exist");
+  assert.ok(
+    dlGroup.proxies.includes("🚀 节点选择"),
+    `expected Download-Auto to fall back to 🚀 节点选择, got ${JSON.stringify(dlGroup.proxies)}`,
+  );
+  assert.ok(
+    !dlGroup.proxies.includes("Auto"),
+    `Download-Auto must not contain dangling Auto when primary group is 🚀 节点选择: ${JSON.stringify(dlGroup.proxies)}`,
+  );
 });

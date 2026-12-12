@@ -67,7 +67,9 @@ export const CONNECTIVITY_THROUGHPUT_HALF_LIFE_SECS = 2 * 86400;
 export const CONNECTIVITY_THROUGHPUT_RETENTION_SECS = 30 * 86400;
 /** 面板展示分：有效延迟 ≤ 该值记 100 分（ms） */
 export const CONNECTIVITY_DISPLAY_SCORE_BEST_DELAY_MS = 50;
-/** 面板展示分：有效延迟 ≥ 该值记 0 分（ms），与最大测速 timeout 一致 */
+/** 面板展示分：指数衰减尺度延迟（ms） */
+export const CONNECTIVITY_DISPLAY_SCORE_SCALE_DELAY_MS = 2800;
+/** 兼容旧引用：最大测速参考阈值（ms） */
 export const CONNECTIVITY_DISPLAY_SCORE_WORST_DELAY_MS = 5000;
 
 const RETENTION_DAYS = CONNECTIVITY_RETENTION_DAYS;
@@ -930,18 +932,17 @@ export function computeConnectivityScoreFromAvgDelay(
 }
 
 /**
- * 面板展示分 0–100，按对数刻度映射有效延迟。
- * 有截断，不能用作排序键：超过最差延迟的节点都会并列 0 分。
+ * 面板展示分 0–100，按指数衰减平滑映射有效延迟，高延迟区间仍保持单调区分度。
  */
 export function computeConnectivityDisplayScore(avgDelayMs: number): number {
   const best = CONNECTIVITY_DISPLAY_SCORE_BEST_DELAY_MS;
-  const worst = CONNECTIVITY_DISPLAY_SCORE_WORST_DELAY_MS;
+  const scale = CONNECTIVITY_DISPLAY_SCORE_SCALE_DELAY_MS;
   const avg =
     Number.isFinite(avgDelayMs) && avgDelayMs >= 0
       ? avgDelayMs
       : CONNECTIVITY_FALLBACK_DELAY_MS;
-  const d = Math.min(Math.max(avg, best), worst);
-  return (100 * Math.log(worst / d)) / Math.log(worst / best);
+  if (avg <= best) return 100;
+  return 100 * Math.exp(-(avg - best) / scale);
 }
 
 export function computePenalizedDelayConnectivityScore(

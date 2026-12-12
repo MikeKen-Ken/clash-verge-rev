@@ -209,6 +209,7 @@ export function filterProxyNamesForGroup(
   groupInclusion: GroupSubscriptionInclusionMap,
   googleAllowlist: GoogleNodeAllowlist | null = null,
   groupRegionFilter: GroupRegionFilterMap = {},
+  fallbackGroupName = "Auto",
 ): string[] {
   const allNames = proxies.map((p) => String(p.name));
   const rules = groupInclusion[groupName];
@@ -277,9 +278,9 @@ export function filterProxyNamesForGroup(
       regionFilteredProxies = matched;
     } else if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
       debugLog(
-        `[ProfileMerge] Region filter for ${DOWNLOAD_AUTO_GROUP_NAME} matched 0 nodes; falling back to Auto`,
+        `[ProfileMerge] Region filter for ${DOWNLOAD_AUTO_GROUP_NAME} matched 0 nodes; falling back to ${fallbackGroupName}`,
       );
-      return ["Auto"];
+      return [fallbackGroupName];
     } else if (groupName === "Google") {
       regionFilteredProxies = baseProxies;
       debugLog(
@@ -309,7 +310,7 @@ export function filterProxyNamesForGroup(
   }
 
   if (regionFilteredNames.length > 0) return regionFilteredNames;
-  if (groupName === DOWNLOAD_AUTO_GROUP_NAME) return ["Auto"];
+  if (groupName === DOWNLOAD_AUTO_GROUP_NAME) return [fallbackGroupName];
   return allNames.length > 0 ? allNames : ["DIRECT"];
 }
 
@@ -929,6 +930,10 @@ export const buildMergedYamlVariant = (
   );
   const firstNodeGroup =
     firstNodeIndex >= 0 ? profileGroups[firstNodeIndex] : undefined;
+  const primaryGroupName =
+    typeof firstNodeGroup?.name === "string" && firstNodeGroup.name.trim()
+      ? firstNodeGroup.name.trim()
+      : "Auto";
   if (firstNodeGroup && typeof firstNodeGroup === "object") {
     const firstNames = filterProxyNamesForGroup(
       "Auto",
@@ -936,12 +941,13 @@ export const buildMergedYamlVariant = (
       groupInclusion,
       null,
       groupRegionFilter,
+      primaryGroupName,
     );
     firstNodeGroup.proxies = sortProxiesByConnectivity(
       firstNames,
       (name) => name,
       undefined,
-      typeof firstNodeGroup.name === "string" ? firstNodeGroup.name : "Auto",
+      primaryGroupName,
     );
   }
 
@@ -988,6 +994,7 @@ export const buildMergedYamlVariant = (
       groupInclusion,
       googleAllowlist,
       groupRegionFilter,
+      primaryGroupName,
     );
     const groupProxyNames = sortProxiesByConnectivity(
       rawGroupProxyNames,
@@ -997,13 +1004,16 @@ export const buildMergedYamlVariant = (
     );
     if (groupName === DOWNLOAD_AUTO_GROUP_NAME) {
       for (const name of groupProxyNames) {
-        referencedDownloadNames.add(name);
+        if (name !== primaryGroupName && name !== "Auto") {
+          referencedDownloadNames.add(name);
+        }
       }
     }
     const finalGroupProxies =
       groupName === DOWNLOAD_AUTO_GROUP_NAME &&
-      !groupProxyNames.includes("Auto")
-        ? [...groupProxyNames, "Auto"]
+      firstNodeGroup &&
+      !groupProxyNames.includes(primaryGroupName)
+        ? [...groupProxyNames, primaryGroupName]
         : groupProxyNames;
     const existing = profileGroups.find((g) => g?.name === groupName);
     if (existing && typeof existing === "object") {

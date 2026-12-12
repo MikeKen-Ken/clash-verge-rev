@@ -26,8 +26,8 @@ const BADGE_MODE_STORAGE_KEY = "proxy-badge-mode";
 const MIN_MULTIPLIER = 0.05;
 const MAX_NODE_MULTIPLIER = 20.0;
 const MAX_COST_FACTOR = 50.0;
-const MIN_ADJ_FACTOR = 0.65;
-const MAX_ADJ_FACTOR = 1.8;
+const MIN_ADJ_FACTOR = 0.8;
+const MAX_ADJ_FACTOR = 1.5;
 
 const pricingListeners = new Set<() => void>();
 const badgeModeListeners = new Set<() => void>();
@@ -232,11 +232,11 @@ function tierFactor(tier: ProxyPriceTier): number {
 function sensitivityBaseBeta(sensitivity: ProxyPriceSensitivity): number {
   switch (sensitivity) {
     case "light":
-      return 0.12;
+      return 0.08;
     case "balanced":
-      return 0.22;
+      return 0.14;
     case "aggressive":
-      return 0.35;
+      return 0.24;
     default:
       return 0;
   }
