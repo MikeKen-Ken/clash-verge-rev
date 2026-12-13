@@ -536,10 +536,37 @@ export function resolveFlag(proxyName: string): string | null {
   return null;
 }
 
-/** 优先匹配节点名前缀的地区 emoji（如 🇭🇰 ✅ 01），再回退中文关键字与严格 ISO 前缀 */
+/** 零数组分配提取节点名中最后一个地区国旗 emoji（连续两个 Regional Indicator 码位），兼顾中转落地地区 */
+export function extractExitFlag(proxyName: string): string | null {
+  if (!proxyName) return null;
+  let lastFlag: string | null = null;
+  for (let i = 0; i < proxyName.length; ) {
+    const cp1 = proxyName.codePointAt(i);
+    if (cp1 === undefined) break;
+    const step1 = cp1 > 0xffff ? 2 : 1;
+    if (cp1 >= 0x1f1e6 && cp1 <= 0x1f1ff && i + step1 < proxyName.length) {
+      const cp2 = proxyName.codePointAt(i + step1);
+      if (cp2 !== undefined && cp2 >= 0x1f1e6 && cp2 <= 0x1f1ff) {
+        const step2 = cp2 > 0xffff ? 2 : 1;
+        lastFlag = proxyName.slice(i, i + step1 + step2);
+        i += step1 + step2;
+        continue;
+      }
+    }
+    i += step1;
+  }
+  return lastFlag;
+}
+
+/** 优先匹配节点名中的落地地区 emoji（多国旗如 🇨🇳➡️🇯🇵 取最后一个），再回退中文关键字与严格 ISO 前缀 */
 export function resolveRegionFlag(proxyName: string): string {
   const trimmed = proxyName.trim();
-  return extractLeadingFlag(trimmed) ?? resolveFlag(trimmed) ?? "";
+  return (
+    extractExitFlag(trimmed) ??
+    extractLeadingFlag(trimmed) ??
+    resolveFlag(trimmed) ??
+    ""
+  );
 }
 
 export function parseCustomProxyOrderText(text: string): string[] {
@@ -565,31 +592,71 @@ export function loadCustomProxyOrderFromStorage(): string[] {
   return [...DEFAULT_CUSTOM_PROXY_ORDER];
 }
 
-/** 全局按贝叶斯平滑成功率降序，相同时保留原顺序 */
+const BUILTIN_OR_KNOWN_GROUP_NAMES = new Set([
+  "DIRECT",
+  "REJECT",
+  "REJECT-DROP",
+  "PASS",
+  "COMPATIBLE",
+  "GLOBAL",
+  "Auto",
+  "Google",
+  "Download",
+  "Download-Auto",
+  "Direct",
+  "Final",
+  "🚀 节点选择",
+  "🎯 全球直连",
+  "🐟 漏网之鱼",
+]);
+
+export function isNonLeafPolicyOrGroupName(
+  name: string,
+  extraGroupNames?: ReadonlySet<string>,
+): boolean {
+  if (!name) return true;
+  if (BUILTIN_OR_KNOWN_GROUP_NAMES.has(name)) return true;
+  return extraGroupNames?.has(name) ?? false;
+}
+
+/** 全局按贝叶斯平滑成功率降序，相同时保留原顺序；嵌套策略组与内置策略保持钉在末尾 */
 export function sortProxiesByConnectivity<T>(
   items: T[],
   getName: (item: T) => string,
   scoreContext?: ConnectivityScoreContext,
   groupName?: string,
+  extraGroupNames?: ReadonlySet<string>,
 ): T[] {
   if (items.length <= 1) return items;
 
   const context = scoreContext ?? buildConnectivityScoreContext();
-  const decorated = items.map((item, originalIndex) => ({
-    item,
-    originalIndex,
-    score: context.scoreFor(getName(item), groupName),
-  }));
+  const decorated: Array<{ item: T; originalIndex: number; score: number }> = [];
+  const pinnedTail: T[] = [];
 
-  decorated.sort((a, b) => {
-    if (a.score !== b.score) return b.score - a.score;
-    return a.originalIndex - b.originalIndex;
+  items.forEach((item, originalIndex) => {
+    const name = getName(item);
+    if (isNonLeafPolicyOrGroupName(name, extraGroupNames)) {
+      pinnedTail.push(item);
+    } else {
+      decorated.push({
+        item,
+        originalIndex,
+        score: context.scoreFor(name, groupName),
+      });
+    }
   });
 
-  return decorated.map((entry) => entry.item);
+  if (decorated.length > 1) {
+    decorated.sort((a, b) => {
+      if (a.score !== b.score) return b.score - a.score;
+      return a.originalIndex - b.originalIndex;
+    });
+  }
+
+  return [...decorated.map((entry) => entry.item), ...pinnedTail];
 }
 
-/** 比较两个节点名：先贝叶斯成功率，再原索引 */
+/** 比较两个节点名：非叶子组/策略置底，其余先按联通综合分降序，再按原索引升序 */
 export function compareProxyNamesByConnectivity(
   nameA: string,
   nameB: string,
@@ -597,7 +664,13 @@ export function compareProxyNamesByConnectivity(
   originalIndexB: number,
   scoreContext?: ConnectivityScoreContext,
   groupName?: string,
+  extraGroupNames?: ReadonlySet<string>,
 ): number {
+  const nonLeafA = isNonLeafPolicyOrGroupName(nameA, extraGroupNames);
+  const nonLeafB = isNonLeafPolicyOrGroupName(nameB, extraGroupNames);
+  if (nonLeafA !== nonLeafB) {
+    return nonLeafA ? 1 : -1;
+  }
   const context = scoreContext ?? buildConnectivityScoreContext();
   const scoreA = context.scoreFor(nameA, groupName);
   const scoreB = context.scoreFor(nameB, groupName);

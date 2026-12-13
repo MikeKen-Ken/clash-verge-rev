@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
-  effectiveDelayMsFor,
   effectiveScoreFor,
   subscribeConnectivityStats,
 } from "@/services/proxy-connectivity-stats";
@@ -30,21 +29,16 @@ export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
   const [badgeMode, setBadgeMode] = useState<ProxyBadgeDisplayMode>(() =>
     getProxyBadgeMode(),
   );
-  const [ms, setMs] = useState<number | null>(() =>
-    effectiveDelayMsFor(proxyName, groupName),
-  );
   const [scoreInfo, setScoreInfo] = useState(() =>
     effectiveScoreFor(proxyName, groupName),
   );
 
   useEffect(() => {
     const refreshStats = () => {
-      setMs(effectiveDelayMsFor(proxyName, groupName));
       setScoreInfo(effectiveScoreFor(proxyName, groupName));
     };
     const refreshMode = () => setBadgeMode(getProxyBadgeMode());
     refreshStats();
-    refreshMode();
     const unsubStats = subscribeConnectivityStats(refreshStats);
     const unsubPricing = subscribeProxyPricing(refreshStats);
     const unsubMode = subscribeProxyBadgeMode(refreshMode);
@@ -56,6 +50,7 @@ export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
   }, [proxyName, groupName]);
 
   if (badgeMode === "delay") {
+    const ms = scoreInfo?.effectiveDelayMs ?? null;
     if (ms == null) return null;
     const title = scoreInfo
       ? t("proxies.page.labels.badgeTooltip", {

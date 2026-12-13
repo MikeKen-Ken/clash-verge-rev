@@ -335,3 +335,203 @@ test("buildMergedYamlVariant uses primary group name in Download-Auto fallback i
     `Download-Auto must not contain dangling Auto when primary group is 🚀 节点选择: ${JSON.stringify(dlGroup.proxies)}`,
   );
 });
+
+test("nodeSources normal subscription does not cross-match shorter expensive substring mark", () => {
+  const { pricing } = loadPricingAndStats();
+  const cfg = pricing.sanitizeProxyPricingConfig({
+    v: 1,
+    enabled: true,
+    sensitivity: "balanced",
+    subscriptionTiers: {
+      sub_cat_exp: "expensive",
+    },
+    subscriptionNameTiers: {
+      猫: "expensive",
+      黑猫: "normal",
+    },
+    nodeSources: {
+      "🇯🇵 黑猫 01": "sub_blackcat_normal",
+      "🇯🇵 猫 01": "sub_cat_exp",
+    },
+  });
+
+  assert.equal(pricing.resolveNodeCostFactor("🇯🇵 黑猫 01", cfg), 1.0);
+  assert.equal(pricing.resolveNodeCostFactor("🇯🇵 猫 01", cfg), 2.5);
+  assert.equal(pricing.resolveNodeCostFactor("🇺🇸 黑猫 Standalone 02", cfg), 1.0);
+});
+
+test("hydrateProxyPricingFromDisk treats disk file as authoritative over stale newer localStorage after backup restore", async () => {
+  const restoredDiskJson = JSON.stringify({
+    v: 1,
+    enabled: true,
+    sensitivity: "light",
+    subscriptionTiers: { sub_restored: "cheap" },
+    updatedAt: 1000,
+  });
+  const staleLocalJson = JSON.stringify({
+    v: 1,
+    enabled: true,
+    sensitivity: "aggressive",
+    subscriptionTiers: { sub_stale: "expensive" },
+    updatedAt: 9999,
+  });
+  const savedToDisk = [];
+  const storage = makeStorage({ "proxy.pricingConfig": staleLocalJson });
+  const load = createLoader(
+    {
+      "@tauri-apps/api/core": {
+        invoke: async (cmd, args) => {
+          if (cmd === "get_proxy_pricing_file") return restoredDiskJson;
+          if (cmd === "save_proxy_pricing_file") savedToDisk.push(args.rawJson);
+          return null;
+        },
+      },
+      "@/services/proxy-connectivity-sync": {
+        publishConnectivityReset: async () => {},
+        runConnectivityPersistenceTransaction: async (fn) => fn(),
+        scheduleConnectivityPersistenceSync: () => {},
+      },
+    },
+    { localStorage: storage, window: {} },
+  );
+  const pricing = load("src/services/proxy-pricing.ts");
+  const hydrated = await pricing.hydrateProxyPricingFromDisk();
+  assert.equal(hydrated.sensitivity, "light");
+  assert.equal(hydrated.subscriptionTiers.sub_restored, "cheap");
+  assert.equal(
+    savedToDisk.length,
+    0,
+    "stale localStorage must NOT overwrite restored proxy-pricing.json on disk",
+  );
+});
+
+test("sortProxiesByConnectivity pins nested Auto fallback at tail of Download-Auto", () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const todayKey = `${y}-${m}-${d}`;
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  const statsPayload = {
+    v: 2,
+    data: {
+      "dl-throttled": {
+        days: { [todayKey]: { s: 4, f: 4, ds: 22000 } },
+        lf: nowSec - 20,
+        cf: 2,
+        tp: 180,
+        tpn: 6,
+        tpt: nowSec,
+      },
+      "dl-fast": {
+        days: { [todayKey]: { s: 10, f: 0, ds: 900 } },
+        ls: nowSec,
+        tp: 40000,
+        tpn: 8,
+        tpt: nowSec,
+      },
+    },
+  };
+  const storage = makeStorage({
+    "proxy.connectivityStats": JSON.stringify(statsPayload),
+  });
+  const load = createLoader(
+    {
+      "@tauri-apps/api/core": { invoke: async () => null },
+      "@/services/proxy-connectivity-sync": {
+        publishConnectivityReset: async () => {},
+        runConnectivityPersistenceTransaction: async (fn) => fn(),
+        scheduleConnectivityPersistenceSync: () => {},
+      },
+    },
+    { localStorage: storage, window: {} },
+  );
+  const stats = load("src/services/proxy-connectivity-stats.ts");
+  const sortMod = load("src/services/proxy-region-sort.ts");
+  const ctx = stats.buildConnectivityScoreContext();
+  const sorted = sortMod.sortProxiesByConnectivity(
+    ["dl-throttled", "dl-fast", "Auto"],
+    (n) => n,
+    ctx,
+    "Download-Auto",
+  );
+  assert.deepEqual(Array.from(sorted), ["dl-fast", "dl-throttled", "Auto"]);
+});
+
+test("updatePricingFromMerge automatically emits normal disambiguation mark when subscription names overlap", async () => {
+  const { pricing } = loadPricingAndStats({
+    "proxy.pricingConfig": JSON.stringify({
+      v: 1,
+      enabled: true,
+      sensitivity: "balanced",
+      subscriptionTiers: {
+        sub_cat: "expensive",
+      },
+    }),
+  });
+  const rawSym = Symbol("raw");
+  const uidSym = Symbol("uid");
+  const updated = await pricing.updatePricingFromMerge(
+    [
+      { name: "🇯🇵 猫 01", [uidSym]: "sub_cat", [rawSym]: "🇯🇵 猫 01" },
+      { name: "🇯🇵 黑猫 01", [uidSym]: "sub_blackcat", [rawSym]: "🇯🇵 黑猫 01" },
+    ],
+    [
+      { uid: "sub_cat", name: "猫" },
+      { uid: "sub_blackcat", name: "黑猫" },
+    ],
+    rawSym,
+    uidSym,
+  );
+  assert.equal(updated.subscriptionNameTiers["猫"], "expensive");
+  assert.equal(updated.subscriptionNameTiers["黑猫"], "normal");
+  // Even without nodeSources lookup (standalone node), "黑猫" disambiguates "猫" end-to-end!
+  assert.equal(
+    pricing.resolveNodeCostFactor("🇺🇸 黑猫 Standalone 09", updated),
+    1.0,
+  );
+});
+
+test("custom-clash-script preserves proxy-providers use backing without hijacking Auto or Google to DIRECT", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const scriptCode = fs.readFileSync(
+    path.resolve(__dirname, "../../config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${scriptCode}\nmain;`, { console });
+  const providerConfig = {
+    "proxy-providers": {
+      ProviderA: {
+        type: "http",
+        url: "https://example.com/sub.yaml",
+        path: "./providers/a.yaml",
+      },
+    },
+    "proxy-groups": [
+      { name: "🚀 节点选择", type: "select", use: ["ProviderA"] },
+      { name: "🎯 全球直连", type: "select", proxies: ["DIRECT"] },
+      { name: "🐟 漏网之鱼", type: "select", proxies: ["🚀 节点选择", "DIRECT"] },
+    ],
+    rules: ["MATCH,🐟 漏网之鱼"],
+  };
+  const out = clashMain(providerConfig);
+  const autoGroup = out["proxy-groups"].find((g) => g.name === "Auto");
+  const googleGroup = out["proxy-groups"].find((g) => g.name === "Google");
+  assert.ok(autoGroup, "Auto group must exist");
+  assert.deepEqual(Array.from(autoGroup.use ?? []), ["ProviderA"]);
+  assert.equal(
+    autoGroup.proxies,
+    undefined,
+    "Provider-backed Auto must not inject DIRECT at index 0",
+  );
+  assert.deepEqual(Array.from(googleGroup.use ?? []), ["ProviderA"]);
+  assert.equal(googleGroup.proxies, undefined);
+  assert.ok(
+    typeof googleGroup["exclude-filter"] === "string" &&
+      googleGroup["exclude-filter"].includes("🇭🇰"),
+    "Provider-backed Google group must attach unsupported-region exclude-filter",
+  );
+});

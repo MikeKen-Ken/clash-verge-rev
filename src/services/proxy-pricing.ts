@@ -125,7 +125,9 @@ export function sanitizeProxyPricingConfig(raw: unknown): ProxyPricingConfig {
       const key = k.trim();
       if (!key) continue;
       const tier = normalizeTier(tierVal);
-      if (tier && tier !== "normal") {
+      // Preserve explicit "normal" in subscriptionNameTiers so longer normal
+      // subscription names disambiguate shorter non-normal substring marks.
+      if (tier) {
         subscriptionNameTiers[key] = tier;
       }
     }
@@ -261,8 +263,8 @@ export function resolveNodeCostFactor(
     const mapped = config.subscriptionTiers[uid];
     if (mapped) {
       tier = mapped;
-      resolved = true;
     }
+    resolved = true;
   }
 
   if (!resolved) {
@@ -384,6 +386,22 @@ export async function saveProxyPricingConfig(
   return cleaned;
 }
 
+export async function reloadProxyPricingFromDisk(): Promise<ProxyPricingConfig> {
+  if (typeof window === "undefined") return getProxyPricingConfig();
+  try {
+    const raw = await invoke<string>("get_proxy_pricing_file");
+    if (raw) {
+      const disk = sanitizeProxyPricingConfig(JSON.parse(raw));
+      writePricingToLocalStorage(disk);
+      notifyPricingListeners();
+      return disk;
+    }
+  } catch (err) {
+    console.warn("[ProxyPricing] failed to reload proxy-pricing.json", err);
+  }
+  return getProxyPricingConfig();
+}
+
 export async function hydrateProxyPricingFromDisk(): Promise<ProxyPricingConfig> {
   const local = getProxyPricingConfig();
   if (typeof window === "undefined") return local;
@@ -393,25 +411,31 @@ export async function hydrateProxyPricingFromDisk(): Promise<ProxyPricingConfig>
     const disk = sanitizeProxyPricingConfig(JSON.parse(raw));
     const diskHasData =
       disk.updatedAt > 0 ||
+      !disk.enabled ||
+      disk.sensitivity !== "balanced" ||
       Object.keys(disk.subscriptionTiers).length > 0 ||
+      Object.keys(disk.subscriptionNameTiers).length > 0 ||
       Object.keys(disk.nodeSources).length > 0 ||
       Object.keys(disk.nodeMultipliers).length > 0;
     const localHasData =
       local.updatedAt > 0 ||
+      !local.enabled ||
+      local.sensitivity !== "balanced" ||
       Object.keys(local.subscriptionTiers).length > 0 ||
+      Object.keys(local.subscriptionNameTiers).length > 0 ||
       Object.keys(local.nodeSources).length > 0 ||
       Object.keys(local.nodeMultipliers).length > 0;
 
-    if (diskHasData && disk.updatedAt >= local.updatedAt) {
+    // Disk file is the authoritative source of truth (updated by WebDAV download
+    // and backup restore). Only migrate from localStorage once when disk is default/empty.
+    if (diskHasData || !localHasData) {
       writePricingToLocalStorage(disk);
       notifyPricingListeners();
       return disk;
     }
-    if (localHasData && local.updatedAt > disk.updatedAt) {
-      await invoke<void>("save_proxy_pricing_file", {
-        rawJson: JSON.stringify(local),
-      }).catch(() => {});
-    }
+    await invoke<void>("save_proxy_pricing_file", {
+      rawJson: JSON.stringify(local),
+    }).catch(() => {});
   } catch (err) {
     console.warn("[ProxyPricing] failed to hydrate proxy-pricing.json", err);
   }
@@ -427,15 +451,26 @@ export async function setSubscriptionPriceTier(
   const current = getProxyPricingConfig();
   const nextSubscriptionTiers = { ...current.subscriptionTiers };
   const nextNameTiers = { ...current.subscriptionNameTiers };
+  const trimmedName = profileName?.trim() ?? "";
   if (tier === "normal") {
     delete nextSubscriptionTiers[profileUid];
-    if (profileName?.trim()) {
-      delete nextNameTiers[profileName.trim()];
+    if (trimmedName) {
+      const needsSubstringDisambiguation = Object.entries(nextNameTiers).some(
+        ([mark, t]) =>
+          mark !== trimmedName &&
+          t !== "normal" &&
+          trimmedName.includes(mark),
+      );
+      if (needsSubstringDisambiguation) {
+        nextNameTiers[trimmedName] = "normal";
+      } else {
+        delete nextNameTiers[trimmedName];
+      }
     }
   } else {
     nextSubscriptionTiers[profileUid] = tier;
-    if (profileName?.trim()) {
-      nextNameTiers[profileName.trim()] = tier;
+    if (trimmedName) {
+      nextNameTiers[trimmedName] = tier;
     }
   }
   return saveProxyPricingConfig(
@@ -482,12 +517,25 @@ export async function updatePricingFromMerge(
   }
 
   const nextNameTiers: Record<string, ProxyPriceTier> = {};
+  const nonNormalMarks: string[] = [];
   for (const source of sources) {
     const trimmedName = source.name.trim();
     if (!trimmedName) continue;
     const tier = current.subscriptionTiers[source.uid];
     if (tier && tier !== "normal") {
       nextNameTiers[trimmedName] = tier;
+      nonNormalMarks.push(trimmedName);
+    }
+  }
+  // Emit explicit "normal" for normal subscription names that contain a shorter
+  // non-normal mark (e.g. "黑猫" vs "猫": "expensive") so standalone fallback never cross-matches.
+  if (nonNormalMarks.length > 0) {
+    for (const source of sources) {
+      const trimmedName = source.name.trim();
+      if (!trimmedName || nextNameTiers[trimmedName]) continue;
+      if (nonNormalMarks.some((mark) => trimmedName.includes(mark))) {
+        nextNameTiers[trimmedName] = "normal";
+      }
     }
   }
 

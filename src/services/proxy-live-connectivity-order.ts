@@ -6,6 +6,46 @@ import {
 } from "@/services/proxy-connectivity-stats";
 import { sortProxiesByConnectivity } from "@/services/proxy-region-sort";
 
+const NON_LEAF_POLICY_NAMES = new Set([
+  "DIRECT",
+  "REJECT",
+  "REJECT-DROP",
+  "PASS",
+  "COMPATIBLE",
+  "GLOBAL",
+  "Auto",
+  "Google",
+  "Download",
+  "Download-Auto",
+  "Direct",
+  "Final",
+  "🚀 节点选择",
+  "🎯 全球直连",
+  "🐟 漏网之鱼",
+]);
+
+const POLICY_GROUP_ADAPTER_TYPES = new Set([
+  "selector",
+  "select",
+  "urltest",
+  "url-test",
+  "fallback",
+  "loadbalance",
+  "load-balance",
+  "relay",
+]);
+
+function isNonLeafPolicyOrGroupName(
+  name: string,
+  extraGroupNames?: ReadonlySet<string>,
+): boolean {
+  return (
+    !name ||
+    NON_LEAF_POLICY_NAMES.has(name) ||
+    (extraGroupNames?.has(name) ?? false)
+  );
+}
+
 export function isAutoSelectGroupType(type?: string): boolean {
   const normalized = type?.toLowerCase();
   return (
@@ -16,13 +56,38 @@ export function isAutoSelectGroupType(type?: string): boolean {
 }
 
 export function memberNamesFromGroupAll(
-  members: Array<string | { name?: string; provider?: string }> | undefined,
+  members:
+    | Array<string | { name?: string; type?: string; provider?: string }>
+    | undefined,
+  options?: {
+    excludeGroups?: boolean;
+    extraGroupNames?: ReadonlySet<string>;
+  },
 ): string[] {
   if (!members?.length) return [];
   const names: string[] = [];
   for (const item of members) {
     const name = typeof item === "string" ? item : item?.name;
-    if (!name || name === "DIRECT" || name === "REJECT") continue;
+    if (
+      !name ||
+      name === "DIRECT" ||
+      name === "REJECT" ||
+      name === "REJECT-DROP" ||
+      name === "PASS" ||
+      name === "COMPATIBLE"
+    ) {
+      continue;
+    }
+    if (options?.excludeGroups) {
+      const itemType =
+        typeof item === "object" && item?.type ? item.type.toLowerCase() : "";
+      if (
+        (itemType && POLICY_GROUP_ADAPTER_TYPES.has(itemType)) ||
+        isNonLeafPolicyOrGroupName(name, options.extraGroupNames)
+      ) {
+        continue;
+      }
+    }
     names.push(name);
   }
   return names;
@@ -32,12 +97,14 @@ export function orderedMemberNamesByConnectivity(
   names: string[],
   scoreContext?: ConnectivityScoreContext,
   groupName?: string,
+  extraGroupNames?: ReadonlySet<string>,
 ): string[] {
   return sortProxiesByConnectivity(
     names.filter(Boolean),
     (name) => name,
     scoreContext,
     groupName,
+    extraGroupNames,
   );
 }
 
@@ -53,6 +120,7 @@ export function createDelayTestEarlyPicker(input: {
   orderedNames: string[];
   timeoutMs: number;
   isCancelled?: () => boolean;
+  extraGroupNames?: ReadonlySet<string>;
 }): DelayTestEarlyPicker {
   const passed = new Set<string>();
   let best: string | null = null;
@@ -61,13 +129,14 @@ export function createDelayTestEarlyPicker(input: {
 
   const pick = (name: string, delay: number) => {
     if (stopped || input.isCancelled?.()) return;
-    if (!name || name === "DIRECT" || name === "REJECT") return;
+    if (isNonLeafPolicyOrGroupName(name, input.extraGroupNames)) return;
     if (!(delay > 0 && delay < input.timeoutMs)) return;
     passed.add(name);
     const freshOrder = orderedMemberNamesByConnectivity(
       input.orderedNames,
       buildConnectivityScoreContext(),
       input.groupName,
+      input.extraGroupNames,
     );
     let next: string | null = null;
     for (const candidate of freshOrder) {
@@ -87,6 +156,7 @@ export function createDelayTestEarlyPicker(input: {
           input.orderedNames,
           buildConnectivityScoreContext(),
           groupName,
+          input.extraGroupNames,
         );
         // Let the core choose the first healthy member; never persist a manual
         // selection merely because a test completed before another one.
@@ -128,12 +198,14 @@ export async function applyLiveConnectivityOrderToGroup(
   groupName: string,
   memberNames: string[],
   scoreContext?: ConnectivityScoreContext,
+  extraGroupNames?: ReadonlySet<string>,
 ): Promise<boolean> {
   const sorted = sortProxiesByConnectivity(
     memberNames.filter(Boolean),
     (name) => name,
     scoreContext,
     groupName,
+    extraGroupNames,
   );
   if (sorted.length <= 1) {
     return true;
@@ -162,7 +234,10 @@ export async function applyStartupLiveConnectivityOrder(
     timeout?: number;
   }>,
   manualOverrides?: { has(name: string): boolean },
+  providedGroupNames?: ReadonlySet<string>,
 ): Promise<void> {
+  const allGroupNames =
+    providedGroupNames ?? new Set(groups.map((g) => g.name).filter(Boolean));
   const targets = groups.filter(
     (group) =>
       !manualOverrides?.has(group.name) &&
@@ -181,12 +256,14 @@ export async function applyStartupLiveConnectivityOrder(
       group.members,
       scoreContext,
       group.name,
+      allGroupNames,
     ),
   }));
   await applyLiveConnectivityOrderForGroups(
     orderedTargets,
     scoreContext,
     manualOverrides,
+    allGroupNames,
   );
 }
 
@@ -194,11 +271,14 @@ export async function applyLiveConnectivityOrderForGroups(
   groups: Array<{ name: string; type?: string; members: string[] }>,
   providedScoreContext?: ConnectivityScoreContext,
   manualOverrides?: { has(name: string): boolean },
+  providedGroupNames?: ReadonlySet<string>,
 ): Promise<Map<string, boolean>> {
   if (!providedScoreContext) {
     await hydrateConnectivityStatsFromDisk();
   }
   const scoreContext = providedScoreContext ?? buildConnectivityScoreContext();
+  const allGroupNames =
+    providedGroupNames ?? new Set(groups.map((g) => g.name).filter(Boolean));
   const results = new Map<string, boolean>();
   for (const group of groups) {
     if (
@@ -213,6 +293,7 @@ export async function applyLiveConnectivityOrderForGroups(
         group.name,
         group.members,
         scoreContext,
+        allGroupNames,
       ),
     );
   }

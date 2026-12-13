@@ -321,6 +321,15 @@ export const AppDataProvider = ({
     const run = async () => {
       const endManualOverrideTracking = beginDelayCheckManualOverrideTracking();
       const manualOverrides = { has: hasDelayCheckManualOverride };
+      const allGroupNameSet = new Set(
+        (
+          (typeof proxiesData !== "undefined"
+            ? (proxiesData?.groups as IProxyGroupItem[] | undefined)
+            : undefined) ?? urlTestOrFallback
+        )
+          .map((g) => g.name)
+          .filter(Boolean),
+      );
       try {
         const orderTargets = urlTestOrFallback.map((g) => ({
           name: g.name,
@@ -328,7 +337,11 @@ export const AppDataProvider = ({
           members: memberNamesFromGroupAll(g.all),
           timeout: getGroupDelayTimeout(g, false),
         }));
-        await applyStartupLiveConnectivityOrder(orderTargets, manualOverrides);
+        await applyStartupLiveConnectivityOrder(
+          orderTargets,
+          manualOverrides,
+          allGroupNameSet,
+        );
         await refreshProxy().catch(() => {});
 
         delayManager.beginBulkDelaySession();
@@ -341,27 +354,44 @@ export const AppDataProvider = ({
           for (const g of urlTestOrFallback) {
             try {
               const timeout = getGroupDelayTimeout(g, false);
-              const names = memberNamesFromGroupAll(g.all);
-              if (names.length === 0) continue;
+              const allMembers = memberNamesFromGroupAll(g.all);
+              const testableNames = memberNamesFromGroupAll(g.all, {
+                excludeGroups: true,
+                extraGroupNames: allGroupNameSet,
+              });
+              if (testableNames.length === 0) continue;
               const scoreContext = buildConnectivityScoreContext();
-              const orderedNames = orderedMemberNamesByConnectivity(
-                names,
+              const orderedAllMembers = orderedMemberNamesByConnectivity(
+                allMembers,
                 scoreContext,
                 g.name,
+                allGroupNameSet,
+              );
+              const orderedTestableNames = orderedMemberNamesByConnectivity(
+                testableNames,
+                scoreContext,
+                g.name,
+                allGroupNameSet,
               );
               const picker = createDelayTestEarlyPicker({
                 groupName: g.name,
-                orderedNames,
+                orderedNames: orderedAllMembers,
                 timeoutMs: timeout,
                 isCancelled: () => hasDelayCheckManualOverride(g.name),
+                extraGroupNames: allGroupNameSet,
               });
               pickers.push(picker);
-              delayManager.markGroupDelayTesting(g.name, orderedNames);
-              await delayManager.checkListDelay(orderedNames, g.name, timeout, {
-                bulkReuseMap,
-                onNodeSettled: (proxyName, delay) =>
-                  picker.onResult(proxyName, delay),
-              });
+              delayManager.markGroupDelayTesting(g.name, orderedTestableNames);
+              await delayManager.checkListDelay(
+                orderedTestableNames,
+                g.name,
+                timeout,
+                {
+                  bulkReuseMap,
+                  onNodeSettled: (proxyName, delay) =>
+                    picker.onResult(proxyName, delay),
+                },
+              );
               await picker.flush();
             } catch (error) {
               console.error(
@@ -375,7 +405,11 @@ export const AppDataProvider = ({
           delayManager.endBulkDelaySession();
           await stopDelayTestEarlyPickers(pickers);
         }
-        await applyStartupLiveConnectivityOrder(orderTargets, manualOverrides);
+        await applyStartupLiveConnectivityOrder(
+          orderTargets,
+          manualOverrides,
+          allGroupNameSet,
+        );
         await refreshProxy();
         pollingCountRef.current += 1;
         scheduleNextPoll();

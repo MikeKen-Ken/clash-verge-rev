@@ -126,10 +126,10 @@ pub fn sanitize_proxy_pricing_config(raw: ProxyPricingConfig) -> ProxyPricingCon
             if key.is_empty() {
                 return None;
             }
-            match normalize_tier(&v) {
-                Some(tier) if tier != "normal" => Some((key, tier.to_string())),
-                _ => None,
-            }
+            // Preserve explicit "normal" entries in subscription_name_tiers so longer
+            // normal subscription names (e.g. "黑猫") disambiguate shorter non-normal
+            // substring marks (e.g. "猫": "expensive") across Rust, Go, and TS.
+            normalize_tier(&v).map(|tier| (key, tier.to_string()))
         })
         .collect();
 

@@ -1105,15 +1105,18 @@ export function listConnectivityScoreRows(
       priorDelayMs,
       nowSec,
     );
-    const costFactor = resolveNodeCostFactor(name, pricing);
-    const sortAvgDelayMs = applyCostAdjustment(
-      effectiveAvgDelayMs,
-      costFactor,
-      hasStats,
-      "default",
-      pricing,
-    );
-    const lastSuccessAt = store[name]?.ls;
+    const pricingActive = pricing.enabled && pricing.sensitivity !== "off";
+    const costFactor = pricingActive ? resolveNodeCostFactor(name, pricing) : 1.0;
+    const sortAvgDelayMs = pricingActive
+      ? applyCostAdjustment(
+          effectiveAvgDelayMs,
+          costFactor,
+          hasStats,
+          "default",
+          pricing,
+        )
+      : effectiveAvgDelayMs;
+    const lastSuccessAt = stats.lastSuccessAt;
     return {
       index,
       rankScore: computeConnectivityScoreFromAvgDelay(sortAvgDelayMs),

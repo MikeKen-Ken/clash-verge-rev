@@ -85,7 +85,7 @@ jobs:
           cargo test --manifest-path vendor/tauri-plugin-mihomo/Cargo.toml --lib
           cargo test --locked --lib core::service::tests
           cargo test --locked --lib profile_
-          cargo test --locked --lib enhance::tests::
+          cargo test --locked --lib enhance::
           cargo test --locked --lib app_home_dir_without_app_handle_returns_error
           cargo test --locked --lib network_recovery
 

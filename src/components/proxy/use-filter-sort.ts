@@ -290,15 +290,27 @@ function sortProxies(
     if (!shouldApplyConnectivitySort(groupType)) {
       return proxies;
     }
+    const pinnedTypeNames = new Set(
+      proxies.filter(isAlwaysAvailableProxy).map((p) => p.name),
+    );
     return sortProxiesByConnectivity(
       proxies,
       (proxy) => proxy.name,
       scoreContext,
       groupName,
+      pinnedTypeNames,
     );
   }
 
-  const list = proxies.slice();
+  const leaves: IProxyItem[] = [];
+  const nonLeaves: IProxyItem[] = [];
+  for (const item of proxies) {
+    if (isAlwaysAvailableProxy(item)) {
+      nonLeaves.push(item);
+    } else {
+      leaves.push(item);
+    }
+  }
   const effectiveTimeout =
     typeof latencyTimeout === "number" && latencyTimeout > 0
       ? latencyTimeout
@@ -318,8 +330,8 @@ function sortProxies(
       return [0, delay];
     };
 
-    const delayMap = delayManager.getDelaysForGroupFix(groupName, list);
-    list.sort((a, b) => {
+    const delayMap = delayManager.getDelaysForGroupFix(groupName, leaves);
+    leaves.sort((a, b) => {
       const ad = delayMap.get(a.name) ?? -1;
       const bd = delayMap.get(b.name) ?? -1;
       const [ar, av] = categorizeDelay(ad);
@@ -329,8 +341,8 @@ function sortProxies(
       return av - bv;
     });
   } else {
-    list.sort((a, b) => a.name.localeCompare(b.name));
+    leaves.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  return list;
+  return nonLeaves.length > 0 ? [...leaves, ...nonLeaves] : leaves;
 }

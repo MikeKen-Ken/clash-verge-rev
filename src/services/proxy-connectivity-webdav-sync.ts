@@ -3,6 +3,7 @@ import {
   type ConnectivityWebdavSyncResult,
 } from "@/services/cmds";
 import { hydrateConnectivityStatsFromDisk } from "@/services/proxy-connectivity-stats";
+import { reloadProxyPricingFromDisk } from "@/services/proxy-pricing";
 
 let activeSync: Promise<ConnectivityWebdavSyncResult> | null = null;
 
@@ -45,6 +46,7 @@ export async function mergeConnectivityStatsNow(): Promise<ConnectivityWebdavSyn
   activeSync = (async () => {
     const result = await mergeConnectivityStatsWebdav();
     await hydrateConnectivityStatsFromDisk();
+    await reloadProxyPricingFromDisk();
     return result;
   })().finally(() => {
     activeSync = null;

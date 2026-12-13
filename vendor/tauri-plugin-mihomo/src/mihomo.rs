@@ -277,38 +277,33 @@ impl Mihomo {
         }
     }
 
-    /// 取消 WebSocket 连接
+    /// 取消 WebSocket 连接：立即从管理器摘除并触发 oneshot 取消信号终止 write-only 读循环，
+    /// 随后在锁外按有界超时尝试发送礼貌的 Close 帧（遵守 CODING_STANDARDS.md）。
     pub async fn disconnect(&self, id: ConnectionId, force_timeout: Option<u64>) -> Result<()> {
         log::debug!("disconnecting connection: {id}");
-        let mut manager = self.connection_manager.0.write().await;
-        if let Some(conn) = manager.get_mut(&id) {
-            let close_message = Message::Close(Some(ProtocolCloseFrame {
-                code: 1000.into(),
-                reason: "Disconnected by client".into(),
-            }));
-            // ignore send error
-            let _ = conn.writer.send(close_message).await;
-            if let Some(timeout) = force_timeout {
-                if timeout == 0 {
-                    if let Some(mut removed) = manager.remove(&id) {
-                        removed.cancel();
-                    }
-                } else {
-                    let manager_ = Arc::clone(&self.connection_manager);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(timeout)).await;
-                        log::debug!("force close websocket connection");
-                        if let Some(mut removed) = manager_.0.write().await.remove(&id) {
-                            removed.cancel();
-                        }
-                    });
-                }
-            }
-            Ok(())
-        } else {
+        let removed = {
+            let mut manager = self.connection_manager.0.write().await;
+            manager.remove(&id)
+        };
+        let Some(mut conn) = removed else {
             log::error!("connection not found: {id}");
-            Err(Error::ConnectionNotFound(id))
-        }
+            return Err(Error::ConnectionNotFound(id));
+        };
+        conn.cancel();
+        let close_message = Message::Close(Some(ProtocolCloseFrame {
+            code: 1000.into(),
+            reason: "Disconnected by client".into(),
+        }));
+        let send_budget_ms = match force_timeout {
+            None | Some(0) => 100,
+            Some(ms) => ms.clamp(50, 1_000),
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_millis(send_budget_ms),
+            conn.writer.send(close_message),
+        )
+        .await;
+        Ok(())
     }
 
     pub async fn clear_all_ws_connections(&self) -> Result<()> {
@@ -964,10 +959,6 @@ pub(crate) async fn drive_ws_reader<S, E, F>(
     F: Fn(serde_json::Value) -> bool,
 {
     loop {
-        if !manager.0.read().await.contains_key(&id) {
-            log::debug!("connection [{id}] is removed from manager");
-            break;
-        }
         let next_item = tokio::select! {
             biased;
             _ = &mut cancel_rx => {
@@ -1129,6 +1120,35 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(500), task)
                 .await
                 .expect("drive_ws_reader should exit immediately on cancel")
+                .expect("reader task panicked");
+            assert!(!manager.0.read().await.contains_key(&id));
+        });
+    }
+
+    #[test]
+    fn disconnect_with_none_timeout_cancels_write_only_reader_immediately() {
+        let manager = Arc::new(ConnectionManager::default());
+        let mihomo = Mihomo {
+            protocol: Protocol::Http,
+            external_host: Some("127.0.0.1".into()),
+            external_port: Some(9090),
+            secret: None,
+            socket_path: None,
+            connection_manager: Arc::clone(&manager),
+        };
+        let id = 505;
+        let cancel_rx = insert_dummy_connection(&manager, id);
+        let reader = stream::pending::<std::result::Result<Message, WsError>>();
+
+        tauri::async_runtime::block_on(async {
+            let task = tokio::spawn(drive_ws_reader(id, Arc::clone(&manager), reader, cancel_rx, |_| true));
+            mihomo
+                .disconnect(id, None)
+                .await
+                .expect("disconnect(None) should succeed");
+            tokio::time::timeout(Duration::from_millis(500), task)
+                .await
+                .expect("write-only WS reader must terminate immediately on disconnect(None)")
                 .expect("reader task panicked");
             assert!(!manager.0.read().await.contains_key(&id));
         });

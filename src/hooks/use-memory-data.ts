@@ -1,6 +1,7 @@
 import { MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
 import { useMihomoWsSubscription } from "./use-mihomo-ws-subscription";
+import { useVisibility } from "./use-visibility";
 
 export interface IMemoryUsageItem {
   inuse: number;
@@ -10,9 +11,10 @@ export interface IMemoryUsageItem {
 const FALLBACK_MEMORY_USAGE: IMemoryUsageItem = { inuse: 0 };
 
 export const useMemoryData = () => {
+  const visible = useVisibility();
   const { response, refresh } = useMihomoWsSubscription<IMemoryUsageItem>({
     storageKey: "mihomo_memory_date",
-    buildSubscriptKey: (date) => `getClashMemory-${date}`,
+    buildSubscriptKey: (date) => (visible ? `getClashMemory-${date}` : null),
     fallbackData: FALLBACK_MEMORY_USAGE,
     connect: () => MihomoWebSocket.connect_memory(),
     setupHandlers: ({ next, scheduleReconnect }) => ({

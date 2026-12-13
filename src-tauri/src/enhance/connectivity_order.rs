@@ -533,33 +533,51 @@ fn clamp_node_multiplier(v: f64) -> Option<f64> {
 }
 
 fn resolve_node_cost_factor(pricing: &PricingConfig, proxy_name: &str) -> f64 {
-    if proxy_name.is_empty() {
+    let trimmed_name = proxy_name.trim();
+    if trimmed_name.is_empty() {
         return 1.0;
     }
     let mut tier: &str = "normal";
     let mut resolved = false;
-    if let Some(uid) = pricing.node_sources.get(proxy_name).filter(|s| !s.is_empty())
-        && let Some(raw_tier) = pricing.subscription_tiers.get(uid)
-        && let Some(norm) = normalize_pricing_tier(raw_tier)
-    {
-        tier = norm;
+    let source_uid = pricing
+        .node_sources
+        .get(proxy_name)
+        .or_else(|| pricing.node_sources.get(trimmed_name))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    if let Some(uid) = source_uid {
+        if let Some(raw_tier) = pricing
+            .subscription_tiers
+            .get(uid)
+            .or_else(|| {
+                pricing
+                    .subscription_tiers
+                    .iter()
+                    .find(|(k, _)| k.trim() == uid)
+                    .map(|(_, v)| v)
+            })
+            && let Some(norm) = normalize_pricing_tier(raw_tier)
+        {
+            tier = norm;
+        }
         resolved = true;
     }
     if !resolved && !pricing.subscription_name_tiers.is_empty() {
         let mut best_mark: Option<&str> = None;
         let mut best_len: usize = 0;
         let mut best_tier: &str = "normal";
-        for (mark, raw_tier) in &pricing.subscription_name_tiers {
-            if mark.is_empty() || !proxy_name.contains(mark.as_str()) {
+        for (raw_mark, raw_tier) in &pricing.subscription_name_tiers {
+            let mark = raw_mark.trim();
+            if mark.is_empty() || !proxy_name.contains(mark) {
                 continue;
             }
             let Some(norm) = normalize_pricing_tier(raw_tier) else {
                 continue;
             };
             let len = mark.chars().count();
-            if len > best_len || (len == best_len && best_mark.is_some_and(|prev| mark.as_str() < prev)) {
+            if len > best_len || (len == best_len && best_mark.is_some_and(|prev| mark < prev)) {
                 best_len = len;
-                best_mark = Some(mark.as_str());
+                best_mark = Some(mark);
                 best_tier = norm;
             }
         }
@@ -571,6 +589,7 @@ fn resolve_node_cost_factor(pricing: &PricingConfig, proxy_name: &str) -> f64 {
     let mult = pricing
         .node_multipliers
         .get(proxy_name)
+        .or_else(|| pricing.node_multipliers.get(trimmed_name))
         .copied()
         .and_then(clamp_node_multiplier)
         .unwrap_or(1.0);
@@ -737,6 +756,56 @@ fn sort_proxy_mappings(
     sort_proxy_mappings_with_pricing(proxies, stats, prior_delay_ms, now_sec, &PricingConfig::default());
 }
 
+fn is_builtin_policy_name(name: &str) -> bool {
+    matches!(
+        name,
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+    )
+}
+
+fn sort_group_proxies_list_with_pricing_and_groups(
+    list: &mut [Value],
+    stats: &HashMap<String, WeightedStats>,
+    prior_delay_ms: f64,
+    now_sec: i64,
+    group_name: &str,
+    pricing: &PricingConfig,
+    group_names: &std::collections::HashSet<String>,
+) {
+    let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    if names.len() != list.len() || names.len() <= 1 {
+        return;
+    }
+    let mut leaf_names: Vec<String> = Vec::with_capacity(names.len());
+    let mut pinned_names: Vec<String> = Vec::new();
+    for name in &names {
+        if is_builtin_policy_name(name) || group_names.contains(name) {
+            pinned_names.push(name.clone());
+        } else {
+            leaf_names.push(name.clone());
+        }
+    }
+    let mut sorted = if leaf_names.len() > 1 {
+        sort_names_by_connectivity_for_group_with_pricing(
+            &leaf_names,
+            stats,
+            prior_delay_ms,
+            now_sec,
+            group_name,
+            pricing,
+        )
+    } else {
+        leaf_names
+    };
+    sorted.extend(pinned_names);
+    let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
+    list.sort_by_key(|v| {
+        v.as_str()
+            .and_then(|name| index_by_name.get(name).copied())
+            .unwrap_or(usize::MAX)
+    });
+}
+
 fn sort_group_proxies_list_with_pricing(
     list: &mut [Value],
     stats: &HashMap<String, WeightedStats>,
@@ -745,18 +814,15 @@ fn sort_group_proxies_list_with_pricing(
     group_name: &str,
     pricing: &PricingConfig,
 ) {
-    let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
-    if names.len() != list.len() || names.len() <= 1 {
-        return;
-    }
-    let sorted =
-        sort_names_by_connectivity_for_group_with_pricing(&names, stats, prior_delay_ms, now_sec, group_name, pricing);
-    let index_by_name: HashMap<String, usize> = sorted.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect();
-    list.sort_by_key(|v| {
-        v.as_str()
-            .and_then(|name| index_by_name.get(name).copied())
-            .unwrap_or(usize::MAX)
-    });
+    sort_group_proxies_list_with_pricing_and_groups(
+        list,
+        stats,
+        prior_delay_ms,
+        now_sec,
+        group_name,
+        pricing,
+        &std::collections::HashSet::new(),
+    );
 }
 
 fn sort_group_proxies_list(
@@ -815,6 +881,13 @@ fn apply_connectivity_proxy_order_with_stats_and_pricing(
     }
 
     if let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups") {
+        let group_names: std::collections::HashSet<String> = groups
+            .iter()
+            .filter_map(|g| g.as_mapping())
+            .filter_map(|m| m.get("name").and_then(Value::as_str))
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .collect();
         for group in groups {
             let Some(group_map) = group.as_mapping_mut() else {
                 continue;
@@ -830,7 +903,15 @@ fn apply_connectivity_proxy_order_with_stats_and_pricing(
                 .unwrap_or("")
                 .to_string();
             if let Some(Value::Sequence(list)) = group_map.get_mut("proxies") {
-                sort_group_proxies_list_with_pricing(list, stats, prior_delay_ms, now_sec, &group_name, pricing);
+                sort_group_proxies_list_with_pricing_and_groups(
+                    list,
+                    stats,
+                    prior_delay_ms,
+                    now_sec,
+                    &group_name,
+                    pricing,
+                    &group_names,
+                );
             }
         }
     }
@@ -1525,5 +1606,96 @@ proxy-groups:
             &pricing,
         );
         assert_eq!(sorted_close[0], "cheap-node");
+    }
+
+    #[test]
+    fn download_auto_pins_nested_auto_group_at_tail_and_prevents_normal_cross_match() {
+        let mut sub_tiers = HashMap::new();
+        sub_tiers.insert("sub_cat_exp".into(), "expensive".into());
+        let mut name_tiers = HashMap::new();
+        name_tiers.insert("猫".into(), "expensive".into());
+        name_tiers.insert("黑猫".into(), "normal".into());
+        let mut node_sources = HashMap::new();
+        node_sources.insert("🇯🇵 黑猫 01".into(), "sub_blackcat_normal".into());
+        node_sources.insert("🇯🇵 猫 01".into(), "sub_cat_exp".into());
+        let pricing = PricingConfig {
+            enabled: true,
+            sensitivity: "balanced".into(),
+            subscription_tiers: sub_tiers,
+            subscription_name_tiers: name_tiers,
+            node_sources,
+            node_multipliers: HashMap::new(),
+        };
+        assert!((resolve_node_cost_factor(&pricing, "🇯🇵 黑猫 01") - 1.0).abs() < 1e-9);
+        assert!((resolve_node_cost_factor(&pricing, "🇯🇵 猫 01") - 2.5).abs() < 1e-9);
+
+        let yaml = r#"
+proxies:
+  - name: "dl-throttled"
+    type: ss
+  - name: "dl-fast"
+    type: ss
+proxy-groups:
+  - name: "Auto"
+    type: fallback
+    proxies: ["dl-throttled", "dl-fast"]
+  - name: "Download-Auto"
+    type: fallback
+    proxies: ["dl-throttled", "dl-fast", "Auto"]
+"#;
+        let config: Mapping = serde_yaml_ng::from_str(yaml).expect("yaml");
+        let now_sec = Local::now().timestamp();
+        let mut stats = HashMap::new();
+        stats.insert(
+            "dl-throttled".into(),
+            WeightedStats {
+                success: 4.0,
+                failure: 4.0,
+                delay_sum: 22_000.0,
+                last_failure_at: now_sec - 20,
+                consecutive_failures: 2,
+                throughput_kbps: 150,
+                throughput_samples: 8,
+                throughput_updated_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "dl-fast".into(),
+            WeightedStats {
+                success: 10.0,
+                delay_sum: 900.0,
+                last_success_at: now_sec,
+                throughput_kbps: 45_000,
+                throughput_samples: 8,
+                throughput_updated_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        let prior = compute_prior_effective_delay_ms(&stats);
+        let sorted = apply_connectivity_proxy_order_with_stats_and_pricing(
+            config,
+            &stats,
+            &pricing,
+            prior,
+            now_sec,
+        );
+        let groups = sorted
+            .get("proxy-groups")
+            .and_then(Value::as_sequence)
+            .expect("proxy-groups");
+        let dl_auto = groups
+            .iter()
+            .find(|g| g.get("name").and_then(Value::as_str) == Some("Download-Auto"))
+            .and_then(Value::as_mapping)
+            .expect("Download-Auto");
+        let dl_list: Vec<&str> = dl_auto
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .expect("Download-Auto proxies")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(dl_list, vec!["dl-fast", "dl-throttled", "Auto"]);
     }
 }

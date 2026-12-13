@@ -172,6 +172,9 @@ export const useCloseAllWithDelayCheck = () => {
       delayManager.beginBulkDelaySession();
       const earlyPickers: DelayTestEarlyPicker[] = [];
       try {
+        const allGroupNameSet = new Set(
+          (groups as IProxyGroupItem[]).map((g) => g.name).filter(Boolean),
+        );
         // 顺序测速；同一会话内同一出站名复用首轮结果（含嵌套组被多个父 selector 引用）
         for (const group of groups as IProxyGroupItem[]) {
           if (SKIP_DELAY_CHECK_GROUPS.has(group.name)) {
@@ -180,19 +183,14 @@ export const useCloseAllWithDelayCheck = () => {
           }
           if (!group.all || group.all.length === 0) continue;
 
-          const groupProxyNames = group.all
-            .map((proxy: IProxyItem | string) =>
-              typeof proxy === "string" ? proxy : proxy.name,
-            )
-            .filter((proxyName: string | undefined): proxyName is string => {
-              if (!proxyName) return false;
-              const proxy = currentProxiesData.records?.[proxyName];
-              return (
-                !proxy?.provider &&
-                proxyName !== "DIRECT" &&
-                proxyName !== "REJECT"
-              );
-            });
+          const allOrderableNames = memberNamesFromGroupAll(group.all);
+          const groupProxyNames = memberNamesFromGroupAll(group.all, {
+            excludeGroups: true,
+            extraGroupNames: allGroupNameSet,
+          }).filter((proxyName) => {
+            const proxy = currentProxiesData.records?.[proxyName];
+            return !proxy?.provider;
+          });
 
           if (groupProxyNames.length === 0) continue;
 
@@ -203,9 +201,7 @@ export const useCloseAllWithDelayCheck = () => {
               : `组「${group.name}」`;
 
           const timeout = getGroupDelayTimeout(group, false);
-          const testableProxyNames = groupProxyNames.filter(
-            (n) => n && n !== "DIRECT" && n !== "REJECT",
-          );
+          const testableProxyNames = groupProxyNames;
           const missingBulkReuse = delayManager.listNamesMissingBulkReuse(
             testableProxyNames,
             bulkReuseMap,
@@ -223,15 +219,23 @@ export const useCloseAllWithDelayCheck = () => {
             testableProxyNames,
             scoreContext,
             group.name,
+            allGroupNameSet,
+          );
+          const orderedAllMembers = orderedMemberNamesByConnectivity(
+            allOrderableNames,
+            scoreContext,
+            group.name,
+            allGroupNameSet,
           );
           const earlyPicker =
             isAutoSelectGroupType(group.type) &&
             !hasDelayCheckManualOverride(group.name)
               ? createDelayTestEarlyPicker({
                   groupName: group.name,
-                  orderedNames,
+                  orderedNames: orderedAllMembers,
                   timeoutMs: timeout,
                   isCancelled: () => hasDelayCheckManualOverride(group.name),
+                  extraGroupNames: allGroupNameSet,
                 })
               : null;
           if (earlyPicker) earlyPickers.push(earlyPicker);

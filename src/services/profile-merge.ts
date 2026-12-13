@@ -136,30 +136,53 @@ export async function saveGroupRegionFilterMap(
   }
 }
 
-/** 提取节点名中的落地地区国旗 emoji（有多个国旗时取最后一个；无国旗时回退关键字/ISO 识别） */
+const UNSUPPORTED_GOOGLE_TEXT_FALLBACKS: Array<[RegExp, string]> = [
+  [/香港|\bHong\s*Kong\b|(?:^|[^A-Za-z])HK(?:G|T|BN|IX)?(?:$|[^A-Za-z])/i, "🇭🇰"],
+  [/澳门|\b(?:Macau|Macao)\b/i, "🇲🇴"],
+  [/(?:^|[^A-Za-z/-])MO(?:$|[^A-Za-z])/, "🇲🇴"],
+  [
+    /中国(?!台湾|台北|高雄|台中|台南|新北|桃园|新竹|基隆|嘉义)|大陆|回国|\b(?:China|Mainland)\b|(?:^|[^A-Za-z])CN(?!2)(?:$|[^A-Za-z])/i,
+    "🇨🇳",
+  ],
+  [/俄罗斯|莫斯科|圣彼得堡|克里米亚|\b(?:Russia|Moscow|Crimea)\b|(?:^|[^A-Za-z])RU(?:$|[^A-Za-z])/i, "🇷🇺"],
+  [/白俄罗斯|明斯克|\b(?:Belarus|Minsk)\b/i, "🇧🇾"],
+  [/伊朗|德黑兰|\b(?:Iran|Tehran)\b/i, "🇮🇷"],
+  [/朝鲜|北韩|\b(?:North\s*Korea|DPRK)\b/i, "🇰🇵"],
+  [/古巴|\bCuba\b/i, "🇨🇺"],
+  [/叙利亚|\bSyria\b/i, "🇸🇾"],
+  [/委内瑞拉|\bVenezuela\b/i, "🇻🇪"],
+  [/阿富汗|\bAfghanistan\b/i, "🇦🇫"],
+  [/缅甸|\b(?:Myanmar|Burma)\b/i, "🇲🇲"],
+];
+
+/** 提取节点名中的落地地区国旗 emoji（有多个国旗时取最后一个；无国旗时回退关键字/ISO 与不支持地区中英文名识别） */
 export function extractExitRegionFlag(proxyName: string): string | null {
   if (typeof proxyName !== "string" || !proxyName) return null;
-  const flags: string[] = [];
-  const chars = Array.from(proxyName);
-  for (let i = 0; i < chars.length - 1; i++) {
-    const cp1 = chars[i].codePointAt(0);
-    const cp2 = chars[i + 1].codePointAt(0);
-    if (
-      cp1 !== undefined &&
-      cp2 !== undefined &&
-      cp1 >= 0x1f1e6 &&
-      cp1 <= 0x1f1ff &&
-      cp2 >= 0x1f1e6 &&
-      cp2 <= 0x1f1ff
-    ) {
-      flags.push(chars[i] + chars[i + 1]);
-      i += 1;
+  let lastFlag: string | null = null;
+  for (let i = 0; i < proxyName.length; ) {
+    const cp1 = proxyName.codePointAt(i);
+    if (cp1 === undefined) break;
+    const step1 = cp1 > 0xffff ? 2 : 1;
+    if (cp1 >= 0x1f1e6 && cp1 <= 0x1f1ff && i + step1 < proxyName.length) {
+      const cp2 = proxyName.codePointAt(i + step1);
+      if (cp2 !== undefined && cp2 >= 0x1f1e6 && cp2 <= 0x1f1ff) {
+        const step2 = cp2 > 0xffff ? 2 : 1;
+        lastFlag = proxyName.slice(i, i + step1 + step2);
+        i += step1 + step2;
+        continue;
+      }
+    }
+    i += step1;
+  }
+  if (lastFlag) {
+    return lastFlag;
+  }
+  for (const [re, flag] of UNSUPPORTED_GOOGLE_TEXT_FALLBACKS) {
+    if (re.test(proxyName)) {
+      return flag;
     }
   }
-  if (flags.length > 0) {
-    return flags[flags.length - 1];
-  }
-  return resolveRegionFlag(proxyName) ?? resolveFlag(proxyName) ?? null;
+  return resolveRegionFlag(proxyName) || resolveFlag(proxyName) || null;
 }
 
 export function sanitizeGoogleRegionRule(

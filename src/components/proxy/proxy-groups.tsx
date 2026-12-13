@@ -46,6 +46,7 @@ import {
   applyLiveConnectivityOrderForGroups,
   createDelayTestEarlyPicker,
   isAutoSelectGroupType,
+  memberNamesFromGroupAll,
   orderedMemberNamesByConnectivity,
   stopDelayTestEarlyPickers,
   reorderGroupsAfterDelayTest,
@@ -669,6 +670,11 @@ export const ProxyGroups = (props: Props) => {
 
         await hydrateConnectivityStatsFromDisk();
         const scoreContext = buildConnectivityScoreContext();
+        const allGroupNameSet = new Set(
+          (availableGroups as IProxyGroupItem[])
+            .map((g) => g.name)
+            .filter(Boolean),
+        );
         const liveOrderGroups = (availableGroups as IProxyGroupItem[])
           .filter(
             (g) =>
@@ -678,17 +684,15 @@ export const ProxyGroups = (props: Props) => {
           .map((g) => ({
             name: g.name,
             type: g.type,
-            members: ((g as { all?: IProxyItem[] }).all ?? [])
-              .map((p) => p.name)
-              .filter(
-                (n): n is string =>
-                  Boolean(n) && n !== "DIRECT" && n !== "REJECT",
-              ),
+            members: memberNamesFromGroupAll(
+              (g as { all?: IProxyItem[] }).all,
+            ),
           }));
         await applyLiveConnectivityOrderForGroups(
           liveOrderGroups,
           scoreContext,
           { has: hasDelayCheckManualOverride },
+          allGroupNameSet,
         );
 
         let groupPhase = 0;
@@ -725,9 +729,14 @@ export const ProxyGroups = (props: Props) => {
               ? `第 ${groupPhase}/${plannedGroupCount} 组`
               : `组「${groupName}」`;
 
-          const testableNames = names.filter(
-            (n): n is string => Boolean(n) && n !== "DIRECT" && n !== "REJECT",
+          const testableNames = memberNamesFromGroupAll(
+            proxies.filter((p) => !p.provider),
+            {
+              excludeGroups: true,
+              extraGroupNames: allGroupNameSet,
+            },
           );
+          const allOrderableNames = memberNamesFromGroupAll(proxies);
           const missingBulkReuse = delayManager.listNamesMissingBulkReuse(
             testableNames,
             bulkReuseMap,
@@ -738,22 +747,30 @@ export const ProxyGroups = (props: Props) => {
           );
 
           pingDelayCheckNotice(
-            `${phaseLabel}：正在测速「${groupName}」（节点级，${names.length} 个叶子，超时 ${timeout}ms）`,
+            `${phaseLabel}：正在测速「${groupName}」（节点级，${testableNames.length} 个叶子，超时 ${timeout}ms）`,
           );
 
           const orderedNames = orderedMemberNamesByConnectivity(
             testableNames,
             scoreContext,
             groupName,
+            allGroupNameSet,
+          );
+          const orderedAllMembers = orderedMemberNamesByConnectivity(
+            allOrderableNames,
+            scoreContext,
+            groupName,
+            allGroupNameSet,
           );
           const earlyPicker =
             isAutoSelectGroupType(group.type) &&
             !hasDelayCheckManualOverride(groupName)
               ? createDelayTestEarlyPicker({
                   groupName,
-                  orderedNames,
+                  orderedNames: orderedAllMembers,
                   timeoutMs: timeout,
                   isCancelled: () => hasDelayCheckManualOverride(groupName),
+                  extraGroupNames: allGroupNameSet,
                 })
               : null;
           if (earlyPicker) earlyPickers.push(earlyPicker);
@@ -834,6 +851,7 @@ export const ProxyGroups = (props: Props) => {
               b.index,
               postTestScoreContext,
               groupName,
+              allGroupNameSet,
             ),
           );
 
@@ -841,9 +859,7 @@ export const ProxyGroups = (props: Props) => {
             orderTargets.push({
               name: groupName,
               type: group.type,
-              members: names.filter(
-                (n) => n && n !== "DIRECT" && n !== "REJECT",
-              ),
+              members: allOrderableNames,
             });
           }
 

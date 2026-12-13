@@ -132,6 +132,20 @@ pub async fn exit_lightweight_mode() -> bool {
     record_state_and_log(LightweightState::Exiting);
     WindowManager::show_main_window().await;
     let _ = cancel_light_weight_timer();
+    if handle::Handle::get_window().is_none() {
+        record_state_and_log(LightweightState::In);
+        refresh_lightweight_tray_state().await;
+        return false;
+    }
+    if Config::verge()
+        .await
+        .latest_arc()
+        .enable_auto_light_weight_mode
+        .unwrap_or(false)
+    {
+        setup_window_close_listener();
+        setup_webview_focus_listener();
+    }
     record_state_and_log(LightweightState::Normal);
     refresh_lightweight_tray_state().await;
     true

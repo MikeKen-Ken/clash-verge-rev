@@ -672,6 +672,14 @@ async fn merge_locked() -> Result<ConnectivitySyncResult, Error> {
         .await
         .map_err(Error::from)??;
 
+    if let Err(err) = crate::feat::download_proxy_pricing_webdav().await {
+        crate::logging!(
+            warn,
+            clash_verge_logging::Type::Service,
+            "[connectivity-sync] optional proxy pricing download skipped: {err}"
+        );
+    }
+
     Ok(ConnectivitySyncResult {
         device_count,
         proxy_count: local_merge.merged.len(),

@@ -11,6 +11,7 @@ import {
   importRuntimeYamlFromWebdav,
 } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
+import { reloadProxyPricingFromDisk } from "@/services/proxy-pricing";
 import {
   isHttpsWebdavUrl,
   isWebdavConfigured,
@@ -37,6 +38,7 @@ export const RuntimeYamlTransferActions = ({ onImported }: Props) => {
 
   const downloadRuntimeYaml = async () => {
     await importRuntimeYamlFromWebdav();
+    await reloadProxyPricingFromDisk();
     await onImported();
     showNotice.success("profiles.modals.runtimeTransfer.downloadSucceeded");
   };
