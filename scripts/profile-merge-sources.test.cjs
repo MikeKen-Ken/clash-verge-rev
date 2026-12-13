@@ -1248,3 +1248,43 @@ rules:
     "DIRECT",
   ]);
 });
+
+test("custom-clash-script preserves proxy-providers use backing without hijacking Auto or Google to DIRECT", () => {
+  const scriptCode = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${scriptCode}\nmain;`, { console });
+  const providerConfig = {
+    "proxy-providers": {
+      ProviderA: {
+        type: "http",
+        url: "https://example.com/sub.yaml",
+        path: "./providers/a.yaml",
+      },
+    },
+    "proxy-groups": [
+      { name: "🚀 节点选择", type: "select", use: ["ProviderA"] },
+      { name: "🎯 全球直连", type: "select", proxies: ["DIRECT"] },
+      { name: "🐟 漏网之鱼", type: "select", proxies: ["🚀 节点选择", "DIRECT"] },
+    ],
+    rules: ["MATCH,🐟 漏网之鱼"],
+  };
+  const out = clashMain(providerConfig);
+  const autoGroup = out["proxy-groups"].find((g) => g.name === "Auto");
+  const googleGroup = out["proxy-groups"].find((g) => g.name === "Google");
+  assert.ok(autoGroup, "Auto group must exist");
+  assert.deepEqual(Array.from(autoGroup.use ?? []), ["ProviderA"]);
+  assert.equal(
+    autoGroup.proxies,
+    undefined,
+    "Provider-backed Auto must not inject DIRECT at index 0",
+  );
+  assert.deepEqual(Array.from(googleGroup.use ?? []), ["ProviderA"]);
+  assert.equal(googleGroup.proxies, undefined);
+  assert.ok(
+    typeof googleGroup["exclude-filter"] === "string" &&
+      googleGroup["exclude-filter"].includes("🇭🇰"),
+    "Provider-backed Google group must attach unsupported-region exclude-filter",
+  );
+});
