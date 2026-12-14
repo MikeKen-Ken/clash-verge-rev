@@ -346,8 +346,17 @@ interface IProfileOption {
 
 interface RuntimeLanShareInfo {
   urls: string[];
+  lanUrls?: string[];
+  ipv6Urls?: string[];
   primaryUrl: string;
+  primaryIpv6Url?: string | null;
   ttlSecs: number;
+}
+
+interface WindowsFirewallState {
+  status: "allowed" | "not_configured" | "unsupported" | "unknown";
+  executablePath?: string | null;
+  detail?: string | null;
 }
 
 interface IProfilesConfig {

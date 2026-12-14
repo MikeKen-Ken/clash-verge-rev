@@ -155,6 +155,18 @@ export async function stopRuntimeConfigLanShare() {
   return invoke<void>("stop_runtime_config_lan_share");
 }
 
+export async function getWindowsFirewallStatus() {
+  return invoke<WindowsFirewallState>("get_windows_firewall_status");
+}
+
+export async function allowWindowsFirewall() {
+  return invoke<WindowsFirewallState>("allow_windows_firewall");
+}
+
+export async function removeWindowsFirewallRules() {
+  return invoke<WindowsFirewallState>("remove_windows_firewall_rules");
+}
+
 export async function getRuntimeExists() {
   return invoke<string[]>("get_runtime_exists");
 }

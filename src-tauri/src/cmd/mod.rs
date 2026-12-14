@@ -29,6 +29,7 @@ pub mod uwp;
 pub mod validate;
 pub mod verge;
 pub mod webdav;
+pub mod windows_firewall;
 
 // Re-export all command functions for backwards compatibility
 pub use app::*;
@@ -54,6 +55,7 @@ pub use uwp::*;
 pub use validate::*;
 pub use verge::*;
 pub use webdav::*;
+pub use windows_firewall::*;
 
 pub trait StringifyErr<T> {
     fn stringify_err(self) -> CmdResult<T>;
