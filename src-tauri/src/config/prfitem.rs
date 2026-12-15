@@ -320,12 +320,7 @@ impl PrfItem {
                     .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('-'))
                 {
                     let sub_info = v.to_str().unwrap_or("");
-                    extra = Some(PrfExtra {
-                        upload: help::parse_str(sub_info, "upload").unwrap_or(0),
-                        download: help::parse_str(sub_info, "download").unwrap_or(0),
-                        total: help::parse_str(sub_info, "total").unwrap_or(0),
-                        expire: help::parse_str(sub_info, "expire").unwrap_or(0),
-                    });
+                    extra = Some(parse_subscription_userinfo(sub_info));
                     break 'extra;
                 }
             }
@@ -597,4 +592,43 @@ impl PrfItem {
 #[allow(clippy::unnecessary_wraps)]
 const fn default_allow_auto_update() -> Option<bool> {
     Some(true)
+}
+
+fn parse_usage_u64(target: &str, key: &str) -> Option<u64> {
+    help::parse_str::<u64>(target, key).or_else(|| {
+        help::parse_str::<f64>(target, key)
+            .filter(|value| value.is_finite() && *value >= 0.0 && *value < u64::MAX as f64)
+            .map(|value| value as u64)
+    })
+}
+
+fn parse_subscription_userinfo(sub_info: &str) -> PrfExtra {
+    PrfExtra {
+        upload: parse_usage_u64(sub_info, "upload").unwrap_or(0),
+        download: parse_usage_u64(sub_info, "download").unwrap_or(0),
+        total: parse_usage_u64(sub_info, "total").unwrap_or(0),
+        expire: parse_usage_u64(sub_info, "expire").unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_subscription_userinfo;
+
+    #[test]
+    fn profile_parses_fractional_subscription_usage() {
+        let extra = parse_subscription_userinfo(
+            "upload=21679083060.1; download=5684389285.4; total=85899345920.9; expire=1800801383",
+        );
+        assert_eq!(extra.upload, 21_679_083_060);
+        assert_eq!(extra.download, 5_684_389_285);
+        assert_eq!(extra.total, 85_899_345_920);
+        assert_eq!(extra.expire, 1_800_801_383);
+
+        let negative = parse_subscription_userinfo("upload=-12.5; download=NaN; total=inf; expire=0");
+        assert_eq!(negative.upload, 0);
+        assert_eq!(negative.download, 0);
+        assert_eq!(negative.total, 0);
+        assert_eq!(negative.expire, 0);
+    }
 }

@@ -349,7 +349,7 @@ pub fn run() {
 
             if !has_visible_windows {
                 handle::Handle::global().set_activation_policy_regular();
-                let _ = WindowManager::show_main_window().await;
+                let _ = WindowManager::show_main_window_now().await;
             }
         }
 
@@ -373,37 +373,37 @@ pub fn run() {
         }
 
         pub fn handle_window_focus(focused: bool) {
+            // 在 AppKit 主事件线程严格同步保序注册/释放 Cmd+Q 与 Cmd+W，彻底消除跨线程竞态吞键
+            #[cfg(target_os = "macos")]
+            {
+                use crate::core::hotkey::SystemHotkey;
+                if focused {
+                    let _ = hotkey::Hotkey::global().register_system_hotkey(SystemHotkey::CmdQ);
+                    let _ = hotkey::Hotkey::global().register_system_hotkey(SystemHotkey::CmdW);
+                } else {
+                    let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdQ);
+                    let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdW);
+                }
+            }
+
+            if focused && let Some(window) = core::handle::Handle::get_window() {
+                crate::utils::window_manager::WindowManager::emit_window_visibility(&window, true);
+            }
+
             AsyncHandler::spawn(move || async move {
                 let is_enable_global_hotkey = Config::verge().await.data_arc().enable_global_hotkey.unwrap_or(true);
+                if is_enable_global_hotkey {
+                    return;
+                }
 
                 if focused {
-                    if let Some(window) = core::handle::Handle::get_window() {
-                        crate::utils::window_manager::WindowManager::emit_window_visibility(&window, true);
-                    }
-                    #[cfg(target_os = "macos")]
-                    {
-                        use crate::core::hotkey::SystemHotkey;
-                        let _ = hotkey::Hotkey::global()
-                            .register_system_hotkey(SystemHotkey::CmdQ)
-                            .await;
-                        let _ = hotkey::Hotkey::global()
-                            .register_system_hotkey(SystemHotkey::CmdW)
-                            .await;
-                    }
-                    if !is_enable_global_hotkey {
+                    if crate::utils::window_manager::WindowManager::is_main_window_focused() {
                         let _ = hotkey::Hotkey::global().init(false).await;
                     }
                     return;
                 }
 
-                #[cfg(target_os = "macos")]
-                {
-                    use crate::core::hotkey::SystemHotkey;
-                    let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdQ);
-                    let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdW);
-                }
-
-                if !is_enable_global_hotkey {
+                if !crate::utils::window_manager::WindowManager::is_main_window_focused() {
                     let _ = hotkey::Hotkey::global().reset();
                 }
             });
@@ -412,11 +412,11 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         pub fn handle_window_destroyed() {
             use crate::core::hotkey::SystemHotkey;
+            let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdQ);
+            let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdW);
             AsyncHandler::spawn(move || async move {
-                let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdQ);
-                let _ = hotkey::Hotkey::global().unregister_system_hotkey(SystemHotkey::CmdW);
                 let is_enable_global_hotkey = Config::verge().await.data_arc().enable_global_hotkey.unwrap_or(true);
-                if !is_enable_global_hotkey {
+                if !is_enable_global_hotkey && !crate::utils::window_manager::WindowManager::is_main_window_focused() {
                     let _ = hotkey::Hotkey::global().reset();
                 }
             });
@@ -449,8 +449,6 @@ pub fn run() {
                 return;
             }
             event_handlers::handle_ready_resumed(app_handle);
-            #[cfg(not(windows))]
-            module::network_recovery::recover_after_resume();
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {

@@ -148,3 +148,37 @@ test("ignored versions and session-prompt deduplication work as expected", () =>
     true,
   );
 });
+
+test("resolvePlatformKeysForTarget uses compiled arch on macOS and refuses cross-arch fallback", () => {
+  const { resolvePlatformKeysForTarget } = createLoader({
+    "@tauri-apps/api/app": { getVersion: async () => "2.4.6" },
+    "@tauri-apps/plugin-http": { fetch: async () => ({ ok: false, status: 500 }) },
+    "@/services/cmds": { openWebUrl: async () => {} },
+    "@/services/update": {
+      ensureSemver: (v) => v,
+      extractSemver: (v) => v,
+      shouldOfferForkUpdate: () => false,
+    },
+    "@root/package.json": { version: "2.4.6" },
+  })("src/services/fork-update.ts");
+
+  const frozenAppleSiliconWkWebViewUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+  assert.deepEqual(
+    Array.from(
+      resolvePlatformKeysForTarget("darwin", "arm64", frozenAppleSiliconWkWebViewUa),
+    ),
+    ["darwin-aarch64", "darwin-arm64", "darwin"],
+  );
+  assert.deepEqual(
+    Array.from(
+      resolvePlatformKeysForTarget("darwin", "x64", frozenAppleSiliconWkWebViewUa),
+    ),
+    ["darwin-x86_64", "darwin-intel"],
+  );
+  assert.deepEqual(
+    Array.from(resolvePlatformKeysForTarget("win32", "x64", "")),
+    ["windows-x86_64", "win64", "windows-x86", "windows-i686"],
+  );
+});

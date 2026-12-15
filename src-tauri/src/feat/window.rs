@@ -21,7 +21,9 @@ pub async fn open_or_close_dashboard() {
 
 /// Internal implementation for opening/closing dashboard
 async fn open_or_close_dashboard_internal() {
-    let _ = lightweight::exit_lightweight_mode().await;
+    if lightweight::exit_lightweight_mode().await {
+        return;
+    }
     let result = WindowManager::toggle_main_window().await;
     logging!(info, Type::Window, "Window toggle result: {result:?}");
 }

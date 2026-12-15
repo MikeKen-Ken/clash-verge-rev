@@ -122,12 +122,68 @@ fn process_rows() -> Vec<(u32, u32, std::string::String)> {
     rows
 }
 
+#[cfg(windows)]
 fn wide_exe(buf: &[u16]) -> std::string::String {
     let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
     std::string::String::from_utf16_lossy(&buf[..end])
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", test))]
+fn parse_unix_ps_rows(output: &str) -> Vec<(u32, u32, std::string::String)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let pid = parts.next()?.parse::<u32>().ok()?;
+            let ppid = parts.next()?.parse::<u32>().ok()?;
+            let rest = trimmed
+                .split_once(char::is_whitespace)?
+                .1
+                .trim_start()
+                .split_once(char::is_whitespace)?
+                .1
+                .trim();
+            if rest.is_empty() {
+                return None;
+            }
+            Some((pid, ppid, rest.to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_lsof_pids(output: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        if let Some(raw_pid) = line.trim().strip_prefix('p')
+            && let Ok(pid) = raw_pid.parse::<u32>()
+        {
+            push_pid(&mut pids, pid);
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "macos")]
+fn process_rows() -> Vec<(u32, u32, std::string::String)> {
+    // Pass `-ww` so Darwin BSD `ps` never truncates long bundle paths at 79 columns when piped.
+    let Ok(output) = std::process::Command::new("/bin/ps")
+        .args(["-axwwo", "pid=,ppid=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_unix_ps_rows(&std::string::String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn process_rows() -> Vec<(u32, u32, std::string::String)> {
     Vec::new()
 }
@@ -199,7 +255,22 @@ fn listener_pids(port: u16) -> Vec<u32> {
     pids
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn listener_pids(port: u16) -> Vec<u32> {
+    let port_spec = format!("-iTCP:{port}");
+    for lsof_bin in ["/usr/sbin/lsof", "/usr/bin/lsof", "lsof"] {
+        if let Ok(output) = std::process::Command::new(lsof_bin)
+            .args(["-nP", &port_spec, "-sTCP:LISTEN", "-Fp"])
+            .output()
+            && output.status.success()
+        {
+            return parse_lsof_pids(&std::string::String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn listener_pids(port: u16) -> Vec<u32> {
     let _ = port;
     Vec::new()
@@ -213,7 +284,15 @@ fn is_app_process(pid: u32) -> bool {
     exe_is_ui(&path)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn is_app_process(pid: u32) -> bool {
+    process_rows()
+        .into_iter()
+        .find(|(row_pid, _, _)| *row_pid == pid)
+        .is_some_and(|(_, _, comm)| exe_is_ui(&comm))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn is_app_process(pid: u32) -> bool {
     let _ = pid;
     false
@@ -283,7 +362,34 @@ fn last_error() -> u32 {
     unsafe { GetLastError() }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn terminate_pid(pid: u32) -> bool {
+    use tauri_plugin_clash_verge_sysinfo::libc::{ESRCH, SIGKILL, SIGTERM, kill};
+
+    let Ok(raw_pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if raw_pid <= 1 {
+        return false;
+    }
+
+    let term_res = unsafe { kill(raw_pid, SIGTERM) };
+    if term_res != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(ESRCH);
+    }
+
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if unsafe { kill(raw_pid, 0) } != 0 {
+            return true;
+        }
+    }
+
+    let kill_res = unsafe { kill(raw_pid, SIGKILL) };
+    kill_res == 0 || std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn terminate_pid(pid: u32) -> bool {
     let _ = pid;
     false
@@ -311,15 +417,38 @@ mod tests {
 
         assert!(exe_is_ui("rocketx.exe"));
         assert!(exe_is_ui(r"C:\Program Files\RocketX\rocketx.exe"));
+        assert!(exe_is_ui("/Applications/RocketX.app/Contents/MacOS/rocketx"));
         assert!(exe_is_ui("clash-verge.exe"));
         assert!(exe_is_ui(r"C:\Program Files\Clash Verge\clash-verge.exe"));
         assert!(!exe_is_ui("clash-verge-service.exe"));
+        assert!(!exe_is_ui("/Library/PrivilegedHelperTools/clash-verge-service"));
         assert!(!exe_is_ui(r"C:\Program Files\Clash Verge\clash-verge-service.exe"));
         assert!(!exe_is_ui("verge-mihomo-custom.exe"));
         assert!(exe_is_sidecar("verge-mihomo-custom.exe"));
+        assert!(exe_is_sidecar("/Applications/RocketX.app/Contents/MacOS/verge-mihomo-custom"));
         assert!(exe_is_sidecar("mihomo.exe"));
         assert!(!exe_is_sidecar("rocketx.exe"));
         assert!(!exe_is_sidecar("clash-verge.exe"));
         assert!(!exe_is_sidecar("msedgewebview2.exe"));
+    }
+
+    #[test]
+    fn parses_unix_ps_and_lsof_outputs() {
+        use super::{parse_lsof_pids, parse_unix_ps_rows};
+
+        let ps_sample = "\
+  101     1 /Library/PrivilegedHelperTools/io.github.clash-verge-rev.clash-verge-rev.service.bundle/Contents/MacOS/clash-verge-service
+  522   101 /Applications/RocketX.app/Contents/MacOS/verge-mihomo-custom
+  889     1 /Applications/RocketX.app/Contents/MacOS/rocketx
+";
+        let rows = parse_unix_ps_rows(ps_sample);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].0, 522);
+        assert_eq!(rows[1].1, 101);
+        assert!(super::parent_is_service(rows[1].1, &rows));
+        assert!(super::exe_is_ui(&rows[2].2));
+
+        let lsof_sample = "p889\nf12\np889\np912\n";
+        assert_eq!(parse_lsof_pids(lsof_sample), vec![889, 912]);
     }
 }

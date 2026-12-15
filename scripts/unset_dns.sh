@@ -1,4 +1,37 @@
 #!/bin/bash
+
+[ ! -f .original_dns.txt ] && exit 0
+
+function is_valid_ipv4() {
+    local ip=$1
+    local IFS='.'
+    local -a octets
+
+    [[ ! $ip =~ ^([0-9]+\.){3}[0-9]+$ ]] && return 1
+    read -r -a octets <<<"$ip"
+    [ "${#octets[@]}" -ne 4 ] && return 1
+
+    for octet in "${octets[@]}"; do
+        if ! [[ "$octet" =~ ^[0-9]+$ ]] || ((octet < 0 || octet > 255)); then
+            return 1
+        fi
+    done
+    return 0
+}
+
+function is_valid_ipv6() {
+    local ip=$1
+    if [[ ! $ip =~ ^([0-9a-fA-F]{0,4}:){1,7}[0-9a-fA-F]{0,4}$ ]] &&
+        [[ ! $ip =~ ^(([0-9a-fA-F]{0,4}:){0,7}:|(:[0-9a-fA-F]{0,4}:){0,6}:[0-9a-fA-F]{0,4})$ ]]; then
+        return 1
+    fi
+    return 0
+}
+
+function is_valid_ip() {
+    is_valid_ipv4 "$1" || is_valid_ipv6 "$1"
+}
+
 function find_hardware_port_by_dev() {
     local target_dev=$1
     [ -z "$target_dev" ] && return 0
@@ -43,14 +76,28 @@ function resolve_hardware_port() {
     ')
 }
 
-hardware_port=$(resolve_hardware_port)
+saved_port=""
+dns_args=()
+while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    if [[ "$line" == "# hardware_port="* ]]; then
+        saved_port=${line#\# hardware_port=}
+        continue
+    fi
+    line=$(echo "$line" | tr -d '[:space:]')
+    [ -z "$line" ] && continue
+    if [ "$line" = "empty" ] || is_valid_ip "$line"; then
+        dns_args+=("$line")
+    fi
+done <.original_dns.txt
+
+hardware_port="$saved_port"
 if [ -z "$hardware_port" ]; then
-    rm -f .original_dns.txt
-    exit 0
+    hardware_port=$(resolve_hardware_port)
 fi
 
-if [ -f .original_dns.txt ]; then
-    original_dns=$(cat .original_dns.txt)
-    networksetup -setdnsservers "$hardware_port" $original_dns
-    rm -f .original_dns.txt
+if [ -n "$hardware_port" ] && [ "${#dns_args[@]}" -gt 0 ]; then
+    networksetup -setdnsservers "$hardware_port" "${dns_args[@]}"
 fi
+
+rm -f .original_dns.txt

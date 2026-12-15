@@ -74,6 +74,8 @@ export const mergeClosedConnectionsByHost = (
   });
 };
 
+export type ConnectionNetworkFilter = "all" | "tcp" | "udp";
+
 export interface FilterConnectionsInput {
   connections:
     | {
@@ -88,6 +90,7 @@ export interface FilterConnectionsInput {
   mergeByDomain: boolean;
   isTableLayout: boolean;
   hasSearchQuery: boolean;
+  networkFilter?: ConnectionNetworkFilter;
 }
 
 /** 表格默认路径直接复用快照数组，避免每秒 filter/clone/sort */
@@ -100,8 +103,10 @@ export const filterConnectionsForDisplay = ({
   mergeByDomain,
   isTableLayout,
   hasSearchQuery,
+  networkFilter = "all",
 }: FilterConnectionsInput): IConnectionsItem[] => {
   const orderFunc = orderFunctionMap[orderKey];
+  const hasNetworkFilter = networkFilter !== "all";
   const conns =
     connectionsType === "active"
       ? (connections?.activeConnections ?? [])
@@ -116,21 +121,30 @@ export const filterConnectionsForDisplay = ({
   if (
     isTableLayout &&
     !hasSearchQuery &&
+    !hasNetworkFilter &&
     !(connectionsType === "closed" && mergeByDomain)
   ) {
     return visibleConns;
   }
 
-  let matchConns = hasSearchQuery
-    ? visibleConns.filter((conn) => {
-        const { host, destinationIP, process } = conn.metadata;
-        return (
-          match(host || "") ||
-          match(destinationIP || "") ||
-          match(process || "")
-        );
-      })
-    : visibleConns;
+  let matchConns =
+    hasSearchQuery || hasNetworkFilter
+      ? visibleConns.filter((conn) => {
+          const { host, destinationIP, process, network } = conn.metadata ?? {};
+          if (
+            hasNetworkFilter &&
+            (network || "").toLowerCase() !== networkFilter
+          ) {
+            return false;
+          }
+          if (!hasSearchQuery) return true;
+          return (
+            match(host || "") ||
+            match(destinationIP || "") ||
+            match(process || "")
+          );
+        })
+      : visibleConns;
 
   if (!isTableLayout && orderFunc) matchConns = orderFunc([...matchConns]);
 

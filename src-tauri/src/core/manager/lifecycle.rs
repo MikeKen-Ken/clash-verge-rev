@@ -27,6 +27,9 @@ impl CoreManager {
             RunningMode::NotRunning | RunningMode::Sidecar => self.start_core_by_sidecar().await,
         }?;
 
+        #[cfg(target_os = "macos")]
+        crate::utils::resolve::dns::sync_public_dns_for_applied_runtime().await;
+
         // A freshly started core has no pins of its own beyond the core cache file
         // (and only when `store-selected` is on). Put the profile's saved pins back.
         Self::schedule_apply_profile_selected_to_core();
@@ -63,14 +66,19 @@ impl CoreManager {
             self.after_core_process();
         }
 
-        match *self.get_running_mode() {
+        let stop_res = match *self.get_running_mode() {
             RunningMode::Service => self.stop_core_by_service().await,
             RunningMode::Sidecar => {
                 self.stop_core_by_sidecar();
                 Ok(())
             }
             RunningMode::NotRunning => Ok(()),
-        }
+        };
+
+        #[cfg(target_os = "macos")]
+        crate::utils::resolve::dns::restore_public_dns().await;
+
+        stop_res
     }
 
     pub async fn restart_core(&self) -> Result<()> {

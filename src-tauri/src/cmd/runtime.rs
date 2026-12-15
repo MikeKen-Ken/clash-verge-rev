@@ -190,6 +190,8 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
     }
 
     if hot_only {
+        #[cfg(target_os = "macos")]
+        let touches_tun = payload.contains_key("tun");
         // 热路径：PATCH 核心运行配置，避免 `reload_config` 触发全部 proxy-group 重跑健康检测
         let json = match serde_json::to_value(serde_yaml_ng::Value::Mapping(payload)) {
             Ok(value) => value,
@@ -201,6 +203,10 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
         match handle::Handle::mihomo().await.patch_base_config(&json).await {
             Ok(()) => {
                 Config::runtime().await.apply();
+                #[cfg(target_os = "macos")]
+                if touches_tun {
+                    crate::utils::resolve::dns::sync_public_dns_for_applied_runtime().await;
+                }
                 Config::generate_file(ConfigType::Run).await.stringify_err()?;
                 handle::Handle::refresh_clash_config_only();
                 handle::Handle::notice_message("runtime_config::updated", "运行时配置已更新");

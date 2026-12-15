@@ -36,11 +36,13 @@ import { LanDevicesGrid } from "@/components/connection/lan-devices-grid";
 import {
   CONNECTION_ORDER_OPTIONS,
   filterConnectionsForDisplay,
+  type ConnectionNetworkFilter,
   type ConnectionOrderKey,
 } from "@/components/connection/filter-connections";
 import {
   useConnectionData,
 } from "@/hooks/use-connection-data";
+import { usePageSearch } from "@/hooks/use-page-search";
 import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
 import {
   CLOSED_CONNECTIONS_LIMITS,
@@ -71,13 +73,16 @@ import { useSessionRules } from "@/features/session-rules/use-session-rules";
 
 type OrderKey = ConnectionOrderKey;
 
+let savedNetworkFilter: ConnectionNetworkFilter = "all";
+
 const DEFAULT_LAN_SILENT_THRESHOLD_SECONDS = 60;
 
 const ConnectionsPage = () => {
   const { t } = useTranslation();
-  const [match, setMatch] = useState<(input: string) => boolean>(
-    () => () => true,
-  );
+  const { searchState, hasSearchQuery, match, onSearch } =
+    usePageSearch("connections");
+  const [networkFilter, setNetworkFilter] =
+    useState<ConnectionNetworkFilter>(savedNetworkFilter);
   const [curOrderOpt, setCurOrderOpt] = useState<OrderKey>("default");
   const [connectionsType, setConnectionsType] = useState<"active" | "closed">(
     "active",
@@ -134,8 +139,6 @@ const ConnectionsPage = () => {
     [],
   );
 
-  const [hasSearchQuery, setHasSearchQuery] = useState(false);
-
   const [filterConn] = useMemo(
     () => [
       filterConnectionsForDisplay({
@@ -147,6 +150,7 @@ const ConnectionsPage = () => {
         mergeByDomain,
         isTableLayout,
         hasSearchQuery,
+        networkFilter,
       }),
     ],
     [
@@ -158,6 +162,7 @@ const ConnectionsPage = () => {
       blockedLanIpSet,
       isTableLayout,
       hasSearchQuery,
+      networkFilter,
     ],
   );
 
@@ -374,14 +379,6 @@ const ConnectionsPage = () => {
   const handleShowDetail = useCallback((detail: IConnectionsItem) => {
     detailRef.current?.open(detail, connectionsType === "closed");
   }, [connectionsType]);
-
-  const handleSearch = useCallback(
-    (nextMatch: (input: string) => boolean, state?: { text: string }) => {
-      setMatch(() => nextMatch);
-      setHasSearchQuery(Boolean(state?.text));
-    },
-    [],
-  );
 
   const handleCloseMenuClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
     setCloseMenuAnchor(event.currentTarget);
@@ -733,6 +730,27 @@ const ConnectionsPage = () => {
             </Button>
           </Box>
         )}
+        {!isDevicesView && (
+          <BaseStyledSelect
+            value={networkFilter}
+            onChange={(e) => {
+              const next = e.target.value as ConnectionNetworkFilter;
+              savedNetworkFilter = next;
+              setNetworkFilter(next);
+            }}
+            sx={{ width: 82, flexShrink: 0 }}
+          >
+            <MenuItem value="all">
+              <span style={{ fontSize: 14 }}>All</span>
+            </MenuItem>
+            <MenuItem value="tcp">
+              <span style={{ fontSize: 14 }}>TCP</span>
+            </MenuItem>
+            <MenuItem value="udp">
+              <span style={{ fontSize: 14 }}>UDP</span>
+            </MenuItem>
+          </BaseStyledSelect>
+        )}
         <Box
           sx={{
             flex: "1 1 140px",
@@ -745,7 +763,13 @@ const ConnectionsPage = () => {
             },
           }}
         >
-          <BaseSearchBox onSearch={handleSearch} />
+          <BaseSearchBox
+            defaultValue={searchState.text}
+            matchCase={searchState.matchCase}
+            matchWholeWord={searchState.matchWholeWord}
+            useRegularExpression={searchState.useRegularExpression}
+            onSearch={onSearch}
+          />
         </Box>
       </Box>
 

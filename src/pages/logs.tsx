@@ -8,7 +8,7 @@ import { Box, Button, IconButton, MenuItem } from "@mui/material";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useLockFn } from "ahooks";
 import dayjs from "dayjs";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 
@@ -17,11 +17,11 @@ import {
   BasePage,
   BaseSearchBox,
   BaseStyledSelect,
-  type SearchState,
 } from "@/components/base";
 import LogItem from "@/components/log/log-item";
 import { useClash } from "@/hooks/use-clash";
 import { useClashLog } from "@/hooks/use-clash-log";
+import { usePageSearch } from "@/hooks/use-page-search";
 import { useLogDataContext } from "@/providers/log-data-context";
 import { exportTextFile, patchRuntimeConfig } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
@@ -61,8 +61,7 @@ const LogPage = () => {
   const logOrder = clashLog.logOrder ?? "asc";
   const isDescending = logOrder === "desc";
 
-  const [match, setMatch] = useState(() => (_: string) => true);
-  const [searchState, setSearchState] = useState<SearchState>();
+  const { searchState, match, onSearch } = usePageSearch("logs");
   const {
     response: { data: logData, error: logSubscriptionError },
     refreshGetClashLog,
@@ -76,9 +75,8 @@ const LogPage = () => {
     // Server-side filtering handles level filtering via query parameters
     // We only need to apply search filtering here
     return logData.filter((data) => {
-      // 构建完整的搜索文本，包含时间、类型和内容
-      const searchText =
-        `${data.time || ""} ${data.type} ${data.payload}`.toLowerCase();
+      // 构建完整的搜索文本（含时间、类型、进程名和内容；由 compileStringMatcher 统一处理大小写）
+      const searchText = `${data.time || ""} ${data.type} ${data.processName || ""} ${data.payload}`;
 
       const matchesSearch = match(searchText);
 
@@ -264,10 +262,11 @@ const LogPage = () => {
           <MenuItem value="err">{t("shared.filters.logLevels.error")}</MenuItem>
         </BaseStyledSelect>
         <BaseSearchBox
-          onSearch={(matcher, state) => {
-            setMatch(() => matcher);
-            setSearchState(state);
-          }}
+          defaultValue={searchState.text}
+          matchCase={searchState.matchCase}
+          matchWholeWord={searchState.matchWholeWord}
+          useRegularExpression={searchState.useRegularExpression}
+          onSearch={onSearch}
         />
       </Box>
 

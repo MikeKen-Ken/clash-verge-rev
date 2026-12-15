@@ -1,0 +1,9 @@
+{
+  "identifier": "desktop-macos-capability",
+  "description": "permissions for desktop macOS applications",
+  "windows": ["main"],
+  "permissions": [
+    "core:webview:allow-create-webview",
+    "core:webview:allow-create-webview-window"
+  ]
+}

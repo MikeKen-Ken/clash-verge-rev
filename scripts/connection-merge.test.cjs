@@ -127,3 +127,70 @@ test("default closed connections limit is 2000 and unchanged snapshots retain cl
   const next = merge({ connections: [connection(2)] }, closed);
   assert.equal(next.closedConnections, closed.closedConnections);
 });
+
+test("filterConnectionsForDisplay preserves zero-copy table fast path and filters TCP/UDP case-insensitively", () => {
+  const { filterConnectionsForDisplay } = createLoader({})(
+    "src/components/connection/filter-connections.ts",
+  );
+  const tcpConn = {
+    ...connection(1),
+    upload: 100,
+    download: 200,
+    metadata: { ...connection(1).metadata, host: "example.com", network: "tcp" },
+  };
+  const udpConn = {
+    ...connection(2),
+    upload: 300,
+    download: 400,
+    metadata: { ...connection(2).metadata, host: "example.com", network: "UDP" },
+  };
+  const activeList = [tcpConn, udpConn];
+  const snapshot = {
+    activeConnections: activeList,
+    closedConnections: [tcpConn, udpConn],
+  };
+
+  // Default `networkFilter = "all"` on table layout without search must return the exact array reference.
+  const fastPath = filterConnectionsForDisplay({
+    connections: snapshot,
+    connectionsType: "active",
+    blockedLanIpSet: new Set(),
+    match: () => true,
+    orderKey: "default",
+    mergeByDomain: false,
+    isTableLayout: true,
+    hasSearchQuery: false,
+  });
+  assert.equal(fastPath, activeList);
+
+  const onlyUdp = filterConnectionsForDisplay({
+    connections: snapshot,
+    connectionsType: "active",
+    blockedLanIpSet: new Set(),
+    match: () => true,
+    orderKey: "default",
+    mergeByDomain: false,
+    isTableLayout: true,
+    hasSearchQuery: false,
+    networkFilter: "udp",
+  });
+  assert.deepEqual(
+    onlyUdp.map((c) => c.id),
+    ["2"],
+  );
+
+  // Protocol filter runs before mergeByDomain on closed connections.
+  const mergedUdpClosed = filterConnectionsForDisplay({
+    connections: snapshot,
+    connectionsType: "closed",
+    blockedLanIpSet: new Set(),
+    match: () => true,
+    orderKey: "default",
+    mergeByDomain: true,
+    isTableLayout: true,
+    hasSearchQuery: false,
+    networkFilter: "udp",
+  });
+  assert.equal(mergedUdpClosed.length, 1);
+  assert.equal(mergedUdpClosed[0].download, 400);
+});

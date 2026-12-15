@@ -100,13 +100,17 @@ impl WindowManager {
         app_handle.get_webview_window("main")
     }
 
-    /// 智能显示主窗口
+    /// 智能显示主窗口（带防抖，用于托盘连击/快捷键）
     pub async fn show_main_window() -> WindowOperationResult {
         // 防抖检查
         if !should_handle_window_operation() {
             return WindowOperationResult::NoAction;
         }
+        Self::show_main_window_now().await
+    }
 
+    /// 立即显示主窗口（不走托盘防抖，用于 macOS Dock Reopen 等显式系统唤醒）
+    pub async fn show_main_window_now() -> WindowOperationResult {
         logging!(info, Type::Window, "开始智能显示主窗口");
         logging!(debug, Type::Window, "{}", Self::get_window_status_info());
 
@@ -227,6 +231,13 @@ impl WindowManager {
 
         let mut operations_successful = true;
 
+        // macOS 必须先从 Accessory 切回 Regular 激活策略，之后 show / set_focus 才能将窗口提到前台焦点
+        #[cfg(target_os = "macos")]
+        {
+            logging!(info, Type::Window, "应用 macOS 特定的激活策略");
+            handle::Handle::global().set_activation_policy_regular();
+        }
+
         // 1. 如果窗口最小化，先取消最小化
         if window.is_minimized().unwrap_or(false) {
             logging!(info, Type::Window, "窗口已最小化，正在取消最小化");
@@ -251,13 +262,7 @@ impl WindowManager {
             operations_successful = false;
         }
 
-        // 4. 平台特定的激活策略
-        #[cfg(target_os = "macos")]
-        {
-            logging!(info, Type::Window, "应用 macOS 特定的激活策略");
-            handle::Handle::global().set_activation_policy_regular();
-        }
-
+        // 4. Windows 平台特定的置顶激活辅助
         #[cfg(target_os = "windows")]
         {
             // Windows 尝试额外的激活方法
@@ -329,6 +334,15 @@ impl WindowManager {
                 return false;
             }
 
+            if crate::config::Config::verge()
+                .await
+                .latest_arc()
+                .enable_auto_light_weight_mode
+                .unwrap_or(false)
+            {
+                crate::module::lightweight::rebind_window_listeners();
+            }
+
             true
         })
     }
@@ -342,6 +356,7 @@ impl WindowManager {
             crate::process::AsyncHandler::spawn(|| async {
                 let _ = handle::Handle::mihomo().await.clear_all_ws_connections().await;
             });
+            crate::module::lightweight::note_window_destroyed();
             let _ = window.destroy();
             crate::module::window_liveness::note_window_destroyed();
             logging!(info, Type::Window, "窗口已摧毁");

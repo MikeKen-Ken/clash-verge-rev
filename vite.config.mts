@@ -146,6 +146,27 @@ const chunkRules: ChunkRule[] = [
       !!pkg && LARGE_VENDOR_MATCHERS.some((keyword) => pkg.includes(keyword)),
   },
 ];
+const normalizeTargetPlatform = (rawPlatform: string | undefined): string => {
+  const lower = (rawPlatform || "").toLowerCase();
+  if (lower === "macos" || lower === "darwin") return "darwin";
+  if (lower === "windows" || lower === "win32") return "win32";
+  if (lower === "linux") return "linux";
+  return lower || process.platform;
+};
+
+const normalizeTargetArch = (rawArch: string | undefined): string => {
+  const lower = (rawArch || "").toLowerCase();
+  if (lower === "aarch64" || lower === "arm64") return "arm64";
+  if (lower === "x86_64" || lower === "amd64" || lower === "x64") return "x64";
+  if (lower === "i686" || lower === "x86" || lower === "ia32") return "ia32";
+  return lower || process.arch;
+};
+
+const RESOLVED_OS_PLATFORM = normalizeTargetPlatform(
+  process.env.TAURI_ENV_PLATFORM,
+);
+const RESOLVED_OS_ARCH = normalizeTargetArch(process.env.TAURI_ENV_ARCH);
+
 export default defineConfig({
   root: "src",
   server: { port: 3000 },
@@ -206,6 +227,7 @@ export default defineConfig({
     },
   },
   define: {
-    OS_PLATFORM: `"${process.platform}"`,
+    OS_PLATFORM: JSON.stringify(RESOLVED_OS_PLATFORM),
+    OS_ARCH: JSON.stringify(RESOLVED_OS_ARCH),
   },
 });

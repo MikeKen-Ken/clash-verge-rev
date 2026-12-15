@@ -261,6 +261,8 @@ impl CoreManager {
             Ok(()) => {
                 Self::apply_profile_selected_to_core().await;
                 Config::runtime().await.apply();
+                #[cfg(target_os = "macos")]
+                crate::utils::resolve::dns::sync_public_dns_for_applied_runtime().await;
                 logging!(info, Type::Core, "Configuration applied");
                 Ok(())
             }

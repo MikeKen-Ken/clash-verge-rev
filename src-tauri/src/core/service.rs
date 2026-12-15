@@ -512,9 +512,21 @@ pub fn is_service_registered() -> bool {
         };
         is_registered("clash_verge_service") || is_registered("clash-verge-service")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        true
+        Path::new("/Library/LaunchDaemons/io.github.clash-verge-rev.clash-verge-rev.service.plist").exists()
+            || Path::new(
+                "/Library/PrivilegedHelperTools/io.github.clash-verge-rev.clash-verge-rev.service.bundle",
+            )
+            .exists()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/etc/systemd/system/clash-verge-service.service").exists()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        false
     }
 }
 

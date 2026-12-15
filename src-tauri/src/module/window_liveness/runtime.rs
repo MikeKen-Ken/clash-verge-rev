@@ -28,12 +28,20 @@ fn monotonic_ms() -> u64 {
     BASE.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 static STATE: Mutex<WindowLiveness> = Mutex::new(WindowLiveness::new());
 static STARTED: AtomicBool = AtomicBool::new(false);
 static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
 /// The session was locked, or the watcher missed a stretch of time.
 static AWAY_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_WALL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SUPPRESS_LOG_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 static MAIN_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -90,7 +98,7 @@ pub fn note_window_created(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-pub fn note_window_created(_window: &tauri::WebviewWindow) {}
+pub const fn note_window_created(_window: &tauri::WebviewWindow) {}
 
 #[cfg(windows)]
 pub fn note_window_destroyed() {
@@ -98,7 +106,7 @@ pub fn note_window_destroyed() {
 }
 
 #[cfg(not(windows))]
-pub fn note_window_destroyed() {}
+pub const fn note_window_destroyed() {}
 
 pub fn should_yield_to_next_instance() -> bool {
     let on_screen = window_on_screen();
@@ -112,9 +120,14 @@ fn tick() {
     let now_ms = monotonic_ms();
 
     // A long gap between two ticks means this thread (and the machine) was
-    // suspended, even if no power notification reached us.
+    // suspended, even if no power notification reached us. On macOS, `Instant`
+    // (`CLOCK_UPTIME_RAW`) pauses while asleep, so compare wall-clock elapsed too.
     let last_tick_ms = LAST_TICK_MS.swap(now_ms, Ordering::AcqRel);
-    if last_tick_ms != 0 && now_ms.saturating_sub(last_tick_ms) >= TICK_GAP_MS {
+    let now_wall_ms = wall_ms();
+    let last_wall_ms = LAST_WALL_MS.swap(now_wall_ms, Ordering::AcqRel);
+    let suspended_gap = (last_tick_ms != 0 && now_ms.saturating_sub(last_tick_ms) >= TICK_GAP_MS)
+        || (last_wall_ms != 0 && now_wall_ms.saturating_sub(last_wall_ms) >= TICK_GAP_MS);
+    if suspended_gap {
         AWAY_PENDING.store(true, Ordering::Release);
     }
 
@@ -136,6 +149,8 @@ fn tick() {
         crate::module::network_recovery::recover_after_resume();
     } else if AWAY_PENDING.swap(false, Ordering::AcqRel) {
         STATE.lock().note_resume(now_ms, on_screen);
+        #[cfg(not(windows))]
+        crate::module::network_recovery::recover_after_resume();
     }
 
     let gate = LivenessGate {
@@ -283,6 +298,9 @@ fn hard_restart() {
     record_hard_restart();
     handle::Handle::global().set_is_exiting();
     server::shutdown_embedded_server();
+    if let Some(child) = crate::core::CoreManager::global().take_child_sidecar() {
+        let _ = child.kill();
+    }
     std::process::exit(0);
 }
 
@@ -312,12 +330,27 @@ fn record_hard_restart() {
     let _ = std::fs::write(restart_stamp_path(), now.to_string());
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_bundle_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    let ext = bundle_dir.extension()?.to_str()?;
+    ext.eq_ignore_ascii_case("app").then(|| bundle_dir.to_path_buf())
+}
+
 fn spawn_delayed_relaunch() -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.to_string_lossy().to_string();
+    let exe_path = std::env::current_exe()?;
+    let exe = exe_path.to_string_lossy().to_string();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = format!("ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"", exe.replace('"', ""));
         std::process::Command::new("cmd")
@@ -328,7 +361,26 @@ fn spawn_delayed_relaunch() -> std::io::Result<()> {
             .stderr(std::process::Stdio::null())
             .spawn()?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(bundle_path) = macos_app_bundle_path(&exe_path) {
+            let bundle = bundle_path.to_string_lossy().to_string();
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 2; exec /usr/bin/open -n -a \"$1\"", "sh", bundle.as_str()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 2; exec \"$1\"", "sh", exe.as_str()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         std::process::Command::new("sh")
             .args(["-c", "sleep 2; exec \"$1\"", "sh", exe.as_str()])
@@ -459,8 +511,23 @@ fn ui_thread_responsive() -> Option<bool> {
 }
 
 #[cfg(not(windows))]
-fn ui_thread_responsive() -> Option<bool> {
+const fn ui_thread_responsive() -> Option<bool> {
     None
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::macos_app_bundle_path;
+    use std::path::Path;
+
+    #[test]
+    fn extracts_macos_app_bundle_from_inner_executable() {
+        assert_eq!(
+            macos_app_bundle_path(Path::new("/Applications/RocketX.app/Contents/MacOS/rocketx")),
+            Some(Path::new("/Applications/RocketX.app").to_path_buf())
+        );
+        assert_eq!(macos_app_bundle_path(Path::new("/usr/local/bin/rocketx")), None);
+    }
 }
 
 #[cfg(all(test, windows))]

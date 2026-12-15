@@ -12,9 +12,10 @@ type Platform =
   | "netbsd";
 
 /**
- * defines in `vite.config.ts`
+ * defines in `vite.config.mts`
  */
 declare const OS_PLATFORM: Platform;
+declare const OS_ARCH: string;
 
 /**
  * Some interface for clash api

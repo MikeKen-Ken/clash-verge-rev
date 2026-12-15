@@ -215,11 +215,11 @@ impl Hotkey {
     }
 
     #[cfg(target_os = "macos")]
-    /// Register a system hotkey using enum
-    pub async fn register_system_hotkey(&self, hotkey: SystemHotkey) -> Result<()> {
+    /// Synchronously register a system hotkey on the calling event-loop thread
+    pub fn register_system_hotkey(&self, hotkey: SystemHotkey) -> Result<()> {
         let hotkey_str = hotkey.to_string();
         let function = hotkey.function();
-        self.register_hotkey_with_function(&hotkey_str, function).await
+        self.register_hotkey_with_function_sync(&hotkey_str, function)
     }
 
     #[cfg(target_os = "macos")]
@@ -232,6 +232,10 @@ impl Hotkey {
     /// Register a hotkey with function enum
     #[allow(clippy::unused_async)]
     pub async fn register_hotkey_with_function(&self, hotkey: &str, function: HotkeyFunction) -> Result<()> {
+        self.register_hotkey_with_function_sync(hotkey, function)
+    }
+
+    pub fn register_hotkey_with_function_sync(&self, hotkey: &str, function: HotkeyFunction) -> Result<()> {
         let app_handle = handle::Handle::app_handle();
         let manager = app_handle.global_shortcut();
 
@@ -253,17 +257,20 @@ impl Hotkey {
             manager.unregister(hotkey)?;
         }
 
-        let is_quit = matches!(function, HotkeyFunction::Quit);
+        #[cfg(target_os = "macos")]
+        let requires_window_focus = matches!(function, HotkeyFunction::Quit | HotkeyFunction::Hide);
+        #[cfg(not(target_os = "macos"))]
+        let requires_window_focus = matches!(function, HotkeyFunction::Quit);
 
         manager.on_shortcut(hotkey, move |_app_handle, hotkey_event, event| {
             if event.state == ShortcutState::Pressed {
                 logging!(debug, Type::Hotkey, "Hotkey pressed: {:?}", hotkey_event);
                 let hotkey = hotkey_event.key;
-                if hotkey == Code::KeyQ && is_quit {
+                if matches!(hotkey, Code::KeyQ | Code::KeyW) && requires_window_focus {
                     if let Some(window) = handle::Handle::get_window()
                         && window.is_focused().unwrap_or(false)
                     {
-                        logging!(debug, Type::Hotkey, "Executing quit function");
+                        logging!(debug, Type::Hotkey, "Executing window-scoped system hotkey: {}", function);
                         Self::execute_function(function);
                     }
                 } else {

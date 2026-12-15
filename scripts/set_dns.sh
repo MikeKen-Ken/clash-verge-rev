@@ -33,6 +33,31 @@ function is_valid_ip() {
     is_valid_ipv4 "$1" || is_valid_ipv6 "$1"
 }
 
+function restore_saved_dns_file() {
+    [ ! -f .original_dns.txt ] && return 0
+    local saved_port=""
+    local line
+    local -a dns_args=()
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        if [[ "$line" == "# hardware_port="* ]]; then
+            saved_port=${line#\# hardware_port=}
+            continue
+        fi
+        line=$(echo "$line" | tr -d '[:space:]')
+        [ -z "$line" ] && continue
+        if [ "$line" = "empty" ] || is_valid_ip "$line"; then
+            dns_args+=("$line")
+        fi
+    done <.original_dns.txt
+
+    if [ -n "$saved_port" ] && [ "${#dns_args[@]}" -gt 0 ]; then
+        networksetup -setdnsservers "$saved_port" "${dns_args[@]}" >/dev/null 2>&1 || true
+    fi
+    rm -f .original_dns.txt
+}
+
 # 检查参数
 [ $# -lt 1 ] && echo "Usage: $0 <IP address>" && exit 1
 ! is_valid_ip "$1" && echo "$1 is not a valid IP address." && exit 1
@@ -89,23 +114,45 @@ if [ -z "$hardware_port" ]; then
     exit 0
 fi
 
+# 若已存在旧备份：同端口且 DNS 已是目标值则幂等退出；若物理端口已切换则先还原旧网卡再备份新网卡
+if [ -f .original_dns.txt ]; then
+    first_line=$(head -n 1 .original_dns.txt | tr -d '\r')
+    saved_port=""
+    if [[ "$first_line" == "# hardware_port="* ]]; then
+        saved_port=${first_line#\# hardware_port=}
+    else
+        saved_port="$hardware_port"
+    fi
+
+    if [ "$saved_port" = "$hardware_port" ]; then
+        current_dns=$(networksetup -getdnsservers "$hardware_port" 2>/dev/null | tr -d '[:space:]')
+        if [ "$current_dns" = "$1" ]; then
+            exit 0
+        fi
+    else
+        restore_saved_dns_file
+    fi
+fi
+
 # 仅在尚未保存原始 DNS 时备份，避免 TUN 重复刷新时用代理 DNS 覆盖原始备份
 if [ ! -f .original_dns.txt ]; then
     original_dns=$(networksetup -getdnsservers "$hardware_port")
-
-    is_valid_dns=false
-    for ip in $original_dns; do
+    valid_ips=()
+    while IFS= read -r ip || [ -n "$ip" ]; do
         ip=$(echo "$ip" | tr -d '[:space:]')
-        if [ -n "$ip" ] && (is_valid_ipv4 "$ip" || is_valid_ipv6 "$ip"); then
-            is_valid_dns=true
-            break
+        if [ -n "$ip" ] && [ "$ip" != "$1" ] && is_valid_ip "$ip"; then
+            valid_ips+=("$ip")
         fi
-    done
+    done <<<"$original_dns"
 
-    if [ "$is_valid_dns" = false ]; then
-        echo "empty" >.original_dns.txt
-    else
-        echo "$original_dns" >.original_dns.txt
-    fi
+    {
+        printf '# hardware_port=%s\n' "$hardware_port"
+        if [ "${#valid_ips[@]}" -eq 0 ]; then
+            printf 'empty\n'
+        else
+            printf '%s\n' "${valid_ips[@]}"
+        fi
+    } >.original_dns.txt
 fi
+
 networksetup -setdnsservers "$hardware_port" "$1"

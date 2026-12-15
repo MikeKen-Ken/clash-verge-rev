@@ -106,6 +106,16 @@ pub fn disable_auto_light_weight_mode() {
     cancel_webview_focus_listener();
 }
 
+pub fn note_window_destroyed() {
+    WINDOW_CLOSE_HANDLER_ID.store(0, Ordering::Release);
+    WEBVIEW_FOCUS_HANDLER_ID.store(0, Ordering::Release);
+}
+
+pub fn rebind_window_listeners() {
+    setup_window_close_listener();
+    setup_webview_focus_listener();
+}
+
 pub async fn entry_lightweight_mode() -> bool {
     if !try_transition(LightweightState::Normal, LightweightState::In) {
         logging!(debug, Type::Lightweight, "无需进入轻量模式，跳过调用");
@@ -130,7 +140,7 @@ pub async fn exit_lightweight_mode() -> bool {
         return false;
     }
     record_state_and_log(LightweightState::Exiting);
-    WindowManager::show_main_window().await;
+    WindowManager::show_main_window_now().await;
     let _ = cancel_light_weight_timer();
     if handle::Handle::get_window().is_none() {
         record_state_and_log(LightweightState::In);

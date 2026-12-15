@@ -34,21 +34,55 @@ export type ForkUpdateInfo = {
   close: () => Promise<void>;
 };
 
-const resolvePlatformKeys = (): string[] => {
-  const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes("windows")) {
+export const resolvePlatformKeysForTarget = (
+  platform: string,
+  arch: string,
+  userAgent = "",
+): string[] => {
+  const p = platform.toLowerCase();
+  const a = arch.toLowerCase();
+  const ua = userAgent.toLowerCase();
+
+  const isWin = p === "win32" || p === "windows" || (!p && ua.includes("windows"));
+  if (isWin) {
+    if (a === "arm64" || a === "aarch64") {
+      return ["windows-aarch64", "windows-x86_64", "win64"];
+    }
+    if (a === "ia32" || a === "x86" || a === "i686") {
+      return ["windows-x86", "windows-i686"];
+    }
     return ["windows-x86_64", "win64", "windows-x86", "windows-i686"];
   }
-  if (ua.includes("mac")) {
-    const isArm = ua.includes("arm") || ua.includes("aarch64");
+
+  const isMac = p === "darwin" || p === "macos" || (!p && ua.includes("mac"));
+  if (isMac) {
+    // WKWebView on Apple Silicon freezes navigator.userAgent as "Intel Mac OS X 10_15_7".
+    // Always trust the compiled target architecture (`OS_ARCH`) over User-Agent, and never
+    // fall back across incompatible CPU architectures on macOS.
+    const isArm =
+      a === "arm64" ||
+      a === "aarch64" ||
+      (!a && (ua.includes("arm") || ua.includes("aarch64")));
     return isArm
-      ? ["darwin-aarch64", "darwin-arm64", "darwin-x86_64"]
-      : ["darwin-x86_64", "darwin-aarch64", "darwin-arm64"];
+      ? ["darwin-aarch64", "darwin-arm64", "darwin"]
+      : ["darwin-x86_64", "darwin-intel"];
   }
-  if (ua.includes("linux")) {
-    return ["linux-x86_64", "linux-aarch64"];
+
+  const isLinux = p === "linux" || (!p && ua.includes("linux"));
+  if (isLinux) {
+    return a === "arm64" || a === "aarch64"
+      ? ["linux-aarch64"]
+      : ["linux-x86_64", "linux"];
   }
+
   return [];
+};
+
+const resolvePlatformKeys = (): string[] => {
+  const buildPlatform = typeof OS_PLATFORM === "string" ? OS_PLATFORM : "";
+  const buildArch = typeof OS_ARCH === "string" ? OS_ARCH : "";
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  return resolvePlatformKeysForTarget(buildPlatform, buildArch, ua);
 };
 
 const resolveDownloadUrl = (manifest: ForkUpdateManifest): string | null => {

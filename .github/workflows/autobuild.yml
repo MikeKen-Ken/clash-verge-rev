@@ -88,6 +88,9 @@ jobs:
           cargo test --locked --lib enhance::
           cargo test --locked --lib app_home_dir_without_app_handle_returns_error
           cargo test --locked --lib network_recovery
+          cargo test --locked --lib window_liveness
+          cargo test --locked --lib utils::listener_pid
+          cargo test --locked --lib utils::resolve::dns
 
   update_tag:
     name: Update tag

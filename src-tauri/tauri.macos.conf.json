@@ -6,7 +6,7 @@
     "targets": ["dmg"],
     "macOS": {
       "frameworks": [],
-      "minimumSystemVersion": "10.15",
+      "minimumSystemVersion": "11.0",
       "exceptionDomain": "",
       "signingIdentity": null,
       "entitlements": "packages/macos/entitlements.plist",
@@ -30,6 +30,16 @@
         }
       },
       "infoPlist": "packages/macos/info_merge.plist"
+    }
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": [
+        "desktop-capability",
+        "desktop-macos-capability",
+        "migrated"
+      ]
     }
   }
 }

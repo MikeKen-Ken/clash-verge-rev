@@ -71,7 +71,11 @@ async fn replace_previous_instance(port: u16) -> Result<()> {
 }
 
 async fn probe_health(port: u16) -> HealthReply {
-    let Ok(client) = ClientBuilder::new().timeout(Duration::from_millis(500)).build() else {
+    let Ok(client) = ClientBuilder::new()
+        .no_proxy()
+        .timeout(Duration::from_millis(500))
+        .build()
+    else {
         return HealthReply::Unreachable;
     };
     let Ok(response) = client
@@ -86,7 +90,10 @@ async fn probe_health(port: u16) -> HealthReply {
 }
 
 async fn notify_existing(port: u16) -> Result<()> {
-    let client = ClientBuilder::new().timeout(Duration::from_millis(500)).build()?;
+    let client = ClientBuilder::new()
+        .no_proxy()
+        .timeout(Duration::from_millis(500))
+        .build()?;
     #[allow(clippy::needless_collect)]
     let argvs: Vec<std::string::String> = std::env::args().collect();
     if argvs.len() > 1 {
@@ -123,6 +130,9 @@ pub fn exit_if_window_is_stuck() {
         "Window is stuck; releasing the singleton so a new instance can start"
     );
     shutdown_embedded_server();
+    if let Some(child) = crate::core::CoreManager::global().take_child_sidecar() {
+        let _ = child.kill();
+    }
     std::process::exit(0);
 }
 
