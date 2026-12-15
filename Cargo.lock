@@ -1250,6 +1250,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "smartstring",
+ "socket2 0.6.2",
  "sysproxy",
  "tauri",
  "tauri-build",

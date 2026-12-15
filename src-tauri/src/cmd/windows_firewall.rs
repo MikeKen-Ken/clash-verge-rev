@@ -1,14 +1,18 @@
 //! Language-independent Windows Firewall status query and reversible per-executable allow/remove rules.
 //! Covers dynamic ephemeral ports used by runtime config QR sharing (both IPv4 LAN and public IPv6).
 
+#[cfg(any(target_os = "windows", test))]
 use std::collections::HashMap;
+#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 
+#[cfg(any(target_os = "windows", test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::Serialize;
 
 use crate::cmd::CmdResult;
 
+#[cfg(any(target_os = "windows", test))]
 pub const WINDOWS_FIREWALL_RULE_NAME: &str = "RocketX";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -31,11 +35,13 @@ impl WindowsFirewallState {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn escape_ps_single_quoted(value: &str) -> String {
     value.replace('\'', "''")
 }
 
 /// Encodes a PowerShell script as UTF-16LE Base64 for `-EncodedCommand` (Unicode & quoting safe).
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn encode_powershell_command(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -44,6 +50,7 @@ pub(crate) fn encode_powershell_command(script: &str) -> String {
     BASE64_STANDARD.encode(bytes)
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_query_powershell_script(executable_path: &str) -> String {
     let mut names = vec![WINDOWS_FIREWALL_RULE_NAME.to_string()];
     if let Some(base) = Path::new(executable_path.trim())
@@ -78,6 +85,7 @@ if ($rules.Count -eq 0) {{ '[]' }} else {{ $rules | ConvertTo-Json -Compress }}"
     )
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_allow_powershell_script(executable_path: &str) -> String {
     let escaped_path = escape_ps_single_quoted(executable_path.trim());
     let rule = escape_ps_single_quoted(WINDOWS_FIREWALL_RULE_NAME);
@@ -87,6 +95,7 @@ New-NetFirewallRule -DisplayName '{rule}' -Direction Inbound -Action Allow -Prog
     )
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_remove_powershell_script(executable_path: Option<&str>) -> String {
     let rule = escape_ps_single_quoted(WINDOWS_FIREWALL_RULE_NAME);
     if let Some(clean_path) = executable_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -98,6 +107,7 @@ pub(crate) fn build_remove_powershell_script(executable_path: Option<&str>) -> S
     format!("Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue")
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn expand_env_vars(input: &str, env: &HashMap<String, String>) -> String {
     if !input.contains('%') || env.is_empty() {
         return input.to_string();
@@ -133,6 +143,7 @@ pub(crate) fn expand_env_vars(input: &str, env: &HashMap<String, String>) -> Str
     out
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn normalize_executable_path(raw_path: &str, env: &HashMap<String, String>) -> String {
     let expanded = expand_env_vars(raw_path.trim(), env);
     let mut normalized = expanded.replace('/', "\\");
@@ -148,6 +159,7 @@ fn normalize_executable_path(raw_path: &str, env: &HashMap<String, String>) -> S
     normalized.trim_end_matches('\\').to_ascii_lowercase()
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn json_is_true(value: Option<&serde_json::Value>) -> bool {
     match value {
         Some(serde_json::Value::Bool(b)) => *b,
@@ -160,6 +172,7 @@ fn json_is_true(value: Option<&serde_json::Value>) -> bool {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn json_is_inbound(value: Option<&serde_json::Value>) -> bool {
     match value {
         Some(serde_json::Value::Number(n)) => n.as_i64() == Some(1),
@@ -171,6 +184,7 @@ fn json_is_inbound(value: Option<&serde_json::Value>) -> bool {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn json_is_allow(value: Option<&serde_json::Value>) -> bool {
     match value {
         Some(serde_json::Value::Number(n)) => n.as_i64() == Some(2),
@@ -182,6 +196,7 @@ fn json_is_allow(value: Option<&serde_json::Value>) -> bool {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn json_is_block(value: Option<&serde_json::Value>) -> bool {
     match value {
         Some(serde_json::Value::Number(n)) => n.as_i64() == Some(4),
@@ -194,6 +209,7 @@ fn json_is_block(value: Option<&serde_json::Value>) -> bool {
 }
 
 /// Parses PowerShell `Get-NetFirewallRule` JSON output regardless of OS UI locale.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_firewall_query_json(
     raw_json: &str,
     executable_path: &str,
