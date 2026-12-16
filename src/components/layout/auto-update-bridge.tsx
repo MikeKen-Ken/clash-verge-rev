@@ -1,12 +1,18 @@
+import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import {
+  Alert,
   Box,
   Button,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  LinearProgress,
+  Paper,
   Typography,
 } from "@mui/material";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -24,6 +30,13 @@ import {
   shouldAutoPromptDesktopUpdate,
   shouldRunDesktopAutoCheck,
 } from "@/services/auto-update-policy";
+import {
+  type AppUpdateSnapshot,
+  type AppUpdateStage,
+  cancelAppUpdate,
+  getAppUpdateStatus,
+  UPDATE_PROGRESS_EVENT,
+} from "@/services/cmds";
 import { checkForkUpdate, type ForkUpdateInfo } from "@/services/fork-update";
 import { showNotice } from "@/services/notice-service";
 import { useSetUpdateState } from "@/services/states";
@@ -55,26 +68,105 @@ function writeStoredString(key: string, value: string): void {
   }
 }
 
+function isStageActive(stage?: AppUpdateStage): boolean {
+  return (
+    stage === "connecting" ||
+    stage === "downloading" ||
+    stage === "verifying" ||
+    stage === "installing"
+  );
+}
+
+function isStageCancellable(stage?: AppUpdateStage): boolean {
+  return (
+    stage === "connecting" || stage === "downloading" || stage === "verifying"
+  );
+}
+
+function formatBytes(bytes?: number | null): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  return `${value.toFixed(unitIdx === 0 ? 0 : 1)} ${units[unitIdx]}`;
+}
+
 export const AutoUpdateBridge = () => {
   const { t } = useTranslation();
   const { verge, mutateVerge, patchVerge } = useVerge();
   const setUpdateState = useSetUpdateState();
 
   const [dialogInfo, setDialogInfo] = useState<ForkUpdateInfo | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [progress, setProgress] = useState<AppUpdateSnapshot | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const inProgressRef = useRef(false);
   const lastFailureAtRef = useRef(0);
   const promptedVersionRef = useRef<string | null>(null);
   const migratedCheckedRef = useRef(false);
+  const latestTaskIdRef = useRef(0);
 
-  // 允许手动检查通过自定义事件复用同一套确认弹窗
+  const applySnapshot = useCallback((snap: AppUpdateSnapshot) => {
+    if (snap.taskId > 0 && snap.taskId < latestTaskIdRef.current) {
+      return;
+    }
+    if (snap.taskId > latestTaskIdRef.current) {
+      latestTaskIdRef.current = snap.taskId;
+    }
+    setProgress(snap);
+    if (snap.stage === "error") {
+      setDialogOpen(true);
+    }
+  }, []);
+
+  // 订阅 Rust 更新下载/校验/安装进度事件，并在挂载时恢复可能的后台任务状态
+  useEffect(() => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    void getAppUpdateStatus()
+      .then((snap) => {
+        if (!disposed && latestTaskIdRef.current === 0 && snap.taskId > 0) {
+          applySnapshot(snap);
+        }
+      })
+      .catch(() => {});
+
+    void listen<AppUpdateSnapshot>(UPDATE_PROGRESS_EVENT, (event) => {
+      if (!disposed && event.payload) {
+        applySnapshot(event.payload);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (unlistenFn) {
+        unlistenFn();
+      }
+    };
+  }, [applySnapshot]);
+
+  // 允许手动检查通过自定义事件复用同一套确认与进度弹窗
   useEffect(() => {
     const onOpenDialog = (event: Event) => {
       const custom = event as CustomEvent<ForkUpdateInfo>;
       if (!custom.detail?.available) return;
       promptedVersionRef.current = custom.detail.version;
       setDialogInfo(custom.detail);
+      setDialogOpen(true);
     };
     window.addEventListener(OPEN_UPDATE_DIALOG_EVENT, onOpenDialog);
     return () => {
@@ -139,6 +231,7 @@ export const AutoUpdateBridge = () => {
         }
 
         setUpdateState(true);
+        setDialogInfo(info);
         if (
           shouldAutoPromptDesktopUpdate({
             ignoredVersion,
@@ -147,7 +240,7 @@ export const AutoUpdateBridge = () => {
           })
         ) {
           promptedVersionRef.current = info.version;
-          setDialogInfo(info);
+          setDialogOpen(true);
         }
       } catch (err) {
         lastFailureAtRef.current = Date.now();
@@ -176,69 +269,344 @@ export const AutoUpdateBridge = () => {
     };
   }, [verge, autoCheckEnabled, runSilentCheck]);
 
-  const handleClose = () => {
-    if (downloading) return;
-    setDialogInfo(null);
-  };
+  const effectiveProgress =
+    progress &&
+    (!dialogInfo ||
+      !progress.version ||
+      progress.version === dialogInfo.version ||
+      isStageActive(progress.stage))
+      ? progress
+      : null;
+  const stage = effectiveProgress?.stage;
+  const activeUpdating = isStageActive(stage);
+  const cancellable = isStageCancellable(stage);
+  const installingLocked = stage === "installing" || stage === "completed";
+  const targetVersion = effectiveProgress?.version || dialogInfo?.version || "";
+  const canRenderDialog =
+    dialogOpen && Boolean(dialogInfo || effectiveProgress);
 
-  const handleIgnore = () => {
-    if (!dialogInfo || downloading) return;
-    writeStoredString(IGNORED_UPDATE_VERSION_KEY, dialogInfo.version);
-    setUpdateState(false);
-    setDialogInfo(null);
-  };
-
-  const handleDownload = async () => {
-    if (!dialogInfo || downloading) return;
-    setDownloading(true);
-    try {
-      await dialogInfo.downloadAndInstall();
-      setDialogInfo(null);
-    } catch (err) {
-      showNotice.error(err);
-    } finally {
-      setDownloading(false);
+  // 关闭/收起弹窗：若正在后台下载，仅收起弹窗到右下角胶囊，绝不阻塞主界面
+  const handleMinimizeOrClose = () => {
+    if (installingLocked) return;
+    setDialogOpen(false);
+    if (!activeUpdating) {
+      setProgress((prev) => (prev && !isStageActive(prev.stage) ? null : prev));
     }
   };
 
-  if (!dialogInfo) return null;
+  const handleIgnore = () => {
+    if (!dialogInfo || activeUpdating || submitting) return;
+    writeStoredString(IGNORED_UPDATE_VERSION_KEY, dialogInfo.version);
+    setUpdateState(false);
+    setDialogOpen(false);
+  };
+
+  const handleOpenBrowserFallback = async () => {
+    if (!dialogInfo) return;
+    try {
+      await dialogInfo.openInBrowser();
+    } catch (err) {
+      showNotice.error(err);
+    }
+  };
+
+  const handleStartInAppUpdate = async () => {
+    if (!dialogInfo || activeUpdating || submitting) return;
+    setSubmitting(true);
+    try {
+      const snap = await dialogInfo.downloadAndInstall();
+      applySnapshot(snap);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("PORTABLE_UNSUPPORTED")) {
+        showNotice.error("settings.modals.update.messages.portableError");
+        await handleOpenBrowserFallback();
+      } else if (msg.includes("UNSUPPORTED_PLATFORM")) {
+        await handleOpenBrowserFallback();
+      } else {
+        setProgress({
+          taskId: latestTaskIdRef.current,
+          version: dialogInfo.version,
+          stage: "error",
+          downloadedBytes: 0,
+          totalBytes: dialogInfo.expectedSize ?? null,
+          percent: null,
+          error: msg,
+        });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    if (!cancellable) return;
+    try {
+      const snap = await cancelAppUpdate();
+      applySnapshot(snap);
+    } catch (err) {
+      showNotice.error(err);
+    }
+  };
+
+  const renderStageText = (): string => {
+    switch (stage) {
+      case "connecting":
+        return t("settings.modals.update.status.connecting", {
+          defaultValue: "正在连接更新源…",
+        });
+      case "downloading":
+        return t("settings.modals.update.status.downloading", {
+          defaultValue: "正在下载更新安装包…",
+        });
+      case "verifying":
+        return t("settings.modals.update.status.verifying", {
+          defaultValue: "正在校验安装包完整性 (SHA-256)…",
+        });
+      case "installing":
+      case "completed":
+        return t("settings.modals.update.status.installing", {
+          defaultValue: "正在覆盖安装并准备自动重启…",
+        });
+      case "cancelled":
+        return t("settings.modals.update.status.cancelled", {
+          defaultValue: "已取消下载并清理临时文件",
+        });
+      default:
+        return "";
+    }
+  };
+
+  const percentValue =
+    typeof effectiveProgress?.percent === "number" &&
+    Number.isFinite(effectiveProgress.percent)
+      ? Math.round(effectiveProgress.percent)
+      : null;
 
   return (
-    <Dialog open onClose={handleClose} maxWidth="xs" fullWidth>
-      <DialogTitle>{t("settings.modals.update.dialogTitle")}</DialogTitle>
-      <DialogContent>
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1, pt: 0.5 }}>
-          <Typography variant="body2" color="text.secondary">
-            {t("settings.modals.update.currentVersion")}：v
-            {dialogInfo.currentVersion}
-          </Typography>
-          <Typography variant="body2" fontWeight={600}>
-            {t("settings.modals.update.latestVersion")}：v{dialogInfo.version}
-          </Typography>
-          {dialogInfo.date ? (
-            <Typography variant="caption" color="text.secondary">
-              {t("shared.labels.updateAt")}：
-              {new Date(dialogInfo.date).toLocaleString()}
-            </Typography>
-          ) : null}
-        </Box>
-      </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
-        <Button color="inherit" onClick={handleIgnore} disabled={downloading}>
-          {t("settings.modals.update.actions.ignore")}
-        </Button>
-        <Box sx={{ flex: 1 }} />
-        <Button variant="outlined" onClick={handleClose} disabled={downloading}>
-          {t("settings.modals.update.actions.later")}
-        </Button>
-        <Button
-          variant="contained"
-          onClick={() => void handleDownload()}
-          disabled={downloading}
+    <>
+      {!dialogOpen && activeUpdating && (
+        <Paper
+          elevation={4}
+          onClick={() => setDialogOpen(true)}
+          sx={(theme) => ({
+            position: "fixed",
+            right: 20,
+            bottom: 20,
+            zIndex: theme.zIndex.modal - 1,
+            px: 1.75,
+            py: 1,
+            borderRadius: "999px",
+            display: "flex",
+            alignItems: "center",
+            gap: 1.25,
+            cursor: "pointer",
+            border: `1px solid ${theme.palette.primary.main}40`,
+            bgcolor: theme.palette.background.paper,
+          })}
         >
-          {t("settings.modals.update.actions.download")}
-        </Button>
-      </DialogActions>
-    </Dialog>
+          <CircularProgress
+            size={18}
+            thickness={5}
+            variant={percentValue != null ? "determinate" : "indeterminate"}
+            value={percentValue ?? 0}
+          />
+          <SystemUpdateAltRounded fontSize="small" color="primary" />
+          <Typography variant="caption" fontWeight={600}>
+            {stage === "installing"
+              ? t("settings.modals.update.status.installingShort", {
+                  defaultValue: "正在自动安装…",
+                })
+              : `${t("settings.modals.update.status.backgroundBadge", {
+                  defaultValue: "正在下载更新",
+                })}${percentValue != null ? ` ${percentValue}%` : ""}`}
+          </Typography>
+        </Paper>
+      )}
+
+      {canRenderDialog && (
+        <Dialog open onClose={handleMinimizeOrClose} maxWidth="xs" fullWidth>
+          <DialogTitle>{t("settings.modals.update.dialogTitle")}</DialogTitle>
+          <DialogContent>
+            <Box
+              sx={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 1.25,
+                pt: 0.5,
+              }}
+            >
+              {dialogInfo?.currentVersion ? (
+                <Typography variant="body2" color="text.secondary">
+                  {t("settings.modals.update.currentVersion")}：v
+                  {dialogInfo.currentVersion}
+                </Typography>
+              ) : null}
+              {targetVersion ? (
+                <Typography variant="body2" fontWeight={600}>
+                  {t("settings.modals.update.latestVersion")}：v{targetVersion}
+                </Typography>
+              ) : null}
+              {dialogInfo?.date ? (
+                <Typography variant="caption" color="text.secondary">
+                  {t("shared.labels.updateAt")}：
+                  {new Date(dialogInfo.date).toLocaleString()}
+                </Typography>
+              ) : null}
+              {dialogInfo?.expectedSize ? (
+                <Typography variant="caption" color="text.secondary">
+                  {t("settings.modals.update.packageSize", {
+                    defaultValue: "安装包大小",
+                  })}
+                  ：{formatBytes(dialogInfo.expectedSize)}
+                </Typography>
+              ) : null}
+
+              {(activeUpdating || stage === "completed") && (
+                <Box
+                  sx={{
+                    mt: 0.75,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 0.75,
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <Typography
+                      variant="caption"
+                      color="primary"
+                      fontWeight={600}
+                    >
+                      {renderStageText()}
+                    </Typography>
+                    {percentValue != null && (
+                      <Typography variant="caption" color="text.secondary">
+                        {percentValue}%
+                      </Typography>
+                    )}
+                  </Box>
+                  <LinearProgress
+                    variant={
+                      percentValue != null && stage === "downloading"
+                        ? "determinate"
+                        : "indeterminate"
+                    }
+                    value={percentValue ?? 0}
+                    sx={{ height: 6, borderRadius: 3 }}
+                  />
+                  {effectiveProgress &&
+                    effectiveProgress.downloadedBytes > 0 && (
+                      <Typography variant="caption" color="text.secondary">
+                        {formatBytes(effectiveProgress.downloadedBytes)}
+                        {effectiveProgress.totalBytes
+                          ? ` / ${formatBytes(effectiveProgress.totalBytes)}`
+                          : ""}
+                      </Typography>
+                    )}
+                </Box>
+              )}
+
+              {stage === "cancelled" && (
+                <Typography variant="caption" color="text.secondary">
+                  {renderStageText()}
+                </Typography>
+              )}
+
+              {stage === "error" && effectiveProgress?.error && (
+                <Alert severity="error" sx={{ py: 0.5, mt: 0.5 }}>
+                  <Typography
+                    variant="caption"
+                    sx={{ wordBreak: "break-word" }}
+                  >
+                    {effectiveProgress.error}
+                  </Typography>
+                </Alert>
+              )}
+            </Box>
+          </DialogContent>
+
+          <DialogActions sx={{ px: 3, pb: 2, gap: 1, flexWrap: "wrap" }}>
+            {activeUpdating ? (
+              <>
+                {cancellable && (
+                  <Button
+                    color="error"
+                    onClick={() => void handleCancelDownload()}
+                  >
+                    {t("settings.modals.update.actions.cancelDownload", {
+                      defaultValue: "取消下载",
+                    })}
+                  </Button>
+                )}
+                <Box sx={{ flex: 1 }} />
+                <Button
+                  variant="outlined"
+                  onClick={handleMinimizeOrClose}
+                  disabled={installingLocked}
+                >
+                  {t("settings.modals.update.actions.runInBackground", {
+                    defaultValue: "后台下载",
+                  })}
+                </Button>
+              </>
+            ) : (
+              <>
+                {dialogInfo && (
+                  <>
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={handleIgnore}
+                      disabled={submitting}
+                    >
+                      {t("settings.modals.update.actions.ignore")}
+                    </Button>
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={() => void handleOpenBrowserFallback()}
+                      disabled={submitting}
+                    >
+                      {t("settings.modals.update.actions.browserDownload", {
+                        defaultValue: "浏览器下载",
+                      })}
+                    </Button>
+                  </>
+                )}
+                <Box sx={{ flex: 1 }} />
+                <Button
+                  variant="outlined"
+                  onClick={handleMinimizeOrClose}
+                  disabled={submitting}
+                >
+                  {t("settings.modals.update.actions.later")}
+                </Button>
+                {dialogInfo && (
+                  <Button
+                    variant="contained"
+                    onClick={() => void handleStartInAppUpdate()}
+                    disabled={submitting}
+                  >
+                    {stage === "error"
+                      ? t("settings.modals.update.actions.retry", {
+                          defaultValue: "重试更新",
+                        })
+                      : t("settings.modals.update.actions.updateNow", {
+                          defaultValue: "立即更新",
+                        })}
+                  </Button>
+                )}
+              </>
+            )}
+          </DialogActions>
+        </Dialog>
+      )}
+    </>
   );
 };

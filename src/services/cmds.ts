@@ -926,3 +926,48 @@ export async function uploadProxyPricingWebdav() {
 export async function downloadProxyPricingWebdav() {
   return invoke<string | null>("download_proxy_pricing_webdav");
 }
+
+export const UPDATE_PROGRESS_EVENT = "rocketx://update-progress";
+
+export type AppUpdateStage =
+  | "idle"
+  | "connecting"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "completed"
+  | "cancelled"
+  | "error";
+
+export interface AppUpdateSnapshot {
+  taskId: number;
+  version: string;
+  stage: AppUpdateStage;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  error: string | null;
+}
+
+export interface AppUpdateRequest {
+  version: string;
+  urls: string[];
+  expectedSha256?: string;
+  expectedSize?: number;
+}
+
+export async function fetchAppUpdateManifest() {
+  return invoke<string>("fetch_app_update_manifest");
+}
+
+export async function startAppUpdate(request: AppUpdateRequest) {
+  return invoke<AppUpdateSnapshot>("start_app_update", { request });
+}
+
+export async function cancelAppUpdate() {
+  return invoke<AppUpdateSnapshot>("cancel_app_update");
+}
+
+export async function getAppUpdateStatus() {
+  return invoke<AppUpdateSnapshot>("get_app_update_status");
+}

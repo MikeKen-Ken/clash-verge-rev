@@ -430,12 +430,27 @@
       "dialogTitle": "Update Available",
       "currentVersion": "Current Version",
       "latestVersion": "Latest Version",
+      "packageSize": "Package Size",
       "actions": {
         "goToRelease": "Go to Release Page",
         "update": "Update",
+        "updateNow": "Update Now",
+        "retry": "Retry Update",
         "download": "Download Update",
+        "browserDownload": "Browser Download",
+        "runInBackground": "Run in Background",
+        "cancelDownload": "Cancel Download",
         "later": "Later",
         "ignore": "Ignore This Version"
+      },
+      "status": {
+        "connecting": "Connecting to update source…",
+        "downloading": "Downloading update installer…",
+        "verifying": "Verifying installer integrity (SHA-256)…",
+        "installing": "Installing update and preparing automatic restart…",
+        "installingShort": "Installing update…",
+        "backgroundBadge": "Downloading update",
+        "cancelled": "Download cancelled and temporary file cleaned"
       },
       "messages": {
         "portableError": "The portable version does not support in-app updates. Please manually download and replace it",

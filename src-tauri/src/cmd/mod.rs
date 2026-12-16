@@ -5,6 +5,7 @@ pub type CmdResult<T = ()> = Result<T, String>;
 
 // Command modules
 pub mod app;
+pub mod app_update;
 pub mod backup;
 pub mod clash;
 pub mod connectivity;
@@ -33,6 +34,7 @@ pub mod windows_firewall;
 
 // Re-export all command functions for backwards compatibility
 pub use app::*;
+pub use app_update::*;
 pub use backup::*;
 pub use clash::*;
 pub use connectivity::*;

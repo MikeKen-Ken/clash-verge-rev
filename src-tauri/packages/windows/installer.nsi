@@ -276,16 +276,24 @@ Function PageReinstall
     !endif
     ${NSD_OnClick} $R3 PageReinstallUpdateSelection
 
+    ; Default manual upgrades ($R0 = 1) to in-place overwrite ("Do not uninstall")
+    ; so clash_verge_service, autostart tasks, and shortcuts are preserved by default.
+    ${If} $ReinstallPageCheck == ""
+    ${AndIf} $R0 = 1
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+
     ; Check the first radio button if this the first time
     ; we enter this page or if the second button wasn't
     ; selected the last time we were on this page
     ${If} $ReinstallPageCheck <> 2
       SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${NSD_SetFocus} $R2
     ${Else}
       SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${NSD_SetFocus} $R3
     ${EndIf}
 
-    ${NSD_SetFocus} $R2
     nsDialogs::Show
   ${EndIf}
 FunctionEnd
@@ -442,7 +450,10 @@ Function .onInit
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
+    ${If} $PassiveMode <> 1
+    ${AndIfNot} ${Silent}
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${EndIf}
   !endif
 
   !insertmacro SetContext
@@ -498,7 +509,63 @@ Function CheckVCRuntime64
 FunctionEnd
 
 
+!macro WaitAndCloseMainBinary
+  ; Give an in-app updater launch (/UPDATE) up to 6s to finish graceful quit()
+  ; (resetting system proxy / disabling TUN / saving config) before force-killing.
+  ${If} $UpdateMode = 1
+    StrCpy $R8 0
+    wait_main_exit_loop:
+      !if "${INSTALLMODE}" == "currentUser"
+        nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+      !else
+        nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+      !endif
+      Pop $R0
+      ${If} $R0 = 0
+      ${AndIf} $R8 < 24
+        Sleep 250
+        IntOp $R8 $R8 + 1
+        Goto wait_main_exit_loop
+      ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro StopVergeServiceForUpdate
+  ; Stop clash_verge_service via SCM and wait for executable file lock release (arg 1 = wait)
+  ; so in-place updates can overwrite resources\clash-verge-service.exe without uninstalling.
+  SimpleSC::ExistsService "clash_verge_service"
+  Pop $0
+  ${If} $0 == 0
+    SimpleSC::ServiceIsRunning "clash_verge_service"
+    Pop $0
+    Pop $1
+    ${If} $0 == 0
+    ${AndIf} $1 == 1
+      DetailPrint "Stopping ${PRODUCTNAME} Service for update..."
+      SimpleSC::StopService "clash_verge_service" 1 30
+      Pop $0
+      Sleep 200
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro CheckAllVergeProcesses
+  ; Ensure current main binary (rocketx.exe) is closed if still lingering
+  !if "${INSTALLMODE}" == "currentUser"
+    nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+  !else
+    nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+  !endif
+  Pop $R0
+  ${If} $R0 = 0
+    DetailPrint "Kill ${MAINBINARYNAME}.exe..."
+    !if "${INSTALLMODE}" == "currentUser"
+      nsis_tauri_utils::KillProcessCurrentUser "${MAINBINARYNAME}.exe"
+    !else
+      nsis_tauri_utils::KillProcess "${MAINBINARYNAME}.exe"
+    !endif
+  ${EndIf}
+
   ; Check if legacy clash-verge.exe / Clash Verge.exe is running
   !if "${INSTALLMODE}" == "currentUser"
     nsis_tauri_utils::FindProcessCurrentUser "clash-verge.exe"
@@ -624,6 +691,8 @@ FunctionEnd
       nsis_tauri_utils::KillProcess "clash-meta.exe"
     !endif
   ${EndIf}
+  ; Allow Windows kernel time to release executable image section locks after process termination
+  Sleep 300
 !macroend
 
 !macro StartVergeService
@@ -980,7 +1049,9 @@ Section Install
 
   nsExec::Exec 'netsh int tcp res'
 
+  !insertmacro WaitAndCloseMainBinary
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopVergeServiceForUpdate
   !insertmacro CheckAllVergeProcesses
   !insertmacro MigrateFromLegacyClashVerge
 

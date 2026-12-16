@@ -91,6 +91,7 @@ jobs:
           cargo test --locked --lib window_liveness
           cargo test --locked --lib utils::listener_pid
           cargo test --locked --lib utils::resolve::dns
+          cargo test --locked --lib cmd::app_update
 
   update_tag:
     name: Update tag
