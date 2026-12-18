@@ -344,6 +344,14 @@ pub async fn init_resources() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_scheme_registry_values(exe_path: &std::path::Path) -> (String, String) {
+    let app_exe = crate::cmd::windows_firewall::normalize_windows_path(exe_path);
+    let default_icon = format!("\"{app_exe}\",0");
+    let command = format!("\"{app_exe}\" \"%1\"");
+    (default_icon, command)
+}
+
 /// initialize url scheme
 #[cfg(target_os = "windows")]
 pub fn init_scheme() -> Result<()> {
@@ -351,17 +359,17 @@ pub fn init_scheme() -> Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     let app_exe = current_exe()?;
-    let app_exe = dunce::canonicalize(app_exe)?;
-    let app_exe = app_exe.to_string_lossy().into_owned();
+    let app_exe = dunce::canonicalize(&app_exe).unwrap_or(app_exe);
+    let (default_icon_value, command_value) = build_windows_scheme_registry_values(&app_exe);
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (clash, _) = hkcu.create_subkey("Software\\Classes\\Clash")?;
     clash.set_value("", &"RocketX")?;
     clash.set_value("URL Protocol", &"RocketX URL Scheme Protocol")?;
     let (default_icon, _) = hkcu.create_subkey("Software\\Classes\\Clash\\DefaultIcon")?;
-    default_icon.set_value("", &app_exe)?;
+    default_icon.set_value("", &default_icon_value)?;
     let (command, _) = hkcu.create_subkey("Software\\Classes\\Clash\\Shell\\Open\\Command")?;
-    command.set_value("", &format!("{app_exe} \"%1\""))?;
+    command.set_value("", &command_value)?;
 
     Ok(())
 }
@@ -395,6 +403,66 @@ pub const fn init_scheme() -> Result<()> {
 #[cfg(target_os = "linux")]
 const DEEP_LINK_SCHEMES: &[&str] = &["clash", "clash-verge"];
 
+const WINDOWS_STARTUP_SCRIPT_ENV: &str = "ROCKETX_STARTUP_SCRIPT";
+
+#[derive(Debug, PartialEq, Eq)]
+struct StartupScriptInvocation {
+    program: &'static str,
+    args: Vec<String>,
+    env: Option<(&'static str, String)>,
+}
+
+fn build_startup_script_invocation(script_path: &str) -> Result<StartupScriptInvocation> {
+    let path = std::path::Path::new(script_path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+    if ext.eq_ignore_ascii_case("sh") {
+        return Ok(StartupScriptInvocation {
+            program: "bash",
+            args: vec![script_path.to_string()],
+            env: None,
+        });
+    }
+
+    if ext.eq_ignore_ascii_case("ps1") {
+        let normalized = crate::cmd::windows_firewall::normalize_windows_path(path);
+        return Ok(StartupScriptInvocation {
+            program: "powershell.exe",
+            args: vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                normalized,
+            ],
+            env: None,
+        });
+    }
+
+    if ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd") {
+        const BAT_WRAPPER: &str = "$ErrorActionPreference = 'Stop'\n\
+            & $env:ROCKETX_STARTUP_SCRIPT\n\
+            if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }";
+        let normalized = crate::cmd::windows_firewall::normalize_windows_path(path);
+        let encoded = crate::cmd::windows_firewall::encode_powershell_command(BAT_WRAPPER);
+        return Ok(StartupScriptInvocation {
+            program: "powershell.exe",
+            args: vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-WindowStyle".into(),
+                "Hidden".into(),
+                "-EncodedCommand".into(),
+                encoded,
+            ],
+            env: Some((WINDOWS_STARTUP_SCRIPT_ENV, normalized)),
+        });
+    }
+
+    Err(anyhow::anyhow!("unsupported script extension: {}", script_path))
+}
+
 pub async fn startup_script() -> Result<()> {
     let app_handle = handle::Handle::app_handle();
     let script_path = {
@@ -407,13 +475,7 @@ pub async fn startup_script() -> Result<()> {
         return Ok(());
     }
 
-    let shell_type = if script_path.ends_with(".sh") {
-        "bash"
-    } else if script_path.ends_with(".ps1") || script_path.ends_with(".bat") {
-        "powershell"
-    } else {
-        return Err(anyhow::anyhow!("unsupported script extension: {}", script_path));
-    };
+    let invocation = build_startup_script_invocation(script_path.as_str())?;
 
     let script_dir = PathBuf::from(script_path.as_str());
     if !script_dir.exists() {
@@ -423,13 +485,29 @@ pub async fn startup_script() -> Result<()> {
     let parent_dir = script_dir.parent();
     let working_dir = parent_dir.unwrap_or_else(|| script_dir.as_ref());
 
-    app_handle
+    let mut cmd = app_handle
         .shell()
-        .command(shell_type)
+        .command(invocation.program)
         .current_dir(working_dir)
-        .args([script_path.as_str()])
-        .output()
-        .await?;
+        .args(invocation.args);
+    if let Some((key, value)) = invocation.env {
+        cmd = cmd.env(key, value);
+    }
+    let output = cmd.output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        return Err(anyhow::anyhow!(
+            "startup script failed (code={:?}): {}",
+            output.status.code(),
+            detail
+        ));
+    }
 
     Ok(())
 }
@@ -454,8 +532,12 @@ async fn handle_copy(src: &PathBuf, dest: &PathBuf, file: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_log_dir, parse_log_date};
+    use super::{
+        WINDOWS_STARTUP_SCRIPT_ENV, build_startup_script_invocation, build_windows_scheme_registry_values,
+        clean_log_dir, parse_log_date,
+    };
     use chrono::{Local, NaiveDate, TimeZone as _};
+    use std::path::Path;
 
     #[test]
     fn parses_flexi_logger_main_sidecar_and_legacy_names() {
@@ -528,5 +610,74 @@ mod tests {
         assert!(sidecar.join("sidecar_latest.log").exists());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn windows_scheme_registry_values_quote_and_normalize_exe_paths() {
+        assert_eq!(
+            build_windows_scheme_registry_values(Path::new(r"C:\Program Files\RocketX\rocketx.exe")),
+            (
+                r#""C:\Program Files\RocketX\rocketx.exe",0"#.to_string(),
+                r#""C:\Program Files\RocketX\rocketx.exe" "%1""#.to_string(),
+            )
+        );
+        assert_eq!(
+            build_windows_scheme_registry_values(Path::new(r"\\?\C:\Program Files\RocketX\rocketx.exe")),
+            (
+                r#""C:\Program Files\RocketX\rocketx.exe",0"#.to_string(),
+                r#""C:\Program Files\RocketX\rocketx.exe" "%1""#.to_string(),
+            )
+        );
+        assert_eq!(
+            build_windows_scheme_registry_values(Path::new(r"\\?\UNC\server\share\Rocket X\rocketx.exe")),
+            (
+                r#""\\server\share\Rocket X\rocketx.exe",0"#.to_string(),
+                r#""\\server\share\Rocket X\rocketx.exe" "%1""#.to_string(),
+            )
+        );
+    }
+
+    #[test]
+    fn startup_script_invocation_handles_spaces_special_chars_and_extensions() {
+        let sh = build_startup_script_invocation("/tmp/my script/init.sh").unwrap();
+        assert_eq!(sh.program, "bash");
+        assert_eq!(sh.args, vec!["/tmp/my script/init.sh".to_string()]);
+        assert_eq!(sh.env, None);
+
+        let ps1 = build_startup_script_invocation(r"\\?\C:\Users\Ken’s Tools\start script.PS1").unwrap();
+        assert_eq!(ps1.program, "powershell.exe");
+        assert_eq!(
+            ps1.args,
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+                r"C:\Users\Ken’s Tools\start script.PS1".to_string(),
+            ]
+        );
+        assert_eq!(ps1.env, None);
+
+        let bat = build_startup_script_invocation(r"\\?\C:\Users\Ken’s & (1)\run me.bat").unwrap();
+        assert_eq!(bat.program, "powershell.exe");
+        assert_eq!(bat.args[..5], ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"]);
+        assert!(!bat.args[5].is_empty());
+        assert_eq!(
+            bat.env,
+            Some((
+                WINDOWS_STARTUP_SCRIPT_ENV,
+                r"C:\Users\Ken’s & (1)\run me.bat".to_string()
+            ))
+        );
+
+        let cmd = build_startup_script_invocation(r"C:\Scripts\boot.CMD").unwrap();
+        assert_eq!(cmd.program, "powershell.exe");
+        assert_eq!(
+            cmd.env,
+            Some((WINDOWS_STARTUP_SCRIPT_ENV, r"C:\Scripts\boot.CMD".to_string()))
+        );
+
+        assert!(build_startup_script_invocation(r"C:\Scripts\notes.txt").is_err());
     }
 }

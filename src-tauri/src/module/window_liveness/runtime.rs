@@ -18,6 +18,8 @@ use crate::{
 
 const HARD_RESTART_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const UI_PROBE_TIMEOUT_MS: u32 = 2_000;
 
 /// A tick gap this large means the watcher itself did not run for a while.
 const TICK_GAP_MS: u64 = 60 * 1000;
@@ -42,9 +44,20 @@ static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
 static AWAY_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_WALL_MS: AtomicU64 = AtomicU64::new(0);
-static LAST_SUPPRESS_LOG_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_SUPPRESS_LOG_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_HIDDEN_STUCK_LOG_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+static RELAUNCH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static MAIN_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn should_log_throttled(last: &AtomicU64, now_ms: u64) -> bool {
+    let prev = last.load(Ordering::Acquire);
+    if prev != u64::MAX && now_ms.saturating_sub(prev) < SUPPRESS_LOG_INTERVAL_MS {
+        return false;
+    }
+    last.store(now_ms, Ordering::Release);
+    true
+}
 
 pub fn start() {
     if STARTED.swap(true, Ordering::AcqRel) {
@@ -100,15 +113,16 @@ pub fn note_window_created(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 pub const fn note_window_created(_window: &tauri::WebviewWindow) {}
 
-#[cfg(windows)]
 pub fn note_window_destroyed() {
+    #[cfg(windows)]
     MAIN_WINDOW_HWND.store(0, Ordering::Release);
+    STATE.lock().note_window_destroyed();
 }
 
-#[cfg(not(windows))]
-pub const fn note_window_destroyed() {}
-
 pub fn should_yield_to_next_instance() -> bool {
+    if lightweight::is_in_lightweight_mode() {
+        return false;
+    }
     let on_screen = window_on_screen();
     STATE.lock().should_yield_to_next_instance(monotonic_ms(), on_screen)
 }
@@ -165,14 +179,29 @@ fn tick() {
         && !skip_ui_probe
         && let Some(responsive) = ui_thread_responsive()
     {
-        let action = STATE.lock().note_ui_probe(now_ms, responsive);
-        if action != LivenessAction::None {
-            execute(action);
+        if handle::Handle::global().is_exiting() {
             return;
+        }
+        let (action, hidden_stuck) = {
+            let mut state = STATE.lock();
+            let action = state.note_ui_probe(now_ms, responsive, gate.window_on_screen);
+            let hidden_stuck = !gate.window_on_screen && state.ui_thread_stuck();
+            (action, hidden_stuck)
+        };
+        if action != LivenessAction::None {
+            execute(action, "ui_thread_unresponsive");
+            return;
+        }
+        if hidden_stuck && should_log_throttled(&LAST_HIDDEN_STUCK_LOG_MS, now_ms) {
+            logging!(
+                warn,
+                Type::Window,
+                "Main window UI thread is unresponsive while hidden; keeping proxy alive and yielding to next launch"
+            );
         }
     }
     let action = STATE.lock().poll(now_ms, gate);
-    execute(action);
+    execute(action, "webview_recreate_failed");
 }
 
 #[cfg(windows)]
@@ -248,7 +277,7 @@ fn window_on_screen() -> bool {
     )
 }
 
-fn execute(action: LivenessAction) {
+fn execute(action: LivenessAction, reason: &str) {
     match action {
         LivenessAction::None => {}
         LivenessAction::RecreateWindow => {
@@ -264,15 +293,17 @@ fn execute(action: LivenessAction) {
                 }
             });
         }
-        LivenessAction::HardRestart => hard_restart(),
+        LivenessAction::HardRestart => restart_stuck_process(reason, false),
     }
 }
 
-fn hard_restart() {
-    if !hard_restart_cooldown_elapsed() {
-        let now_ms = monotonic_ms();
-        if now_ms.saturating_sub(LAST_SUPPRESS_LOG_MS.load(Ordering::Acquire)) >= SUPPRESS_LOG_INTERVAL_MS {
-            LAST_SUPPRESS_LOG_MS.store(now_ms, Ordering::Release);
+pub(crate) fn restart_stuck_process(reason: &str, exit_on_cooldown: bool) {
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+    let cooldown_ok = hard_restart_cooldown_elapsed();
+    if !cooldown_ok && !exit_on_cooldown {
+        if should_log_throttled(&LAST_SUPPRESS_LOG_MS, monotonic_ms()) {
             logging!(
                 warn,
                 Type::Window,
@@ -285,17 +316,43 @@ fn hard_restart() {
         STATE.lock().clear_hard_restart();
         return;
     }
-    logging!(
-        error,
-        Type::Window,
-        "Main window cannot be rebuilt; restarting the UI process"
-    );
-    if let Err(error) = spawn_delayed_relaunch() {
-        logging!(error, Type::Window, "Failed to schedule a UI relaunch: {error}");
-        STATE.lock().clear_hard_restart();
+    if RELAUNCH_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         return;
     }
-    record_hard_restart();
+    if handle::Handle::global().is_exiting() {
+        RELAUNCH_IN_PROGRESS.store(false, Ordering::Release);
+        return;
+    }
+    if cooldown_ok {
+        logging!(
+            error,
+            Type::Window,
+            "Main window cannot be rebuilt (reason={reason}); restarting the UI process"
+        );
+        match spawn_delayed_relaunch() {
+            Ok(()) => record_hard_restart(),
+            Err(error) => {
+                if !exit_on_cooldown {
+                    logging!(error, Type::Window, "Failed to schedule a UI relaunch: {error}");
+                    RELAUNCH_IN_PROGRESS.store(false, Ordering::Release);
+                    STATE.lock().clear_hard_restart();
+                    return;
+                }
+                logging!(
+                    warn,
+                    Type::Window,
+                    "Failed to schedule a UI relaunch while exiting stuck window: {error}"
+                );
+            }
+        }
+    } else {
+        logging!(
+            warn,
+            Type::Window,
+            "Window is stuck (reason={reason}), but a UI restart already happened recently; \
+             releasing singleton without relaunch"
+        );
+    }
     handle::Handle::global().set_is_exiting();
     server::shutdown_embedded_server();
     if let Some(child) = crate::core::CoreManager::global().take_child_sidecar() {
@@ -345,45 +402,155 @@ fn macos_app_bundle_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     ext.eq_ignore_ascii_case("app").then(|| bundle_dir.to_path_buf())
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_RELAUNCH_EXE_ENV: &str = "ROCKETX_RELAUNCH_EXE";
+#[cfg(any(windows, test))]
+const WINDOWS_RELAUNCH_DIR_ENV: &str = "ROCKETX_RELAUNCH_DIR";
+
+#[cfg(any(windows, test))]
+fn windows_parent_dir(path: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let dir = path.rsplit_once(['\\', '/']).map(|(dir, _)| dir)?;
+    if dir.is_empty() {
+        return None;
+    }
+    if dir.len() == 2 && dir.as_bytes()[1] == b':' {
+        return Some(std::borrow::Cow::Owned(format!(r"{dir}\")));
+    }
+    Some(std::borrow::Cow::Borrowed(dir))
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_relaunch_ps_script(current_pid: u32) -> String {
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'\n\
+         $pidToWait = {current_pid}\n\
+         $deadline = (Get-Date).AddSeconds(15)\n\
+         while ((Get-Date) -lt $deadline) {{\n\
+           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+           Start-Sleep -Milliseconds 200\n\
+         }}\n\
+         Start-Sleep -Milliseconds 300\n\
+         $exe = $env:{WINDOWS_RELAUNCH_EXE_ENV}\n\
+         $dir = $env:{WINDOWS_RELAUNCH_DIR_ENV}\n\
+         if ($dir) {{\n\
+           Start-Process -FilePath $exe -WorkingDirectory $dir\n\
+         }} else {{\n\
+           Start-Process -FilePath $exe\n\
+         }}"
+    )
+}
+
+#[cfg(any(windows, test))]
+const fn build_windows_relaunch_cmd_raw_arg(has_work_dir: bool) -> &'static str {
+    if has_work_dir {
+        r#"/C "ping -n 4 127.0.0.1 >nul & start "" /D "%ROCKETX_RELAUNCH_DIR%" "%ROCKETX_RELAUNCH_EXE%"""#
+    } else {
+        r#"/C "ping -n 4 127.0.0.1 >nul & start "" "%ROCKETX_RELAUNCH_EXE%"""#
+    }
+}
+
+#[cfg(any(unix, test))]
+const fn build_unix_relaunch_sh_script(use_macos_open: bool) -> &'static str {
+    if use_macos_open {
+        "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 60 ]; do sleep 0.25; i=$((i + 1)); done; \
+         sleep 0.3; exec /usr/bin/open -n -a \"$2\""
+    } else {
+        "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 60 ]; do sleep 0.25; i=$((i + 1)); done; \
+         sleep 0.3; exec \"$2\""
+    }
+}
+
 fn spawn_delayed_relaunch() -> std::io::Result<()> {
     let exe_path = std::env::current_exe()?;
-    let exe = exe_path.to_string_lossy().to_string();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = format!("ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"", exe.replace('"', ""));
-        std::process::Command::new("cmd")
-            .args(["/C", script.as_str()])
-            .creation_flags(CREATE_NO_WINDOW)
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let creation_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        let exe = crate::cmd::windows_firewall::normalize_windows_path(&exe_path);
+        let work_dir = windows_parent_dir(&exe);
+        let ps_script = build_windows_relaunch_ps_script(std::process::id());
+        let encoded = crate::cmd::windows_firewall::encode_powershell_command(&ps_script);
+        let mut ps_cmd = std::process::Command::new("powershell.exe");
+        ps_cmd
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                encoded.as_str(),
+            ])
+            .env(WINDOWS_RELAUNCH_EXE_ENV, exe.as_str())
+            .creation_flags(creation_flags)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(dir) = work_dir.as_deref() {
+            ps_cmd.env(WINDOWS_RELAUNCH_DIR_ENV, dir);
+        } else {
+            ps_cmd.env_remove(WINDOWS_RELAUNCH_DIR_ENV);
+        }
+        if let Err(ps_err) = ps_cmd.spawn() {
+            logging!(
+                warn,
+                Type::Window,
+                "PowerShell delayed relaunch failed to spawn ({ps_err}); falling back to cmd.exe"
+            );
+            let raw_cmd = build_windows_relaunch_cmd_raw_arg(work_dir.is_some());
+            let mut cmd_proc = std::process::Command::new("cmd");
+            cmd_proc
+                .raw_arg(raw_cmd)
+                .env(WINDOWS_RELAUNCH_EXE_ENV, exe.as_str())
+                .creation_flags(creation_flags)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Some(dir) = work_dir.as_deref() {
+                cmd_proc.env(WINDOWS_RELAUNCH_DIR_ENV, dir);
+            } else {
+                cmd_proc.env_remove(WINDOWS_RELAUNCH_DIR_ENV);
+            }
+            cmd_proc.spawn()?;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let current_pid = std::process::id().to_string();
+        let (use_macos_open, target) = macos_app_bundle_path(&exe_path).map_or_else(
+            || (false, exe_path.to_string_lossy().into_owned()),
+            |bundle| (true, bundle.to_string_lossy().into_owned()),
+        );
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                build_unix_relaunch_sh_script(use_macos_open),
+                "sh",
+                current_pid.as_str(),
+                target.as_str(),
+            ])
+            .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()?;
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(bundle_path) = macos_app_bundle_path(&exe_path) {
-            let bundle = bundle_path.to_string_lossy().to_string();
-            std::process::Command::new("sh")
-                .args(["-c", "sleep 2; exec /usr/bin/open -n -a \"$1\"", "sh", bundle.as_str()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()?;
-        } else {
-            std::process::Command::new("sh")
-                .args(["-c", "sleep 2; exec \"$1\"", "sh", exe.as_str()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()?;
-        }
-    }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        std::process::Command::new("sh")
-            .args(["-c", "sleep 2; exec \"$1\"", "sh", exe.as_str()])
+        use std::os::unix::process::CommandExt as _;
+        let current_pid = std::process::id().to_string();
+        let exe = exe_path.to_string_lossy();
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                build_unix_relaunch_sh_script(false),
+                "sh",
+                current_pid.as_str(),
+                exe.as_ref(),
+            ])
+            .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -502,7 +669,7 @@ fn ui_thread_responsive() -> Option<bool> {
             WPARAM(0),
             LPARAM(0),
             SMTO_ABORTIFHUNG,
-            1_000,
+            UI_PROBE_TIMEOUT_MS,
             Some(&mut result),
         )
     };
@@ -513,6 +680,86 @@ fn ui_thread_responsive() -> Option<bool> {
 #[cfg(not(windows))]
 const fn ui_thread_responsive() -> Option<bool> {
     None
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::{
+        WINDOWS_RELAUNCH_DIR_ENV, WINDOWS_RELAUNCH_EXE_ENV, build_unix_relaunch_sh_script,
+        build_windows_relaunch_cmd_raw_arg, build_windows_relaunch_ps_script, windows_parent_dir,
+    };
+    use crate::cmd::windows_firewall::{encode_powershell_command, normalize_windows_path};
+    use std::path::Path;
+
+    #[test]
+    fn windows_path_normalization_and_parent_dir_handle_roots_and_unc() {
+        assert_eq!(
+            normalize_windows_path(Path::new(r"\\?\C:\Users\Ken’s %TMP%\RocketX\rocketx.exe")),
+            r"C:\Users\Ken’s %TMP%\RocketX\rocketx.exe"
+        );
+        assert_eq!(
+            normalize_windows_path(Path::new(r"\\?\UNC\server\share\RocketX\rocketx.exe")),
+            r"\\server\share\RocketX\rocketx.exe"
+        );
+        assert_eq!(
+            windows_parent_dir(r"C:\rocketx.exe").as_deref(),
+            Some(r"C:\")
+        );
+        assert_eq!(
+            windows_parent_dir(r"C:\Users\Ken’s %TMP%\RocketX\rocketx.exe").as_deref(),
+            Some(r"C:\Users\Ken’s %TMP%\RocketX")
+        );
+        assert_eq!(
+            windows_parent_dir(r"\\server\share\RocketX\rocketx.exe").as_deref(),
+            Some(r"\\server\share\RocketX")
+        );
+        assert_eq!(windows_parent_dir("rocketx.exe"), None);
+    }
+
+    #[test]
+    fn windows_relaunch_ps_script_uses_env_vars_and_waits_for_pid() {
+        let script = build_windows_relaunch_ps_script(4242);
+        assert!(script.contains("$pidToWait = 4242"));
+        assert!(script.contains("Get-Process -Id $pidToWait"));
+        assert!(script.contains(&format!("$env:{WINDOWS_RELAUNCH_EXE_ENV}")));
+        assert!(script.contains(&format!("$env:{WINDOWS_RELAUNCH_DIR_ENV}")));
+        assert!(script.contains("Start-Process -FilePath $exe -WorkingDirectory $dir"));
+        let encoded = encode_powershell_command(&script);
+        assert!(!encoded.is_empty());
+        assert!(!encoded.contains([' ', '"', '\'']));
+    }
+
+    #[test]
+    fn windows_relaunch_cmd_raw_arg_preserves_unescaped_start_quotes() {
+        let with_dir = build_windows_relaunch_cmd_raw_arg(true);
+        assert!(!with_dir.contains(r#"\""#));
+        assert_eq!(
+            with_dir,
+            r#"/C "ping -n 4 127.0.0.1 >nul & start "" /D "%ROCKETX_RELAUNCH_DIR%" "%ROCKETX_RELAUNCH_EXE%"""#
+        );
+
+        let without_dir = build_windows_relaunch_cmd_raw_arg(false);
+        assert!(!without_dir.contains(r#"\""#));
+        assert_eq!(
+            without_dir,
+            r#"/C "ping -n 4 127.0.0.1 >nul & start "" "%ROCKETX_RELAUNCH_EXE%"""#
+        );
+    }
+
+    #[test]
+    fn unix_relaunch_sh_script_waits_for_pid_and_uses_positional_args() {
+        let macos = build_unix_relaunch_sh_script(true);
+        assert!(macos.contains("kill -0 \"$1\""));
+        assert!(macos.contains("[ \"$i\" -lt 60 ]"));
+        assert!(macos.contains("sleep 0.25"));
+        assert!(macos.contains("exec /usr/bin/open -n -a \"$2\""));
+
+        let direct = build_unix_relaunch_sh_script(false);
+        assert!(direct.contains("kill -0 \"$1\""));
+        assert!(direct.contains("[ \"$i\" -lt 60 ]"));
+        assert!(direct.contains("sleep 0.25"));
+        assert!(direct.contains("exec \"$2\""));
+    }
 }
 
 #[cfg(test)]

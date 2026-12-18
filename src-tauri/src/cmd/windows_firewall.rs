@@ -3,10 +3,8 @@
 
 #[cfg(any(target_os = "windows", test))]
 use std::collections::HashMap;
-#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 
-#[cfg(any(target_os = "windows", test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::Serialize;
 
@@ -37,11 +35,30 @@ impl WindowsFirewallState {
 
 #[cfg(any(target_os = "windows", test))]
 fn escape_ps_single_quoted(value: &str) -> String {
-    value.replace('\'', "''")
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            escaped.push(ch);
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// Normalizes a Windows executable/installer path by stripping `\\?\` and converting `\\?\UNC\` to `\\`.
+pub(crate) fn normalize_windows_path(path: &Path) -> String {
+    let simplified = dunce::simplified(path);
+    let raw = simplified.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return rest.to_owned();
+    }
+    raw.into_owned()
 }
 
 /// Encodes a PowerShell script as UTF-16LE Base64 for `-EncodedCommand` (Unicode & quoting safe).
-#[cfg(any(target_os = "windows", test))]
 pub(crate) fn encode_powershell_command(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -278,8 +295,7 @@ mod platform {
 
     fn current_exe_path() -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|e| format!("failed to locate current executable: {e}"))?;
-        let canonical = dunce::simplified(&exe);
-        Ok(canonical.to_string_lossy().to_string())
+        Ok(normalize_windows_path(&exe))
     }
 
     fn run_powershell_hidden(script: &str) -> Result<std::process::Output, String> {
@@ -499,5 +515,21 @@ mod tests {
         let remove = build_remove_powershell_script(Some(r"C:\Users\O'Brien\rocketx.exe"));
         assert!(remove.contains(r"'C:\Users\O''Brien\rocketx.exe'"));
         assert!(remove.contains("Remove-NetFirewallRule"));
+    }
+
+    #[test]
+    fn scripts_escape_unicode_curly_single_quotes() {
+        let path = "C:\\Users\\Ken\u{2018}a\u{2019}b\u{201A}c\u{201B}d's\\rocket\u{2019}x.exe";
+        let expected_path =
+            "'C:\\Users\\Ken\u{2018}\u{2018}a\u{2019}\u{2019}b\u{201A}\u{201A}c\u{201B}\u{201B}d''s\\rocket\u{2019}\u{2019}x.exe'";
+
+        let allow = build_allow_powershell_script(path);
+        assert!(allow.contains(expected_path));
+
+        let remove = build_remove_powershell_script(Some(path));
+        assert!(remove.contains(expected_path));
+
+        let query = build_query_powershell_script(path);
+        assert!(query.contains("'rocket\u{2019}\u{2019}x.exe'"));
     }
 }

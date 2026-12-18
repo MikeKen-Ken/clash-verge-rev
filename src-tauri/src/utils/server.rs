@@ -121,19 +121,13 @@ async fn notify_existing(port: u16) -> Result<()> {
 
 /// Close and a second launch cannot escape a stuck window while this process keeps the port.
 pub fn exit_if_window_is_stuck() {
-    if !window_liveness::should_yield_to_next_instance() {
+    if crate::core::handle::Handle::global().is_exiting()
+        || lightweight::is_in_lightweight_mode()
+        || !window_liveness::should_yield_to_next_instance()
+    {
         return;
     }
-    logging!(
-        error,
-        Type::Window,
-        "Window is stuck; releasing the singleton so a new instance can start"
-    );
-    shutdown_embedded_server();
-    if let Some(child) = crate::core::CoreManager::global().take_child_sidecar() {
-        let _ = child.kill();
-    }
-    std::process::exit(0);
+    window_liveness::restart_stuck_process("window_close_while_stuck", true);
 }
 
 /// The embed server only be used to implement singleton process

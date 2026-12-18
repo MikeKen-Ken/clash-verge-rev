@@ -11,6 +11,7 @@ mod runtime;
 pub use runtime::{
     note_heartbeat, note_window_created, note_window_destroyed, note_window_shown, should_yield_to_next_instance, start,
 };
+pub(crate) use runtime::restart_stuck_process;
 
 /// What a second launch should do with the process that already holds the singleton port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,7 @@ const PROBE_GRACE_MS: u64 = 20_000;
 const STALE_MS: u64 = 30_000;
 const RECREATE_COOLDOWN_MS: u64 = 45_000;
 const GENERATION_GRACE_MS: u64 = 45_000;
-const UI_FAILURES_BEFORE_RESTART: u8 = 2;
+const UI_FAILURES_BEFORE_RESTART: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LivenessAction {
@@ -129,6 +130,7 @@ impl WindowLiveness {
         if !self.ever_alive || self.hard_restart_sent {
             return;
         }
+        self.ui_failures = 0;
         self.on_screen_since_ms = None;
         if window_on_screen {
             self.on_screen_since_ms = Some(now_ms);
@@ -140,13 +142,22 @@ impl WindowLiveness {
         }
     }
 
+    pub fn note_window_destroyed(&mut self) {
+        self.on_screen_since_ms = None;
+        self.ui_failures = 0;
+    }
+
     pub fn note_show(&mut self, now_ms: u64) {
         if self.probe_on_show {
             self.arm_probe(now_ms);
         }
     }
 
-    pub fn note_ui_probe(&mut self, now_ms: u64, responsive: bool) -> LivenessAction {
+    pub const fn ui_thread_stuck(&self) -> bool {
+        self.ui_failures >= UI_FAILURES_BEFORE_RESTART
+    }
+
+    pub fn note_ui_probe(&mut self, now_ms: u64, responsive: bool, window_on_screen: bool) -> LivenessAction {
         if responsive {
             self.ui_failures = 0;
             return LivenessAction::None;
@@ -158,6 +169,9 @@ impl WindowLiveness {
         }
         self.ui_failures = self.ui_failures.saturating_add(1);
         if self.ui_failures < UI_FAILURES_BEFORE_RESTART {
+            return LivenessAction::None;
+        }
+        if !window_on_screen {
             return LivenessAction::None;
         }
         self.hard_restart_sent = true;
@@ -194,6 +208,10 @@ impl WindowLiveness {
     }
 
     pub fn poll(&mut self, now_ms: u64, gate: LivenessGate) -> LivenessAction {
+        if gate.exiting || gate.lightweight {
+            self.clear_inactive_probes();
+            return LivenessAction::None;
+        }
         if let Some(action) = self.pending_restart(now_ms) {
             return action;
         }
@@ -209,6 +227,16 @@ impl WindowLiveness {
         self.due_action(now_ms)
     }
 
+    fn clear_inactive_probes(&mut self) {
+        self.probe_on_show = false;
+        self.probe_deadline_ms = None;
+        self.fresh_after_ms = None;
+        self.on_screen_since_ms = None;
+        self.awaiting_generation = false;
+        self.generation_deadline_ms = None;
+        self.ui_failures = 0;
+    }
+
     fn pending_restart(&mut self, now_ms: u64) -> Option<LivenessAction> {
         if self.hard_restart_sent {
             return Some(LivenessAction::None);
@@ -221,13 +249,6 @@ impl WindowLiveness {
     }
 
     fn gate_blocks(&mut self, gate: LivenessGate) -> bool {
-        if gate.exiting || gate.lightweight {
-            self.probe_on_show = false;
-            self.probe_deadline_ms = None;
-            self.fresh_after_ms = None;
-            self.on_screen_since_ms = None;
-            return true;
-        }
         if !gate.window_exists || !gate.window_on_screen {
             self.on_screen_since_ms = None;
             return true;
@@ -416,18 +437,92 @@ mod tests {
     }
 
     #[test]
+    fn lightweight_mode_cancels_pending_generation_restart() {
+        let mut life = WindowLiveness::new();
+        life.note_heartbeat(0);
+        assert_eq!(life.poll(0, shown()), LivenessAction::None);
+        assert_eq!(life.poll(STALE_MS, shown()), LivenessAction::RecreateWindow);
+
+        let lightweight = LivenessGate {
+            lightweight: true,
+            ..hidden()
+        };
+        assert_eq!(life.poll(STALE_MS + GENERATION_GRACE_MS, lightweight), LivenessAction::None);
+        assert_eq!(life.poll(STALE_MS + GENERATION_GRACE_MS + 1_000, shown()), LivenessAction::None);
+    }
+
+    #[test]
+    fn lightweight_mode_clears_ui_failures_and_stops_yielding() {
+        let mut life = WindowLiveness::new();
+        life.note_heartbeat(0);
+        for step in 1..=UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(
+                life.note_ui_probe(u64::from(step) * 1_000, false, false),
+                LivenessAction::None
+            );
+        }
+        assert!(life.ui_thread_stuck());
+        assert!(life.should_yield_to_next_instance(10_000, false));
+
+        let lightweight = LivenessGate {
+            lightweight: true,
+            ..hidden()
+        };
+        assert_eq!(life.poll(10_500, lightweight), LivenessAction::None);
+        assert!(!life.ui_thread_stuck());
+        assert!(!life.should_yield_to_next_instance(10_500, false));
+        assert_eq!(life.note_ui_probe(11_000, false, true), LivenessAction::None);
+    }
+
+    #[test]
+    fn window_destroyed_clears_ui_failures() {
+        let mut life = WindowLiveness::new();
+        life.note_heartbeat(0);
+        for step in 1..=UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(
+                life.note_ui_probe(u64::from(step) * 1_000, false, false),
+                LivenessAction::None
+            );
+        }
+        assert!(life.ui_thread_stuck());
+        life.note_window_destroyed();
+        assert!(!life.ui_thread_stuck());
+        assert!(!life.should_yield_to_next_instance(10_000, false));
+    }
+
+    #[test]
+    fn resume_clears_prior_ui_failures() {
+        let mut life = WindowLiveness::new();
+        life.note_heartbeat(0);
+        for step in 1..UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(
+                life.note_ui_probe(u64::from(step) * 1_000, false, true),
+                LivenessAction::None
+            );
+        }
+        life.note_resume(10_000, true);
+        assert_eq!(life.note_ui_probe(11_000, false, true), LivenessAction::None);
+    }
+
+    #[test]
     fn stuck_ui_thread_restarts_without_recreating() {
         let mut life = WindowLiveness::new();
         life.note_heartbeat(0);
-        assert_eq!(life.note_ui_probe(1_000, false), LivenessAction::None);
-        assert_eq!(life.note_ui_probe(2_000, false), LivenessAction::HardRestart);
+        for step in 1..UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(life.note_ui_probe(u64::from(step) * 1_000, false, true), LivenessAction::None);
+        }
+        assert_eq!(
+            life.note_ui_probe(u64::from(UI_FAILURES_BEFORE_RESTART) * 1_000, false, true),
+            LivenessAction::HardRestart
+        );
     }
 
     #[test]
     fn ui_thread_probe_ignores_a_window_that_has_never_answered() {
         let mut life = WindowLiveness::new();
-        assert_eq!(life.note_ui_probe(1_000, false), LivenessAction::None);
-        assert_eq!(life.note_ui_probe(2_000, false), LivenessAction::None);
+        for step in 1..=UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(life.note_ui_probe(u64::from(step) * 1_000, false, true), LivenessAction::None);
+        }
     }
 
     #[test]
@@ -449,11 +544,44 @@ mod tests {
     fn stuck_ui_thread_yields_even_when_a_heartbeat_just_arrived() {
         let mut life = WindowLiveness::new();
         life.note_heartbeat(0);
-        assert_eq!(life.note_ui_probe(1_000, false), LivenessAction::None);
-        assert!(!life.should_yield_to_next_instance(1_000, true));
-        assert_eq!(life.note_ui_probe(2_000, false), LivenessAction::HardRestart);
-        life.note_heartbeat(2_000);
-        assert!(life.should_yield_to_next_instance(2_000, true));
+        for step in 1..UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(life.note_ui_probe(u64::from(step) * 1_000, false, true), LivenessAction::None);
+            assert!(!life.should_yield_to_next_instance(u64::from(step) * 1_000, true));
+        }
+        let restart_ms = u64::from(UI_FAILURES_BEFORE_RESTART) * 1_000;
+        assert_eq!(life.note_ui_probe(restart_ms, false, true), LivenessAction::HardRestart);
+        life.note_heartbeat(restart_ms);
+        assert!(life.should_yield_to_next_instance(restart_ms, true));
+    }
+
+    #[test]
+    fn hidden_stuck_ui_thread_yields_without_hard_restarting() {
+        let mut life = WindowLiveness::new();
+        life.note_heartbeat(0);
+        for step in 1..=(UI_FAILURES_BEFORE_RESTART + 2) {
+            assert_eq!(
+                life.note_ui_probe(u64::from(step) * 1_000, false, false),
+                LivenessAction::None
+            );
+        }
+        assert!(life.ui_thread_stuck());
+        assert!(life.should_yield_to_next_instance(10_000, false));
+
+        assert_eq!(life.note_ui_probe(11_000, true, false), LivenessAction::None);
+        assert!(!life.ui_thread_stuck());
+        assert!(!life.should_yield_to_next_instance(11_000, false));
+
+        for step in 1..=UI_FAILURES_BEFORE_RESTART {
+            assert_eq!(
+                life.note_ui_probe(11_000 + u64::from(step) * 1_000, false, false),
+                LivenessAction::None
+            );
+        }
+        assert!(life.ui_thread_stuck());
+        assert_eq!(
+            life.note_ui_probe(11_000 + u64::from(UI_FAILURES_BEFORE_RESTART + 1) * 1_000, false, true),
+            LivenessAction::HardRestart
+        );
     }
 
     #[test]

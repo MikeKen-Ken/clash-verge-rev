@@ -54,7 +54,9 @@ impl TaskMode {
 
 fn get_exe_path() -> Result<PathBuf> {
     let exe_path = std::env::current_exe().map_err(|e| anyhow!("failed to get exe path: {}", e))?;
-    Ok(exe_path)
+    Ok(PathBuf::from(
+        crate::cmd::windows_firewall::normalize_windows_path(&exe_path),
+    ))
 }
 
 fn get_task_user_id() -> Result<String> {

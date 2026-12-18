@@ -486,7 +486,9 @@ pub fn run() {
             if core::handle::Handle::global().is_exiting() {
                 return;
             }
-            server::exit_if_window_is_stuck();
+            if code.is_none() {
+                server::exit_if_window_is_stuck();
+            }
 
             AsyncHandler::block_on(async {
                 let _ = handle::Handle::mihomo().await.clear_all_ws_connections().await;

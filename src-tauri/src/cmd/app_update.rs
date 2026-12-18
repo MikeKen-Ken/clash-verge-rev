@@ -763,12 +763,11 @@ fn launch_windows_installer_blocking(installer_path: &Path) -> Result<(), String
     // Launch asynchronously with UAC elevation via Start-Process -Verb RunAs (without -Wait).
     // If the user cancels UAC, Start-Process exits non-zero immediately so RocketX stays alive;
     // once UAC is approved, Start-Process spawns the elevated installer and returns 0 right away.
-    let escaped_path = installer_path.to_string_lossy().replace('\'', "''");
-    let ps_script = format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         Start-Process -FilePath '{escaped_path}' -ArgumentList @('/P', '/UPDATE', '/R') -Verb RunAs | Out-Null"
-    );
-    let encoded = crate::cmd::windows_firewall::encode_powershell_command(&ps_script);
+    let normalized_path = crate::cmd::windows_firewall::normalize_windows_path(installer_path);
+    let ps_script = "$ErrorActionPreference = 'Stop'\n\
+         Start-Process -FilePath $env:ROCKETX_INSTALLER_PATH \
+         -ArgumentList @('/P', '/UPDATE', '/R') -Verb RunAs | Out-Null";
+    let encoded = crate::cmd::windows_firewall::encode_powershell_command(ps_script);
     let output = StdCommand::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -778,6 +777,7 @@ fn launch_windows_installer_blocking(installer_path: &Path) -> Result<(), String
             "-EncodedCommand",
             &encoded,
         ])
+        .env("ROCKETX_INSTALLER_PATH", normalized_path.as_str())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("调用系统提权组件失败: {e}"))?;
