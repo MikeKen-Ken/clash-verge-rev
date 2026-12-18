@@ -32,8 +32,50 @@
 import { execSync } from "child_process";
 import fs from "fs/promises";
 import path from "path";
+import { pathToFileURL } from "url";
 
 import { program } from "commander";
+
+/**
+ * 返回 CI 运行序号后缀（如 `.412`，重跑尝试 > 1 时为 `.412.2`）。
+ * 避免同一天仅升级内置内核重新打包时版本号与旧包撞名导致应用内跳过更新。
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function getAutobuildRunSuffix(env = process.env) {
+  const runNumber =
+    typeof env?.GITHUB_RUN_NUMBER === "string"
+      ? env.GITHUB_RUN_NUMBER.trim()
+      : "";
+  if (!/^\d+$/.test(runNumber)) {
+    return "";
+  }
+  const runAttempt =
+    typeof env?.GITHUB_RUN_ATTEMPT === "string"
+      ? env.GITHUB_RUN_ATTEMPT.trim()
+      : "";
+  if (/^\d+$/.test(runAttempt) && Number.parseInt(runAttempt, 10) > 1) {
+    return `.${runNumber}.${runAttempt}`;
+  }
+  return `.${runNumber}`;
+}
+
+/**
+ * 组装 autobuild / autobuild-latest 版本号。
+ * @param {string} baseVersion
+ * @param {string} dateStr
+ * @param {string} commitShort
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function formatAutobuildVersion(
+  baseVersion,
+  dateStr,
+  commitShort,
+  env = process.env,
+) {
+  return `${baseVersion}+ab.${dateStr}.${commitShort}${getAutobuildRunSuffix(env)}`;
+}
 
 /**
  * 获取当前 git 短 commit hash
@@ -285,13 +327,21 @@ async function main(versionArg) {
       const baseVersion = getBaseVersion(currentVersion);
 
       if (versionArg.toLowerCase() === "autobuild") {
-        // 格式: 2.3.0+ab.1004.cc39b27（缩短包名）
-        // 使用 Tauri 相关的最新 commit hash
-        newVersion = `${baseVersion}+ab.${generateShortTimestamp(true, true)}`;
-      } else if (versionArg.toLowerCase() === "autobuild-latest") {
-        // 格式: 2.3.0+ab.1004.a1b2c3d（MMDD + 最新 Tauri 提交，缩短 release 文件名）
+        // 格式: 2.3.0+ab.1004.cc39b27[.run[.attempt]]（缩短包名，CI 追加运行序号防同日撞名）
         const latestTauriCommit = getLatestTauriCommit();
-        newVersion = `${baseVersion}+ab.${generateShortTimestamp(false, false, false)}.${latestTauriCommit}`;
+        newVersion = formatAutobuildVersion(
+          baseVersion,
+          generateShortTimestamp(false, false, false),
+          latestTauriCommit,
+        );
+      } else if (versionArg.toLowerCase() === "autobuild-latest") {
+        // 格式: 2.3.0+ab.1004.a1b2c3d[.run[.attempt]]（MMDD + 最新 Tauri 提交 + CI 运行序号）
+        const latestTauriCommit = getLatestTauriCommit();
+        newVersion = formatAutobuildVersion(
+          baseVersion,
+          generateShortTimestamp(false, false, false),
+          latestTauriCommit,
+        );
       } else if (versionArg.toLowerCase() === "deploytest") {
         // 格式: 2.3.0+deploytest.1004.cc39b27
         // 使用 Tauri 相关的最新 commit hash
@@ -318,9 +368,14 @@ async function main(versionArg) {
   }
 }
 
-program
-  .name("pnpm release-version")
-  .description("Update project version numbers")
-  .argument("<version>", "version tag or full version")
-  .action(main)
-  .parse(process.argv);
+if (
+  process.argv[1] &&
+  pathToFileURL(process.argv[1]).href === import.meta.url
+) {
+  program
+    .name("pnpm release-version")
+    .description("Update project version numbers")
+    .argument("<version>", "version tag or full version")
+    .action(main)
+    .parse(process.argv);
+}

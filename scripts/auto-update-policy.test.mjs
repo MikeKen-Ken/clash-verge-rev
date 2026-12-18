@@ -357,3 +357,45 @@ test("fork-update gates mirror fallback on SHA-256 and invokes startAppUpdate", 
     globalThis.OS_ARCH = prevArch;
   }
 });
+
+test("release-version appends CI run number and retry attempt for autobuild uniqueness", async () => {
+  const { getAutobuildRunSuffix, formatAutobuildVersion } = await import(
+    "./release-version.mjs"
+  );
+
+  assert.equal(getAutobuildRunSuffix({}), "");
+  assert.equal(getAutobuildRunSuffix({ GITHUB_RUN_NUMBER: "abc" }), "");
+  assert.equal(getAutobuildRunSuffix({ GITHUB_RUN_NUMBER: "412" }), ".412");
+  assert.equal(
+    getAutobuildRunSuffix({
+      GITHUB_RUN_NUMBER: "412",
+      GITHUB_RUN_ATTEMPT: "1",
+    }),
+    ".412",
+  );
+  assert.equal(
+    getAutobuildRunSuffix({
+      GITHUB_RUN_NUMBER: "412",
+      GITHUB_RUN_ATTEMPT: "2",
+    }),
+    ".412.2",
+  );
+  assert.equal(
+    formatAutobuildVersion("2.4.6", "1219", "7d12121", {}),
+    "2.4.6+ab.1219.7d12121",
+  );
+  assert.equal(
+    formatAutobuildVersion("2.4.6", "1219", "7d12121", {
+      GITHUB_RUN_NUMBER: "412",
+      GITHUB_RUN_ATTEMPT: "1",
+    }),
+    "2.4.6+ab.1219.7d12121.412",
+  );
+  assert.equal(
+    formatAutobuildVersion("2.4.6", "1219", "7d12121", {
+      GITHUB_RUN_NUMBER: "412",
+      GITHUB_RUN_ATTEMPT: "2",
+    }),
+    "2.4.6+ab.1219.7d12121.412.2",
+  );
+});

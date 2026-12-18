@@ -228,6 +228,14 @@ const shouldOfferForkUpdate = (remote, local, pubDate, nowMs) => {
   if (precedenceComparison !== 0) {
     return precedenceComparison > 0;
   }
+  if (
+    remoteParts.build[0] === "ab" &&
+    localParts.build[0] === "ab" &&
+    remoteParts.build[1] === localParts.build[1] &&
+    remoteParts.build[2] === localParts.build[2]
+  ) {
+    return comparison > 0;
+  }
   const localTime = inferAutobuildTime(local, nowMs);
   const remoteInferred = inferAutobuildTime(remote, nowMs);
   const remotePublished = pubDate ? Date.parse(pubDate) : Number.NaN;
@@ -278,6 +286,51 @@ const offerCases = [
     local: "2.4.6+ab.0104.new",
     pubDate: "2026-12-31T12:00:00+08:00",
     nowMs: Date.parse("2027-01-05T12:00:00+08:00"),
+    expect: false,
+  },
+  {
+    name: "同日仅升内核重打包（无序号旧版 -> 有序号新版，无 pub_date）",
+    remote: "2.4.6+ab.1219.7d12121.412",
+    local: "2.4.6+ab.1219.7d12121",
+    nowMs: Date.parse("2026-12-19T04:10:00+08:00"),
+    expect: true,
+  },
+  {
+    name: "同日仅升内核重打包（无序号旧版 -> 有序号新版，带 pub_date）",
+    remote: "2.4.6+ab.1219.7d12121.412",
+    local: "2.4.6+ab.1219.7d12121",
+    pubDate: "2026-12-19T04:10:00+08:00",
+    nowMs: Date.parse("2026-12-19T04:11:00+08:00"),
+    expect: true,
+  },
+  {
+    name: "同日连续两次重打包（run 412 -> run 413）",
+    remote: "2.4.6+ab.1219.7d12121.413",
+    local: "2.4.6+ab.1219.7d12121.412",
+    nowMs: Date.parse("2026-12-19T04:15:00+08:00"),
+    expect: true,
+  },
+  {
+    name: "带运行序号完全相同则已是最新",
+    remote: "2.4.6+ab.1219.7d12121.412",
+    local: "2.4.6+ab.1219.7d12121.412",
+    pubDate: "2026-12-19T04:10:00+08:00",
+    nowMs: Date.parse("2026-12-19T04:15:00+08:00"),
+    expect: false,
+  },
+  {
+    name: "同日更旧运行序号不得覆盖更新序号（无 pub_date）",
+    remote: "2.4.6+ab.1219.7d12121.412",
+    local: "2.4.6+ab.1219.7d12121.413",
+    nowMs: Date.parse("2026-12-19T04:15:00+08:00"),
+    expect: false,
+  },
+  {
+    name: "同日更旧运行序号不得覆盖更新序号（带 pub_date）",
+    remote: "2.4.6+ab.1219.7d12121.412",
+    local: "2.4.6+ab.1219.7d12121.413",
+    pubDate: "2026-12-19T04:05:00+08:00",
+    nowMs: Date.parse("2026-12-19T04:15:00+08:00"),
     expect: false,
   },
 ];

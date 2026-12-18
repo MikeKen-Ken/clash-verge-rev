@@ -245,6 +245,15 @@ export const shouldOfferForkUpdate = (
     return precedenceComparison > 0;
   }
 
+  if (
+    remoteParts.build[0] === "ab" &&
+    localParts.build[0] === "ab" &&
+    remoteParts.build[1] === localParts.build[1] &&
+    remoteParts.build[2] === localParts.build[2]
+  ) {
+    return comparison > 0;
+  }
+
   const localTime = inferAutobuildTime(localVersion, nowMs);
   const remoteInferred = inferAutobuildTime(remoteVersion, nowMs);
   const remotePublished = pubDate ? Date.parse(pubDate) : Number.NaN;
