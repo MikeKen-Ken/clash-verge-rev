@@ -1135,6 +1135,61 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
     not(any(target_os = "windows", target_os = "macos")),
     allow(clippy::unused_async)
 )]
+const POST_UPDATE_SHOW_WINDOW_MARKER: &str = ".post-update-show-window";
+const POST_UPDATE_MARKER_MAX_AGE_SECS: u64 = 1800;
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn post_update_show_window_marker_path() -> Option<PathBuf> {
+    dirs::app_home_dir()
+        .ok()
+        .map(|dir| dir.join(POST_UPDATE_SHOW_WINDOW_MARKER))
+}
+
+fn write_post_update_show_window_marker_at(path: &Path, now_secs: u64) {
+    if let Err(err) = std::fs::write(path, now_secs.to_string()) {
+        logging!(
+            warn,
+            Type::System,
+            "Failed to write post-update show-window marker {}: {err}",
+            path.display()
+        );
+    }
+}
+
+fn take_post_update_show_window_flag_at(path: &Path, now_secs: u64) -> bool {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(_) => return false,
+    };
+    let _ = std::fs::remove_file(path);
+    let Ok(ts) = raw.trim().parse::<u64>() else {
+        return false;
+    };
+    if now_secs >= ts {
+        now_secs - ts <= POST_UPDATE_MARKER_MAX_AGE_SECS
+    } else {
+        ts - now_secs <= 300
+    }
+}
+
+pub fn mark_post_update_show_window() {
+    if let Some(path) = post_update_show_window_marker_path() {
+        write_post_update_show_window_marker_at(&path, current_unix_secs());
+    }
+}
+
+pub fn take_post_update_show_window_flag() -> bool {
+    post_update_show_window_marker_path()
+        .map(|path| take_post_update_show_window_flag_at(&path, current_unix_secs()))
+        .unwrap_or(false)
+}
+
 async fn execute_platform_install_and_quit(task_id: u64, installer_path: PathBuf) -> Result<(), String> {
     update_task_snapshot(task_id, |snap| {
         snap.stage = UpdateStage::Installing;
@@ -1166,6 +1221,7 @@ async fn execute_platform_install_and_quit(task_id: u64, installer_path: PathBuf
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        mark_post_update_show_window();
         update_task_snapshot(task_id, |snap| {
             snap.stage = UpdateStage::Completed;
             snap.percent = Some(100.0);
@@ -1231,8 +1287,7 @@ async fn run_update_pipeline(
 
 /// Fetches the official GitHub Releases `update.json` through Clash's active proxy / TUN / direct fallback
 /// so manifest integrity (including `sha256`) is anchored strictly to GitHub's official TLS certificate.
-#[tauri::command]
-pub async fn fetch_app_update_manifest() -> CmdResult<smartstring::alias::String> {
+pub async fn fetch_official_update_manifest_text() -> Result<String, String> {
     let cache_bust = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1247,10 +1302,8 @@ pub async fn fetch_app_update_manifest() -> CmdResult<smartstring::alias::String
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                let text = resp
-                    .text_with_charset()
-                    .map_err(|e| smartstring::alias::String::from(e.to_string()))?;
-                return Ok(smartstring::alias::String::from(text));
+                let text = resp.text_with_charset().map_err(|e| e.to_string())?;
+                return Ok(text.to_owned());
             }
             Ok(resp) => {
                 last_error = format!("HTTP {}", resp.status());
@@ -1261,7 +1314,15 @@ pub async fn fetch_app_update_manifest() -> CmdResult<smartstring::alias::String
         }
     }
 
-    Err(format!("无法获取官方更新清单: {last_error}").into())
+    Err(format!("无法获取官方更新清单: {last_error}"))
+}
+
+#[tauri::command]
+pub async fn fetch_app_update_manifest() -> CmdResult<smartstring::alias::String> {
+    fetch_official_update_manifest_text()
+        .await
+        .map(smartstring::alias::String::from)
+        .map_err(smartstring::alias::String::from)
 }
 
 #[tauri::command]
@@ -1508,5 +1569,28 @@ mod tests {
         assert!(relaunch.contains("kill -TERM 4242"));
         assert!(relaunch.contains("rm -rf '/tmp/backup.app'"));
         assert!(relaunch.contains("open '/Applications/RocketX.app'"));
+    }
+
+    #[test]
+    fn post_update_show_window_marker_is_one_shot_and_expires() {
+        let dir = std::env::temp_dir().join(format!(
+            "rocketx-post-update-marker-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let marker = dir.join(POST_UPDATE_SHOW_WINDOW_MARKER);
+
+        write_post_update_show_window_marker_at(&marker, 10_000);
+        assert!(take_post_update_show_window_flag_at(&marker, 10_030));
+        assert!(!take_post_update_show_window_flag_at(&marker, 10_031));
+
+        write_post_update_show_window_marker_at(&marker, 10_000);
+        assert!(!take_post_update_show_window_flag_at(&marker, 12_000));
+        assert!(!marker.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

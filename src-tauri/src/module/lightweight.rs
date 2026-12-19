@@ -77,13 +77,17 @@ async fn refresh_lightweight_tray_state() {
 }
 
 pub async fn auto_lightweight_boot() -> Result<()> {
+    auto_lightweight_boot_with_silent_override(false).await
+}
+
+pub async fn auto_lightweight_boot_with_silent_override(skip_silent_lightweight: bool) -> Result<()> {
     let verge_config = Config::verge().await;
     let is_enable_auto = verge_config.data_arc().enable_auto_light_weight_mode.unwrap_or(false);
     let is_silent_start = verge_config.data_arc().enable_silent_start.unwrap_or(false);
     if is_enable_auto {
         enable_auto_light_weight_mode().await;
     }
-    if is_silent_start {
+    if is_silent_start && !skip_silent_lightweight {
         entry_lightweight_mode().await;
     }
     Ok(())

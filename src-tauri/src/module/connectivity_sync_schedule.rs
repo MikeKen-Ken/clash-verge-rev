@@ -25,6 +25,8 @@ const MIN_INTERVAL_HOURS: u32 = 1;
 const MAX_INTERVAL_HOURS: u32 = 168;
 const MS_PER_HOUR: i64 = 60 * 60 * 1000;
 const BACKOFF_MINUTES: [u64; 4] = [1, 2, 5, 10];
+const LIVE_ORDER_INITIAL_DELAY: Duration = Duration::from_secs(60);
+const LIVE_ORDER_WATCH_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ConnectivitySyncSettings {
@@ -89,6 +91,7 @@ pub struct ConnectivitySyncScheduler {
     settings: Arc<RwLock<ConnectivitySyncSettings>>,
     settings_tx: watch::Sender<ConnectivitySyncSettings>,
     runner_started: AtomicBool,
+    live_order_watcher_started: AtomicBool,
 }
 
 impl ConnectivitySyncScheduler {
@@ -100,6 +103,7 @@ impl ConnectivitySyncScheduler {
                 settings: Arc::new(RwLock::new(ConnectivitySyncSettings::default())),
                 settings_tx: tx,
                 runner_started: AtomicBool::new(false),
+                live_order_watcher_started: AtomicBool::new(false),
             }
         })
     }
@@ -107,6 +111,7 @@ impl ConnectivitySyncScheduler {
     pub async fn init(&self) -> Result<()> {
         self.apply_settings(Self::load_settings().await);
         self.maybe_start_runner();
+        self.ensure_live_order_watcher();
         Ok(())
     }
 
@@ -151,6 +156,48 @@ impl ConnectivitySyncScheduler {
         AsyncHandler::spawn(move || async move {
             Self::run_scheduler(&mut rx).await;
         });
+    }
+
+    fn ensure_live_order_watcher(&self) {
+        if self.live_order_watcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        AsyncHandler::spawn(|| async {
+            Self::run_live_order_watcher().await;
+        });
+    }
+
+    async fn run_live_order_watcher() {
+        tokio::time::sleep(LIVE_ORDER_INITIAL_DELAY).await;
+        let mut last_fingerprint: Option<(Option<u128>, Option<u128>)> = None;
+        let mut ticker = tokio::time::interval(LIVE_ORDER_WATCH_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let current = crate::enhance::connectivity_order::connectivity_order_source_mtime_fingerprint();
+            if current == (None, None) || last_fingerprint == Some(current) {
+                continue;
+            }
+            match crate::enhance::connectivity_order::sync_live_connectivity_order_to_core().await {
+                Ok(updated) => {
+                    last_fingerprint = Some(current);
+                    if updated > 0 {
+                        logging!(
+                            info,
+                            Type::Network,
+                            "Headless live connectivity reorder updated {updated} group(s)"
+                        );
+                    }
+                }
+                Err(error) => {
+                    logging!(
+                        warn,
+                        Type::Network,
+                        "Headless live connectivity reorder skipped/failed: {error:#}"
+                    );
+                }
+            }
+        }
     }
 
     async fn run_scheduler(rx: &mut watch::Receiver<ConnectivitySyncSettings>) {
@@ -202,6 +249,23 @@ impl ConnectivitySyncScheduler {
                                 result.device_count,
                                 result.proxy_count
                             );
+                            match crate::enhance::connectivity_order::sync_live_connectivity_order_to_core().await {
+                                Ok(updated) if updated > 0 => {
+                                    logging!(
+                                        info,
+                                        Type::Network,
+                                        "Post-sync live connectivity reorder updated {updated} group(s)"
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    logging!(
+                                        warn,
+                                        Type::Network,
+                                        "Post-sync live connectivity reorder failed: {err:#}"
+                                    );
+                                }
+                            }
                         }
                         Err(error) => {
                             just_ran = false;

@@ -14,8 +14,10 @@ use crate::{
     },
     feat,
     module::{
-        auto_backup::AutoBackupManager, connectivity_sync_schedule::ConnectivitySyncScheduler,
-        lightweight::auto_lightweight_boot,
+        auto_backup::AutoBackupManager,
+        background_update_check::BackgroundUpdateChecker,
+        connectivity_sync_schedule::ConnectivitySyncScheduler,
+        lightweight::auto_lightweight_boot_with_silent_override,
     },
     process::AsyncHandler,
     utils::{init, server, window_manager::WindowManager},
@@ -59,7 +61,8 @@ pub fn resolve_setup_async() {
         init_startup_script().await;
         init_verge_config().await;
         Config::verify_config_initialization().await;
-        init_window().await;
+        let show_window_after_update = crate::cmd::app_update::take_post_update_show_window_flag();
+        init_window(show_window_after_update).await;
 
         let core_init = AsyncHandler::spawn(|| async {
             init_service_manager().await;
@@ -79,9 +82,10 @@ pub fn resolve_setup_async() {
             tray_init,
             init_timer(),
             init_hotkey(),
-            init_auto_lightweight_boot(),
+            init_auto_lightweight_boot(show_window_after_update),
             init_auto_backup(),
             init_connectivity_sync(),
+            init_background_update_check(),
             init_auto_launch_sync(),
         );
         #[cfg(not(target_os = "windows"))]
@@ -90,9 +94,10 @@ pub fn resolve_setup_async() {
             tray_init,
             init_timer(),
             init_hotkey(),
-            init_auto_lightweight_boot(),
+            init_auto_lightweight_boot(show_window_after_update),
             init_auto_backup(),
             init_connectivity_sync(),
+            init_background_update_check(),
         );
     });
 }
@@ -145,8 +150,11 @@ pub(super) async fn init_hotkey() {
     logging_error!(Type::Setup, Hotkey::global().init(skip_register_hotkeys).await);
 }
 
-pub(super) async fn init_auto_lightweight_boot() {
-    logging_error!(Type::Setup, auto_lightweight_boot().await);
+pub(super) async fn init_auto_lightweight_boot(skip_silent_lightweight: bool) {
+    logging_error!(
+        Type::Setup,
+        auto_lightweight_boot_with_silent_override(skip_silent_lightweight).await
+    );
 }
 
 pub(super) async fn init_auto_backup() {
@@ -155,6 +163,10 @@ pub(super) async fn init_auto_backup() {
 
 pub(super) async fn init_connectivity_sync() {
     logging_error!(Type::Setup, ConnectivitySyncScheduler::global().init().await);
+}
+
+pub(super) async fn init_background_update_check() {
+    BackgroundUpdateChecker::global().start();
 }
 
 #[cfg(target_os = "windows")]
@@ -205,8 +217,8 @@ pub(super) async fn refresh_tray_menu() {
     logging_error!(Type::Setup, Tray::global().update_part().await);
 }
 
-pub(super) async fn init_window() {
-    let is_silent_start = Config::verge().await.data_arc().enable_silent_start.unwrap_or(false);
+pub(super) async fn init_window(force_show: bool) {
+    let is_silent_start = !force_show && Config::verge().await.data_arc().enable_silent_start.unwrap_or(false);
     #[cfg(target_os = "macos")]
     if is_silent_start {
         use crate::core::handle::Handle;

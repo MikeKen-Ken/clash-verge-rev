@@ -932,6 +932,144 @@ pub fn apply_manual_connectivity_proxy_order(config: Mapping) -> Mapping {
     apply_connectivity_proxy_order_inner(config)
 }
 
+fn is_auto_select_live_group_type(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower == "urltest" || lower == "url-test" || lower == "fallback"
+}
+
+fn is_policy_group_adapter_type(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "selector" | "select" | "urltest" | "url-test" | "fallback" | "loadbalance" | "load-balance" | "relay"
+    )
+}
+
+fn is_builtin_non_leaf_proxy(name: &str) -> bool {
+    matches!(
+        name,
+        "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+    )
+}
+
+fn compute_live_auto_group_orders_with_stats_and_pricing(
+    proxies_payload: &serde_json::Value,
+    stats: &HashMap<String, WeightedStats>,
+    pricing: &PricingConfig,
+    prior_delay_ms: f64,
+    now_sec: i64,
+) -> Vec<(String, Vec<String>)> {
+    let Some(proxies_obj) = proxies_payload.get("proxies").and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+
+    let group_names: std::collections::HashSet<String> = proxies_obj
+        .iter()
+        .filter(|(name, info)| {
+            !name.is_empty()
+                && info
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(is_policy_group_adapter_type)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+
+    let mut updates = Vec::new();
+    for (group_name, info) in proxies_obj {
+        let Some(group_type) = info.get("type").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !is_auto_select_live_group_type(group_type) {
+            continue;
+        }
+        let Some(all_arr) = info.get("all").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let members: Vec<String> = all_arr
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|name| !is_builtin_non_leaf_proxy(name))
+            .map(String::from)
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        let mut list: Vec<Value> = members.iter().cloned().map(Value::String).collect();
+        sort_group_proxies_list_with_pricing_and_groups(
+            &mut list,
+            stats,
+            prior_delay_ms,
+            now_sec,
+            group_name,
+            pricing,
+            &group_names,
+        );
+        let sorted: Vec<String> = list
+            .into_iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if sorted.len() == members.len() && sorted != members {
+            updates.push((group_name.clone(), sorted));
+        }
+    }
+
+    updates.sort_by(|a, b| a.0.cmp(&b.0));
+    updates
+}
+
+pub fn compute_live_auto_group_orders(proxies_payload: &serde_json::Value) -> Vec<(String, Vec<String>)> {
+    let stats = load_weighted_connectivity_stats();
+    let pricing = load_pricing_config();
+    let prior_delay_ms = compute_prior_effective_delay_ms(&stats);
+    let now_sec = Local::now().timestamp();
+    compute_live_auto_group_orders_with_stats_and_pricing(
+        proxies_payload,
+        &stats,
+        &pricing,
+        prior_delay_ms,
+        now_sec,
+    )
+}
+
+fn file_mtime_nanos(path: Option<PathBuf>) -> Option<u128> {
+    let path = path?;
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+}
+
+/// Stat-only fingerprint of stats & pricing files for headless change detection.
+pub fn connectivity_order_source_mtime_fingerprint() -> (Option<u128>, Option<u128>) {
+    let stats_path = dirs::app_home_dir().ok().map(|d| d.join(STATS_FILE));
+    let pricing_path = dirs::app_home_dir().ok().map(|d| d.join(PRICING_FILE));
+    (file_mtime_nanos(stats_path), file_mtime_nanos(pricing_path))
+}
+
+/// Recompute connectivity scores from disk and push updated member orders to live
+/// Mihomo url-test / fallback groups without requiring an open WebView window.
+pub async fn sync_live_connectivity_order_to_core() -> anyhow::Result<usize> {
+    let payload = crate::utils::mihomo_ipc::get_proxies_raw().await?;
+    let updates = tokio::task::spawn_blocking(move || compute_live_auto_group_orders(&payload))
+        .await
+        .map_err(|e| anyhow::anyhow!("live connectivity reorder task panicked: {e}"))?;
+    let mut updated = 0usize;
+    for (group, ordered) in updates {
+        match crate::utils::mihomo_ipc::put_group_proxy_order(&group, &ordered).await {
+            Ok(()) => updated += 1,
+            Err(err) => {
+                log::warn!(
+                    "[connectivity-order] headless reorder for group {group:?} failed: {err:#}"
+                );
+            }
+        }
+    }
+    Ok(updated)
+}
+
 fn merge_legacy_stats_file_if_empty(current_raw: &str, raw_json: &str) -> Result<Option<String>, String> {
     let current: serde_json::Value = serde_json::from_str(current_raw).unwrap_or(serde_json::Value::Null);
     let has_sync = current.get("_sync").is_some_and(|v| !v.is_null());
@@ -1697,5 +1835,67 @@ proxy-groups:
             .filter_map(Value::as_str)
             .collect();
         assert_eq!(dl_list, vec!["dl-fast", "dl-throttled", "Auto"]);
+    }
+
+    #[test]
+    fn compute_live_auto_group_orders_reorders_auto_groups_and_skips_selectors() {
+        let now_sec = 1_750_000_000;
+        let payload = serde_json::json!({
+            "proxies": {
+                "Auto": {
+                    "type": "Fallback",
+                    "all": ["slow-node", "DIRECT", "fast-node", "REJECT"]
+                },
+                "Google": {
+                    "type": "URLTest",
+                    "all": ["Auto", "slow-node", "fast-node"]
+                },
+                "Direct": {
+                    "type": "Selector",
+                    "all": ["DIRECT", "slow-node", "fast-node"]
+                },
+                "AlreadySorted": {
+                    "type": "Fallback",
+                    "all": ["fast-node", "slow-node"]
+                }
+            }
+        });
+        let mut stats = HashMap::new();
+        stats.insert(
+            "fast-node".to_string(),
+            WeightedStats {
+                success: 20.0,
+                delay_sum: 2000.0,
+                last_success_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        stats.insert(
+            "slow-node".to_string(),
+            WeightedStats {
+                success: 20.0,
+                delay_sum: 24_000.0,
+                last_success_at: now_sec,
+                ..WeightedStats::default()
+            },
+        );
+        let prior = compute_prior_effective_delay_ms(&stats);
+        let updates = compute_live_auto_group_orders_with_stats_and_pricing(
+            &payload,
+            &stats,
+            &PricingConfig::default(),
+            prior,
+            now_sec,
+        );
+        assert_eq!(
+            updates,
+            vec![
+                ("Auto".to_string(), vec!["fast-node".to_string(), "slow-node".to_string()]),
+                (
+                    "Google".to_string(),
+                    vec!["fast-node".to_string(), "slow-node".to_string(), "Auto".to_string()]
+                ),
+            ]
+        );
     }
 }

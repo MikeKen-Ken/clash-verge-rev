@@ -25,6 +25,9 @@ pub enum NotificationEvent<'a> {
         group: &'a str,
         proxy: &'a str,
     },
+    UpdateAvailable {
+        version: &'a str,
+    },
     #[cfg(target_os = "macos")]
     AppHidden,
 }
@@ -95,6 +98,12 @@ pub async fn notify_event<'a>(event: NotificationEvent<'a>) {
             notify(
                 "连接次数测速".into(),
                 format!("分组 {} 达到连接次数阈值，正在测速当前节点 {}", group, proxy).into(),
+            );
+        }
+        NotificationEvent::UpdateAvailable { version } => {
+            notify(
+                "发现新版本".into(),
+                format!("检测到新版本 {}，打开主窗口即可一键更新", version).into(),
             );
         }
         #[cfg(target_os = "macos")]

@@ -375,6 +375,23 @@ pub async fn put_group_selected_proxy(group_name: &str, proxy_name: &str, force:
     Ok(())
 }
 
+/// GET `/proxies` — fetch the live proxy/group map for headless reordering.
+pub async fn get_proxies_raw() -> Result<serde_json::Value> {
+    let (client, headers) = build_ipc_client().await?;
+    let response = client
+        .request(Method::GET, "http://localhost/proxies")
+        .headers(headers)
+        .timeout(RESET_TIMEOUT)
+        .send()
+        .await
+        .context("send GET /proxies")?;
+
+    if !response.status().is_success() {
+        anyhow::bail!("GET /proxies returned {}", response.status());
+    }
+    response.json().await.context("decode GET /proxies response")
+}
+
 /// PUT `/group/{name}/order` — reorder a live url-test/fallback group's cached proxies.
 pub async fn put_group_proxy_order(group_name: &str, proxies: &[String]) -> Result<()> {
     let (client, headers) = build_ipc_client().await?;
