@@ -260,6 +260,18 @@ export async function checkProxyGoogleRegion(
   });
 }
 
+export async function readGoogleCheckDiskState() {
+  return invoke<Record<string, unknown> | null>(
+    "read_google_check_disk_state",
+  );
+}
+
+export async function writeGoogleCheckDiskState(
+  state: Record<string, unknown>,
+) {
+  return invoke<void>("write_google_check_disk_state", { state });
+}
+
 /** Save (name set) or remove (name null) one group's pin on the current profile, atomically. */
 export async function setProfileGroupPin(group: string, name: string | null) {
   return invoke<void>("set_profile_group_pin", { group, name });

@@ -7,12 +7,17 @@ import {
   getProfiles,
   type ProxyGoogleCheckOptions,
   type ProxyGoogleCheckResult,
+  readGoogleCheckDiskState,
   readProfileFile,
+  writeGoogleCheckDiskState,
 } from "@/services/cmds";
 import {
   buildGoogleNodeAllowlistFromNodes,
   buildGoogleNodeFingerprint,
+  loadGoogleNodeAllowlist,
+  normalizeGoogleNodeAllowlist,
   saveGoogleNodeAllowlist,
+  setGoogleNodeAllowlistChangeListener,
 } from "@/services/google-node-allowlist";
 import { showNotice } from "@/services/notice-service";
 import {
@@ -155,6 +160,166 @@ const INFO_NODE_RE =
 
 let googleCheckReportCache: GoogleCheckReport | null | undefined;
 let activeAbortController: AbortController | null = null;
+let suppressDiskMirror = false;
+
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !==
+      "undefined"
+  );
+}
+
+function mirrorGoogleCheckStateToDisk(): void {
+  if (suppressDiskMirror || !isTauriRuntime()) return;
+  const payload: Record<string, unknown> = {
+    v: 1,
+    updatedAt: Date.now(),
+    config: loadGoogleCheckConfig(),
+    lastRunAt: loadGoogleCheckLastRunAt() || null,
+    quarantine: loadGoogleNodeQuarantine(),
+    report: (() => {
+      const r = getGoogleCheckReport();
+      return r && !r.running ? r : null;
+    })(),
+    allowlist: loadGoogleNodeAllowlist(),
+  };
+  void writeGoogleCheckDiskState(payload).catch(() => {
+    // best-effort sync
+  });
+}
+
+setGoogleNodeAllowlistChangeListener(() => {
+  mirrorGoogleCheckStateToDisk();
+});
+
+export async function hydrateGoogleCheckStateFromDisk(): Promise<void> {
+  if (!isTauriRuntime() || typeof localStorage === "undefined") return;
+  try {
+    const disk = await readGoogleCheckDiskState();
+    if (!disk || typeof disk !== "object") {
+      mirrorGoogleCheckStateToDisk();
+      return;
+    }
+
+    let changed = false;
+    suppressDiskMirror = true;
+    try {
+      const hasLocalConfig = Boolean(
+        localStorage.getItem(GOOGLE_CHECK_CONFIG_STORAGE_KEY),
+      );
+      if (!hasLocalConfig && disk.config && typeof disk.config === "object") {
+        const normalized = normalizeGoogleCheckConfig(
+          disk.config as Partial<GoogleCheckConfig>,
+        );
+        localStorage.setItem(
+          GOOGLE_CHECK_CONFIG_STORAGE_KEY,
+          JSON.stringify({
+            ...normalized,
+            configVersion: GOOGLE_CHECK_CONFIG_VERSION,
+          }),
+        );
+        changed = true;
+      }
+
+      const diskLastRunAt =
+        typeof disk.lastRunAt === "number" && Number.isFinite(disk.lastRunAt)
+          ? disk.lastRunAt
+          : 0;
+      const localLastRunAt = loadGoogleCheckLastRunAt();
+      if (diskLastRunAt > localLastRunAt) {
+        localStorage.setItem(
+          GOOGLE_CHECK_LAST_AUTO_AT_KEY,
+          String(diskLastRunAt),
+        );
+        changed = true;
+      }
+
+      const diskReport = disk.report as Partial<GoogleCheckReport> | null | undefined;
+      const localReport = getGoogleCheckReport();
+      const diskFinishedAt =
+        diskReport && typeof diskReport.finishedAt === "number"
+          ? diskReport.finishedAt
+          : 0;
+      const localFinishedAt = localReport?.finishedAt ?? 0;
+      if (
+        diskReport &&
+        diskReport.version === 2 &&
+        Array.isArray(diskReport.nodes) &&
+        diskFinishedAt > localFinishedAt
+      ) {
+        const normalizedReport: GoogleCheckReport = {
+          version: 2,
+          startedAt: diskReport.startedAt ?? diskFinishedAt,
+          finishedAt: diskFinishedAt,
+          running: false,
+          aborted: Boolean(diskReport.aborted),
+          triggeredBy:
+            diskReport.triggeredBy === "scheduled" ? "scheduled" : "manual",
+          currentRound: diskReport.currentRound,
+          totalRounds: diskReport.totalRounds,
+          targetCleanCount: diskReport.targetCleanCount,
+          rescueAttempted: diskReport.rescueAttempted,
+          autoApplied: diskReport.autoApplied,
+          error: diskReport.error,
+          nodes: diskReport.nodes.map(normalizeNodeCheckItem),
+        };
+        googleCheckReportCache = normalizedReport;
+        localStorage.setItem(
+          GOOGLE_CHECK_REPORT_STORAGE_KEY,
+          JSON.stringify(normalizedReport),
+        );
+
+        if (disk.quarantine && typeof disk.quarantine === "object") {
+          const nowMs = Date.now();
+          const active: Record<string, GoogleNodeQuarantineEntry> = {};
+          for (const [k, entry] of Object.entries(
+            disk.quarantine as Record<string, GoogleNodeQuarantineEntry>,
+          )) {
+            if (
+              entry &&
+              typeof entry === "object" &&
+              typeof entry.key === "string" &&
+              typeof entry.expiresAt === "number" &&
+              entry.expiresAt > nowMs &&
+              (entry.status === "cn_blocked" || entry.status === "geo_blocked")
+            ) {
+              active[k] = entry;
+            }
+          }
+          if (Object.keys(active).length === 0) {
+            localStorage.removeItem(GOOGLE_NODE_QUARANTINE_STORAGE_KEY);
+          } else {
+            localStorage.setItem(
+              GOOGLE_NODE_QUARANTINE_STORAGE_KEY,
+              JSON.stringify(active),
+            );
+          }
+        }
+        changed = true;
+      }
+
+      const diskAllowlist = normalizeGoogleNodeAllowlist(disk.allowlist);
+      const localAllowlist = loadGoogleNodeAllowlist();
+      if (
+        diskAllowlist &&
+        diskAllowlist.updatedAt > (localAllowlist?.updatedAt ?? 0)
+      ) {
+        saveGoogleNodeAllowlist(diskAllowlist, { skipListener: true });
+        changed = true;
+      }
+    } finally {
+      suppressDiskMirror = false;
+    }
+
+    if (changed) {
+      void mutate("googleCheckReport");
+      dispatchConfigUpdatedEvent();
+    }
+  } catch {
+    // best-effort hydration
+  }
+}
 
 function clampInt(
   raw: unknown,
@@ -344,6 +509,7 @@ export function saveGoogleCheckConfig(
     }
   }
   dispatchConfigUpdatedEvent();
+  mirrorGoogleCheckStateToDisk();
   return normalized;
 }
 
@@ -357,6 +523,7 @@ export function resetGoogleCheckConfig(): GoogleCheckConfig {
     }
   }
   dispatchConfigUpdatedEvent();
+  mirrorGoogleCheckStateToDisk();
   return defaults;
 }
 
@@ -377,6 +544,7 @@ export function saveGoogleCheckLastRunAt(ts: number): void {
   try {
     if (Number.isFinite(ts) && ts > 0) {
       localStorage.setItem(GOOGLE_CHECK_LAST_AUTO_AT_KEY, String(ts));
+      mirrorGoogleCheckStateToDisk();
     }
   } catch {
     // ignore storage errors
@@ -429,6 +597,7 @@ export function saveGoogleNodeQuarantine(
         JSON.stringify(map),
       );
     }
+    mirrorGoogleCheckStateToDisk();
   } catch {
     // ignore storage errors
   }
@@ -602,6 +771,9 @@ export function saveGoogleCheckReport(report: GoogleCheckReport | null): void {
     }
   }
   void mutate("googleCheckReport");
+  if (!report || !report.running) {
+    mirrorGoogleCheckStateToDisk();
+  }
 }
 
 export function isGoogleRegionCheckRunning(): boolean {

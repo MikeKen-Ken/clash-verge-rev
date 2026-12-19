@@ -1,0 +1,564 @@
+//! Shared disk state (`google-region-check-state.json`), node fingerprinting,
+//! and `Google` group allowlist enforcement during runtime config enhancement.
+
+use crate::utils::dirs;
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_yaml_ng::{Mapping, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const GOOGLE_CHECK_STATE_FILE: &str = "google-region-check-state.json";
+const DEFAULT_URL: &str = "https://gemini.google.com/?hl=en";
+const DEFAULT_FALLBACK_URL: &str = "https://play.google.com/store/games";
+const DEFAULT_CROSCHECHK_URL: &str = "https://www.youtube.com/premium";
+
+static STATE_FILE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCheckConfig {
+    #[serde(default = "default_url")]
+    pub url: String,
+    #[serde(default = "default_fallback_url")]
+    pub fallback_url: String,
+    #[serde(default = "default_crosscheck_url")]
+    pub crosscheck_url: String,
+    #[serde(default)]
+    pub region_regex: String,
+    #[serde(default)]
+    pub block_keywords: String,
+    #[serde(default = "default_true")]
+    pub auto_check_enabled: bool,
+    #[serde(default = "default_interval_hours")]
+    pub auto_check_interval_hours: u64,
+    #[serde(default = "default_true")]
+    pub auto_apply_on_schedule: bool,
+    #[serde(default = "default_probes_per_node")]
+    pub probes_per_node: u32,
+    #[serde(default = "default_quarantine_days")]
+    pub quarantine_days: u32,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: u32,
+    #[serde(default)]
+    pub target_clean_count: u32,
+    #[serde(default = "default_min_clean_nodes")]
+    pub min_clean_nodes: u32,
+}
+
+fn default_url() -> String {
+    DEFAULT_URL.to_string()
+}
+fn default_fallback_url() -> String {
+    DEFAULT_FALLBACK_URL.to_string()
+}
+fn default_crosscheck_url() -> String {
+    DEFAULT_CROSCHECHK_URL.to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_interval_hours() -> u64 {
+    6
+}
+fn default_probes_per_node() -> u32 {
+    3
+}
+fn default_quarantine_days() -> u32 {
+    7
+}
+fn default_concurrency() -> u32 {
+    12
+}
+fn default_min_clean_nodes() -> u32 {
+    10
+}
+
+impl Default for GoogleCheckConfig {
+    fn default() -> Self {
+        Self {
+            url: default_url(),
+            fallback_url: default_fallback_url(),
+            crosscheck_url: default_crosscheck_url(),
+            region_regex: String::new(),
+            block_keywords: String::new(),
+            auto_check_enabled: true,
+            auto_check_interval_hours: default_interval_hours(),
+            auto_apply_on_schedule: true,
+            probes_per_node: default_probes_per_node(),
+            quarantine_days: default_quarantine_days(),
+            concurrency: default_concurrency(),
+            target_clean_count: 0,
+            min_clean_nodes: default_min_clean_nodes(),
+        }
+    }
+}
+
+impl GoogleCheckConfig {
+    pub fn normalized(&self) -> Self {
+        let url = if self.url.trim().is_empty() {
+            default_url()
+        } else {
+            self.url.trim().to_string()
+        };
+        Self {
+            url,
+            fallback_url: self.fallback_url.trim().to_string(),
+            crosscheck_url: self.crosscheck_url.trim().to_string(),
+            region_regex: self.region_regex.trim().to_string(),
+            block_keywords: self.block_keywords.trim().to_string(),
+            auto_check_enabled: self.auto_check_enabled,
+            auto_check_interval_hours: self.auto_check_interval_hours.clamp(1, 168),
+            auto_apply_on_schedule: self.auto_apply_on_schedule,
+            probes_per_node: self.probes_per_node.clamp(1, 10),
+            quarantine_days: self.quarantine_days.clamp(0, 30),
+            concurrency: self.concurrency.clamp(1, 16),
+            target_clean_count: self.target_clean_count.clamp(0, 100),
+            min_clean_nodes: self.min_clean_nodes.clamp(1, 50),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleNodeQuarantineEntry {
+    pub key: String,
+    pub proxy_name: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub quarantined_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleNodeAllowlist {
+    pub enabled: bool,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub fingerprints: Vec<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCheckDiskState {
+    #[serde(default = "default_state_version")]
+    pub v: u32,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<GoogleCheckConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<i64>,
+    #[serde(default)]
+    pub quarantine: HashMap<String, GoogleNodeQuarantineEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist: Option<GoogleNodeAllowlist>,
+}
+
+fn default_state_version() -> u32 {
+    1
+}
+
+impl Default for GoogleCheckDiskState {
+    fn default() -> Self {
+        Self {
+            v: 1,
+            updated_at: 0,
+            config: None,
+            last_run_at: None,
+            quarantine: HashMap::new(),
+            report: None,
+            allowlist: None,
+        }
+    }
+}
+
+pub fn google_check_state_path() -> Option<PathBuf> {
+    dirs::app_home_dir()
+        .ok()
+        .map(|d| d.join(GOOGLE_CHECK_STATE_FILE))
+}
+
+fn write_atomic_json(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid google-check state path".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".google-region-check-state-{nonce}.tmp"));
+    std::fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
+    let mut last_err = None;
+    for _ in 0..3 {
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err.to_string());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp_path);
+    Err(last_err.unwrap_or_else(|| "rename failed".to_string()))
+}
+
+pub fn load_google_check_disk_state() -> Option<GoogleCheckDiskState> {
+    let path = google_check_state_path()?;
+    load_google_check_disk_state_at(&path)
+}
+
+fn load_google_check_disk_state_at(path: &Path) -> Option<GoogleCheckDiskState> {
+    let _guard = STATE_FILE_LOCK.lock();
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<GoogleCheckDiskState>(&raw).ok()
+}
+
+pub fn save_google_check_disk_state(state: &GoogleCheckDiskState) -> Result<(), String> {
+    let path =
+        google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    save_google_check_disk_state_at(&path, state)
+}
+
+fn save_google_check_disk_state_at(
+    path: &Path,
+    state: &GoogleCheckDiskState,
+) -> Result<(), String> {
+    let _guard = STATE_FILE_LOCK.lock();
+    let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    write_atomic_json(path, &bytes)
+}
+
+pub fn read_google_check_disk_state_json() -> Result<Option<serde_json::Value>, String> {
+    let path =
+        google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    let _guard = STATE_FILE_LOCK.lock();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if !parsed.is_object() {
+        return Ok(None);
+    }
+    Ok(Some(parsed))
+}
+
+pub fn write_google_check_disk_state_json(raw: serde_json::Value) -> Result<(), String> {
+    if !raw.is_object() {
+        return Err("google check state must be a JSON object".to_string());
+    }
+    let path =
+        google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    let _guard = STATE_FILE_LOCK.lock();
+    let bytes = serde_json::to_vec(&raw).map_err(|e| e.to_string())?;
+    write_atomic_json(&path, &bytes)
+}
+
+fn yaml_value_to_trimmed_lower(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+        Some(Value::Number(n)) => n.to_string().trim().to_ascii_lowercase(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn yaml_nested_str<'a>(map: &'a Mapping, keys: &[&str]) -> Option<&'a Value> {
+    let mut cur: Option<&'a Value> = None;
+    for (idx, key) in keys.iter().enumerate() {
+        let m = if idx == 0 {
+            map
+        } else {
+            cur?.as_mapping()?
+        };
+        cur = m.get(*key);
+    }
+    cur
+}
+
+fn first_non_empty(candidates: &[Option<&Value>]) -> String {
+    for c in candidates {
+        let s = yaml_value_to_trimmed_lower(*c);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    String::new()
+}
+
+/// Exact Rust mirror of `src/services/google-node-allowlist.ts:buildGoogleNodeFingerprint`.
+pub fn build_google_node_fingerprint(proxy: &Mapping) -> String {
+    let ptype = yaml_value_to_trimmed_lower(proxy.get("type"));
+    let server = yaml_value_to_trimmed_lower(proxy.get("server"));
+    let port = yaml_value_to_trimmed_lower(proxy.get("port"));
+    if ptype.is_empty() || server.is_empty() || port.is_empty() {
+        return String::new();
+    }
+
+    let sni = first_non_empty(&[
+        proxy.get("servername"),
+        proxy.get("sni"),
+        yaml_nested_str(proxy, &["ws-opts", "headers", "Host"]),
+    ]);
+    let path = first_non_empty(&[
+        yaml_nested_str(proxy, &["ws-opts", "path"]),
+        yaml_nested_str(proxy, &["grpc-opts", "grpc-service-name"]),
+        yaml_nested_str(proxy, &["h2-opts", "path"]),
+        yaml_nested_str(proxy, &["http-opts", "path"]),
+    ]);
+    let auth = first_non_empty(&[
+        proxy.get("uuid"),
+        proxy.get("password"),
+        proxy.get("username"),
+    ]);
+    let cipher = yaml_value_to_trimmed_lower(proxy.get("cipher"));
+    let reality = first_non_empty(&[
+        yaml_nested_str(proxy, &["reality-opts", "public-key"]),
+        yaml_nested_str(proxy, &["reality-opts", "short-id"]),
+    ]);
+    let plugin = yaml_value_to_trimmed_lower(proxy.get("plugin"));
+    let plugin_host = yaml_value_to_trimmed_lower(yaml_nested_str(proxy, &["plugin-opts", "host"]));
+
+    let extras: Vec<String> = [sni, path, auth, cipher, reality, plugin, plugin_host]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if extras.is_empty() {
+        format!("{ptype}|{server}:{port}")
+    } else {
+        format!("{ptype}|{server}:{port}|{}", extras.join("|"))
+    }
+}
+
+fn is_builtin_policy_name(name: &str) -> bool {
+    matches!(
+        name,
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+    )
+}
+
+pub fn apply_google_allowlist(config: Mapping) -> Mapping {
+    let allowlist = load_google_check_disk_state().and_then(|s| s.allowlist);
+    apply_google_allowlist_with_list(config, allowlist.as_ref())
+}
+
+fn apply_google_allowlist_with_list(
+    mut config: Mapping,
+    allowlist: Option<&GoogleNodeAllowlist>,
+) -> Mapping {
+    let Some(allowlist) = allowlist else {
+        return config;
+    };
+    if !allowlist.enabled
+        || (allowlist.fingerprints.is_empty() && allowlist.names.is_empty())
+    {
+        return config;
+    }
+
+    let allowed_fps: HashSet<&str> = allowlist
+        .fingerprints
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let allowed_names: HashSet<&str> = allowlist
+        .names
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut fp_by_name: HashMap<String, String> = HashMap::new();
+    if let Some(Value::Sequence(proxies)) = config.get("proxies") {
+        for proxy in proxies {
+            if let Some(map) = proxy.as_mapping()
+                && let Some(name) = map.get("name").and_then(Value::as_str)
+            {
+                let fp = build_google_node_fingerprint(map);
+                if !fp.is_empty() {
+                    fp_by_name.insert(name.to_string(), fp);
+                }
+            }
+        }
+    }
+
+    let mut group_names: HashSet<String> = HashSet::new();
+    if let Some(Value::Sequence(groups)) = config.get("proxy-groups") {
+        for g in groups {
+            if let Some(name) = g
+                .as_mapping()
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                group_names.insert(name.to_string());
+            }
+        }
+    }
+
+    if let Some(Value::Sequence(groups)) = config.get_mut("proxy-groups") {
+        for g in groups {
+            let Some(group_map) = g.as_mapping_mut() else {
+                continue;
+            };
+            if group_map.get("name").and_then(Value::as_str) != Some("Google") {
+                continue;
+            }
+            let Some(Value::Sequence(members)) = group_map.get("proxies") else {
+                continue;
+            };
+            let mut filtered_leaves: Vec<Value> = Vec::new();
+            let mut preserved_non_leaves: Vec<Value> = Vec::new();
+            for item in members {
+                let Some(name) = item.as_str() else {
+                    preserved_non_leaves.push(item.clone());
+                    continue;
+                };
+                if is_builtin_policy_name(name) || group_names.contains(name) {
+                    preserved_non_leaves.push(item.clone());
+                    continue;
+                }
+                let allowed = match fp_by_name.get(name) {
+                    Some(fp) if !fp.is_empty() && !allowed_fps.is_empty() => {
+                        allowed_fps.contains(fp.as_str())
+                    }
+                    _ => allowed_names.contains(name.trim()),
+                };
+                if allowed {
+                    filtered_leaves.push(item.clone());
+                }
+            }
+            // Safety floor: if allowlist matches 0 leaf nodes, keep existing Google group list.
+            if filtered_leaves.is_empty() {
+                return config;
+            }
+            filtered_leaves.extend(preserved_non_leaves);
+            group_map.insert(Value::String("proxies".into()), Value::Sequence(filtered_leaves));
+            break;
+        }
+    }
+
+    config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GoogleNodeAllowlist, apply_google_allowlist_with_list, build_google_node_fingerprint,
+        load_google_check_disk_state_at, save_google_check_disk_state_at, GoogleCheckDiskState,
+    };
+    use serde_yaml_ng::{Mapping, Value};
+
+    #[test]
+    fn fingerprint_matches_frontend_format() {
+        let yaml = r#"
+type: VLESS
+server: Example.COM
+port: 443
+servername: sni.example.com
+uuid: ABC-123
+reality-opts:
+  public-key: PubKey1
+"#;
+        let map: Mapping = serde_yaml_ng::from_str(yaml).expect("valid yaml");
+        assert_eq!(
+            build_google_node_fingerprint(&map),
+            "vless|example.com:443|sni.example.com|abc-123|pubkey1"
+        );
+    }
+
+    #[test]
+    fn apply_google_allowlist_filters_and_preserves_floor_when_empty() {
+        let cfg_yaml = r#"
+proxies:
+  - name: jp-good
+    type: ss
+    server: jp.example.com
+    port: 8388
+    password: pw1
+  - name: jp-bad
+    type: ss
+    server: jp2.example.com
+    port: 8388
+    password: pw2
+proxy-groups:
+  - name: Auto
+    type: fallback
+    proxies: [jp-good, jp-bad]
+  - name: Google
+    type: fallback
+    proxies: [jp-good, jp-bad, Auto]
+"#;
+        let cfg: Mapping = serde_yaml_ng::from_str(cfg_yaml).expect("valid yaml");
+        let allow = GoogleNodeAllowlist {
+            enabled: true,
+            updated_at: 100,
+            fingerprints: vec!["ss|jp.example.com:8388|pw1".to_string()],
+            names: vec!["jp-good".to_string()],
+        };
+        let out = apply_google_allowlist_with_list(cfg.clone(), Some(&allow));
+        let google_list: Vec<&str> = out["proxy-groups"][1]["proxies"]
+            .as_sequence()
+            .expect("seq")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(google_list, vec!["jp-good", "Auto"]);
+
+        // Empty match must keep original list untouched.
+        let miss = GoogleNodeAllowlist {
+            enabled: true,
+            updated_at: 200,
+            fingerprints: vec!["ss|missing.example.com:443|none".to_string()],
+            names: vec!["missing".to_string()],
+        };
+        let untouched = apply_google_allowlist_with_list(cfg, Some(&miss));
+        let untouched_list: Vec<&str> = untouched["proxy-groups"][1]["proxies"]
+            .as_sequence()
+            .expect("seq")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(untouched_list, vec!["jp-good", "jp-bad", "Auto"]);
+    }
+
+    #[test]
+    fn disk_state_roundtrips_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "rocketx-gcheck-state-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join("google-region-check-state.json");
+        let state = GoogleCheckDiskState {
+            v: 1,
+            updated_at: 42,
+            last_run_at: Some(99),
+            ..GoogleCheckDiskState::default()
+        };
+        save_google_check_disk_state_at(&path, &state).expect("save ok");
+        let loaded = load_google_check_disk_state_at(&path).expect("load ok");
+        assert_eq!(loaded.updated_at, 42);
+        assert_eq!(loaded.last_run_at, Some(99));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

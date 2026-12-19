@@ -104,22 +104,37 @@ export function loadGoogleNodeAllowlist(): GoogleNodeAllowlist | null {
   }
 }
 
+let allowlistChangeListener:
+  | ((allowlist: GoogleNodeAllowlist | null) => void)
+  | null = null;
+
+export function setGoogleNodeAllowlistChangeListener(
+  listener: ((allowlist: GoogleNodeAllowlist | null) => void) | null,
+): void {
+  allowlistChangeListener = listener;
+}
+
 export function saveGoogleNodeAllowlist(
   allowlist: GoogleNodeAllowlist | null,
+  options?: { skipListener?: boolean },
 ): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    const normalized = normalizeGoogleNodeAllowlist(allowlist);
-    if (!normalized) {
-      localStorage.removeItem(GOOGLE_NODE_ALLOWLIST_STORAGE_KEY);
-    } else {
-      localStorage.setItem(
-        GOOGLE_NODE_ALLOWLIST_STORAGE_KEY,
-        JSON.stringify(normalized),
-      );
+  const normalized = normalizeGoogleNodeAllowlist(allowlist);
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (!normalized) {
+        localStorage.removeItem(GOOGLE_NODE_ALLOWLIST_STORAGE_KEY);
+      } else {
+        localStorage.setItem(
+          GOOGLE_NODE_ALLOWLIST_STORAGE_KEY,
+          JSON.stringify(normalized),
+        );
+      }
+    } catch {
+      // ignore storage errors
     }
-  } catch {
-    // ignore storage errors
+  }
+  if (!options?.skipListener) {
+    allowlistChangeListener?.(normalized);
   }
 }
 

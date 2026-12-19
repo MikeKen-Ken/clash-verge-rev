@@ -1,6 +1,7 @@
 mod chain;
 pub mod connectivity_order;
 pub mod field;
+pub mod google_allowlist;
 mod merge;
 mod mode_override;
 mod script;
@@ -779,7 +780,10 @@ async fn enhance_with_options(
 
     config = finalize_runtime_config(config, enable_tun, mode);
     let fallback_config = config.clone();
-    config = tokio::task::spawn_blocking(move || connectivity_order::apply_connectivity_proxy_order(config))
+    config = tokio::task::spawn_blocking(move || {
+        let config = google_allowlist::apply_google_allowlist(config);
+        connectivity_order::apply_connectivity_proxy_order(config)
+    })
         .await
         .unwrap_or_else(|err| {
             logging!(error, Type::Config, "apply_connectivity_proxy_order task panicked: {err}");

@@ -1,9 +1,11 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef } from "react";
 
 import {
   GOOGLE_AUTO_CHECK_POLL_INTERVAL_MS,
   GOOGLE_AUTO_CHECK_STARTUP_DELAY_MS,
   GOOGLE_CHECK_CONFIG_UPDATED_EVENT,
+  hydrateGoogleCheckStateFromDisk,
   isGoogleRegionCheckRunning,
   loadGoogleCheckConfig,
   loadGoogleCheckLastRunAt,
@@ -17,6 +19,7 @@ export const GoogleCheckSchedulerBridge = () => {
 
   const runIfDue = useCallback(async () => {
     if (inProgressRef.current) return;
+    await hydrateGoogleCheckStateFromDisk();
     const cfg = loadGoogleCheckConfig();
     const lastRunAtMs = loadGoogleCheckLastRunAt();
     if (
@@ -52,6 +55,8 @@ export const GoogleCheckSchedulerBridge = () => {
   }, []);
 
   useEffect(() => {
+    void hydrateGoogleCheckStateFromDisk();
+
     const startupTimer = window.setTimeout(() => {
       void runIfDue();
     }, GOOGLE_AUTO_CHECK_STARTUP_DELAY_MS);
@@ -65,7 +70,25 @@ export const GoogleCheckSchedulerBridge = () => {
     };
     window.addEventListener(GOOGLE_CHECK_CONFIG_UPDATED_EVENT, onConfigUpdated);
 
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen("google-check-state-updated", () => {
+      void hydrateGoogleCheckStateFromDisk();
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // ignore outside Tauri runtime
+      });
+
     return () => {
+      disposed = true;
+      unlisten?.();
       window.clearTimeout(startupTimer);
       window.clearInterval(periodicTimer);
       window.removeEventListener(

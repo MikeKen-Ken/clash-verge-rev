@@ -88,3 +88,21 @@ pub async fn check_proxy_google_region(
         .await
         .map_err(|e| e.to_string().into())
 }
+
+#[tauri::command]
+pub async fn read_google_check_disk_state() -> CmdResult<Option<serde_json::Value>> {
+    tokio::task::spawn_blocking(crate::enhance::google_allowlist::read_google_check_disk_state_json)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.into())
+}
+
+#[tauri::command]
+pub async fn write_google_check_disk_state(state: serde_json::Value) -> CmdResult {
+    tokio::task::spawn_blocking(move || {
+        crate::enhance::google_allowlist::write_google_check_disk_state_json(state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.into())
+}

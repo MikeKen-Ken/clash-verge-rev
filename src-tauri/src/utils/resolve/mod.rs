@@ -17,6 +17,7 @@ use crate::{
         auto_backup::AutoBackupManager,
         background_update_check::BackgroundUpdateChecker,
         connectivity_sync_schedule::ConnectivitySyncScheduler,
+        google_check_schedule::GoogleCheckScheduler,
         lightweight::auto_lightweight_boot_with_silent_override,
     },
     process::AsyncHandler,
@@ -89,6 +90,7 @@ pub fn resolve_setup_async() {
             init_auto_backup(),
             init_connectivity_sync(),
             init_background_update_check(),
+            init_google_check_scheduler(),
             init_auto_launch_sync(),
         );
         #[cfg(not(target_os = "windows"))]
@@ -101,6 +103,7 @@ pub fn resolve_setup_async() {
             init_auto_backup(),
             init_connectivity_sync(),
             init_background_update_check(),
+            init_google_check_scheduler(),
         );
     });
 }
@@ -170,6 +173,10 @@ pub(super) async fn init_connectivity_sync() {
 
 pub(super) async fn init_background_update_check() {
     BackgroundUpdateChecker::global().start();
+}
+
+pub(super) async fn init_google_check_scheduler() {
+    GoogleCheckScheduler::global().start();
 }
 
 #[cfg(target_os = "windows")]

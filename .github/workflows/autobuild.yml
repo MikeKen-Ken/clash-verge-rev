@@ -92,6 +92,8 @@ jobs:
           cargo test --locked --lib utils::listener_pid
           cargo test --locked --lib utils::resolve::dns
           cargo test --locked --lib cmd::app_update
+          cargo test --locked --lib module::background_update_check
+          cargo test --locked --lib module::google_check_schedule
 
   update_tag:
     name: Update tag
