@@ -51,6 +51,7 @@ pub enum UpdateStage {
     Connecting,
     Downloading,
     Verifying,
+    ReadyToInstall,
     Installing,
     Completed,
     Cancelled,
@@ -80,6 +81,8 @@ pub struct AppUpdateSnapshot {
     pub total_bytes: Option<u64>,
     pub percent: Option<f64>,
     pub error: Option<String>,
+    pub silent: bool,
+    pub needs_elevation: bool,
 }
 
 impl AppUpdateSnapshot {
@@ -92,6 +95,8 @@ impl AppUpdateSnapshot {
             total_bytes: None,
             percent: None,
             error: None,
+            silent: false,
+            needs_elevation: false,
         }
     }
 }
@@ -105,15 +110,24 @@ pub struct AppUpdateRequest {
     pub expected_size: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+struct StagedUpdate {
+    version: String,
+    installer_path: PathBuf,
+    needs_elevation: bool,
+}
+
 struct UpdateController {
     snapshot: AppUpdateSnapshot,
     cancel_tx: Option<watch::Sender<bool>>,
+    staged: Option<StagedUpdate>,
 }
 
 static UPDATE_CONTROLLER: Lazy<Mutex<UpdateController>> = Lazy::new(|| {
     Mutex::new(UpdateController {
         snapshot: AppUpdateSnapshot::idle(),
         cancel_tx: None,
+        staged: None,
     })
 });
 
@@ -736,7 +750,7 @@ async fn download_with_fallbacks(
 }
 
 #[cfg(target_os = "windows")]
-fn launch_windows_installer_blocking(installer_path: &Path) -> Result<(), String> {
+fn launch_windows_installer_blocking(installer_path: &Path, silent: bool) -> Result<(), String> {
     use deelevate::{PrivilegeLevel, Token};
     use std::os::windows::process::CommandExt as _;
     use std::process::Command as StdCommand;
@@ -753,11 +767,19 @@ fn launch_windows_installer_blocking(installer_path: &Path) -> Result<(), String
         .unwrap_or(false);
 
     if already_elevated {
-        StdCommand::new(installer_path)
-            .args(["/P", "/UPDATE", "/R"])
-            .spawn()
-            .map_err(|e| format!("启动更新安装程序失败: {e}"))?;
+        let mut cmd = StdCommand::new(installer_path);
+        if silent {
+            cmd.args(["/S", "/UPDATE", "/R"])
+                .creation_flags(CREATE_NO_WINDOW);
+        } else {
+            cmd.args(["/P", "/UPDATE", "/R"]);
+        }
+        cmd.spawn().map_err(|e| format!("启动更新安装程序失败: {e}"))?;
         return Ok(());
+    }
+
+    if silent {
+        return Err("当前非管理员权限，已跳过自动静默安装以避免弹窗".to_string());
     }
 
     // Launch asynchronously with UAC elevation via Start-Process -Verb RunAs (without -Wait).
@@ -894,6 +916,7 @@ pub(crate) fn build_macos_wait_and_relaunch_script(
     swap_block: Option<&str>,
     deferred_backup_cleanup: Option<&Path>,
     script_self: &Path,
+    silent_relaunch: bool,
 ) -> String {
     let target_q = shell_single_quote(&target_app.to_string_lossy());
     let script_q = shell_single_quote(&script_self.to_string_lossy());
@@ -902,6 +925,11 @@ pub(crate) fn build_macos_wait_and_relaunch_script(
         let backup_q = shell_single_quote(&backup.to_string_lossy());
         format!("rm -rf {backup_q} >/dev/null 2>&1 || true\n")
     });
+    let open_cmd = if silent_relaunch {
+        format!("open -g {target_q} >/dev/null 2>&1 || open -g -n {target_q} >/dev/null 2>&1 || true")
+    } else {
+        format!("open {target_q} >/dev/null 2>&1 || open -n {target_q} >/dev/null 2>&1 || true")
+    };
 
     format!(
         "#!/bin/sh\n\
@@ -917,7 +945,7 @@ pub(crate) fn build_macos_wait_and_relaunch_script(
          fi\n\
          {swap_section}\
          {backup_cleanup_section}\
-         open {target_q} >/dev/null 2>&1 || open -n {target_q} >/dev/null 2>&1 || true\n\
+         {open_cmd}\n\
          rm -f {script_q} >/dev/null 2>&1 || true\n"
     )
 }
@@ -1022,7 +1050,7 @@ fn run_macos_elevated_swap(work_dir: &Path, task_id: u64, swap_commands: &str) -
 }
 
 #[cfg(target_os = "macos")]
-fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<(), String> {
+fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path, silent: bool) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command as StdCommand, Stdio};
@@ -1030,6 +1058,10 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
     let current_exe = std::env::current_exe().map_err(|e| format!("无法获取当前应用执行路径: {e}"))?;
     let apps_rocketx_exists = Path::new("/Applications/RocketX.app").exists();
     let target_app = resolve_macos_target_app_bundle_with_probe(&current_exe, apps_rocketx_exists)?;
+
+    if silent && !can_write_macos_target(&target_app, task_id) {
+        return Err("当前应用目录不可写，已跳过自动静默安装以避免密码弹窗".to_string());
+    }
 
     let work_dir = updater_work_dir();
     let mount_dir = work_dir.join(format!("mnt-{task_id}"));
@@ -1062,7 +1094,9 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
         .arg("-force")
         .output();
     let _ = std::fs::remove_dir_all(&mount_dir);
-    let _ = std::fs::remove_file(dmg_path);
+    if !silent {
+        let _ = std::fs::remove_file(dmg_path);
+    }
 
     let staged_app = match extract_result {
         Ok(app) => app,
@@ -1090,8 +1124,13 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
             Some(&swap_commands),
             None,
             &relaunch_script_path,
+            silent,
         )
     } else {
+        if silent {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err("当前应用目录不可写，已跳过自动静默安装以避免密码弹窗".to_string());
+        }
         // Keep the old moved bundle on disk until old_pid finishes quit() (e.g. unset_dns.sh),
         // and restore ownership to the login user so future updates need no elevation.
         let swap_commands = build_macos_atomic_swap_commands(
@@ -1112,6 +1151,7 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
             None,
             Some(&backup_app),
             &relaunch_script_path,
+            false,
         )
     };
 
@@ -1128,15 +1168,188 @@ fn launch_macos_dmg_installer_blocking(task_id: u64, dmg_path: &Path) -> Result<
         .spawn()
         .map_err(|e| format!("启动后台更新重启进程失败: {e}"))?;
 
+    if silent {
+        let _ = std::fs::remove_file(dmg_path);
+    }
+
     Ok(())
 }
 
-#[cfg_attr(
-    not(any(target_os = "windows", target_os = "macos")),
-    allow(clippy::unused_async)
-)]
 const POST_UPDATE_SHOW_WINDOW_MARKER: &str = ".post-update-show-window";
+const POST_UPDATE_SILENT_START_MARKER: &str = ".post-update-silent-start";
 const POST_UPDATE_MARKER_MAX_AGE_SECS: u64 = 1800;
+
+const AUTO_UPDATE_STATE_FILE: &str = ".auto-update-state.json";
+const MAX_SILENT_ATTEMPTS_PER_VERSION: u32 = 2;
+const SILENT_ATTEMPT_BACKOFF_SECS: u64 = 1800;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct AutoUpdatePersistedState {
+    #[serde(default)]
+    pub last_version: String,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_attempt_at_secs: u64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub ignored_version: Option<String>,
+}
+
+pub(crate) fn should_allow_silent_attempt(
+    state: &AutoUpdatePersistedState,
+    target_version: &str,
+    current_version: &str,
+    now_secs: u64,
+) -> bool {
+    let target = target_version.trim();
+    if target.is_empty() || target == current_version.trim() {
+        return false;
+    }
+    if state
+        .ignored_version
+        .as_deref()
+        .is_some_and(|ignored| ignored.trim() == target)
+    {
+        return false;
+    }
+    if state.last_version.trim() != target {
+        return true;
+    }
+    if state.attempts >= MAX_SILENT_ATTEMPTS_PER_VERSION {
+        return false;
+    }
+    if state.last_attempt_at_secs > 0
+        && now_secs >= state.last_attempt_at_secs
+        && now_secs - state.last_attempt_at_secs < SILENT_ATTEMPT_BACKOFF_SECS
+    {
+        return false;
+    }
+    true
+}
+
+fn auto_update_state_path() -> Option<PathBuf> {
+    dirs::app_home_dir().ok().map(|dir| dir.join(AUTO_UPDATE_STATE_FILE))
+}
+
+fn load_persisted_state_at(path: &Path) -> AutoUpdatePersistedState {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AutoUpdatePersistedState>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_persisted_state_at(path: &Path, state: &AutoUpdatePersistedState) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+pub(crate) fn load_auto_update_state() -> AutoUpdatePersistedState {
+    auto_update_state_path()
+        .map(|p| load_persisted_state_at(&p))
+        .unwrap_or_default()
+}
+
+pub(crate) fn record_silent_attempt_start(version: &str) {
+    let Some(path) = auto_update_state_path() else {
+        return;
+    };
+    let mut state = load_persisted_state_at(&path);
+    let trimmed = version.trim();
+    if state.last_version.trim() != trimmed {
+        state.last_version = trimmed.to_string();
+        state.attempts = 1;
+    } else {
+        state.attempts = state.attempts.saturating_add(1);
+    }
+    state.last_attempt_at_secs = current_unix_secs();
+    state.last_error = None;
+    save_persisted_state_at(&path, &state);
+}
+
+pub(crate) fn record_silent_attempt_error(version: &str, err: &str) {
+    let Some(path) = auto_update_state_path() else {
+        return;
+    };
+    let mut state = load_persisted_state_at(&path);
+    let trimmed = version.trim();
+    if state.last_version.trim() != trimmed {
+        state.last_version = trimmed.to_string();
+        state.attempts = 1;
+    }
+    state.last_attempt_at_secs = current_unix_secs();
+    state.last_error = Some(err.to_string());
+    save_persisted_state_at(&path, &state);
+}
+
+fn clear_stale_attempt_state_at(path: &Path, current_version: &str) {
+    let mut state = load_persisted_state_at(path);
+    if !state.last_version.is_empty() && state.last_version.trim() == current_version.trim() {
+        state.last_version.clear();
+        state.attempts = 0;
+        state.last_attempt_at_secs = 0;
+        state.last_error = None;
+        save_persisted_state_at(path, &state);
+    }
+}
+
+pub fn clear_stale_attempt_state_if_updated(current_version: &str) {
+    if let Some(path) = auto_update_state_path() {
+        clear_stale_attempt_state_at(&path, current_version);
+    }
+}
+
+pub(crate) fn set_ignored_update_version(version: Option<String>) {
+    let Some(path) = auto_update_state_path() else {
+        return;
+    };
+    let mut state = load_persisted_state_at(&path);
+    state.ignored_version = version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    save_persisted_state_at(&path, &state);
+}
+
+pub(crate) fn can_auto_install_without_prompt() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if *dirs::PORTABLE_FLAG.get().unwrap_or(&false) {
+            return false;
+        }
+        use deelevate::{PrivilegeLevel, Token};
+        Token::with_current_process()
+            .and_then(|t| t.privilege_level())
+            .map(|level| !matches!(level, PrivilegeLevel::NotPrivileged))
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(current_exe) = std::env::current_exe() else {
+            return false;
+        };
+        let apps_rocketx_exists = Path::new("/Applications/RocketX.app").exists();
+        let Ok(target_app) =
+            resolve_macos_target_app_bundle_with_probe(&current_exe, apps_rocketx_exists)
+        else {
+            return false;
+        };
+        can_write_macos_target(&target_app, 0)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        false
+    }
+}
 
 fn current_unix_secs() -> u64 {
     SystemTime::now()
@@ -1145,24 +1358,22 @@ fn current_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn post_update_show_window_marker_path() -> Option<PathBuf> {
-    dirs::app_home_dir()
-        .ok()
-        .map(|dir| dir.join(POST_UPDATE_SHOW_WINDOW_MARKER))
+fn post_update_marker_path(file_name: &str) -> Option<PathBuf> {
+    dirs::app_home_dir().ok().map(|dir| dir.join(file_name))
 }
 
-fn write_post_update_show_window_marker_at(path: &Path, now_secs: u64) {
+fn write_post_update_marker_at(path: &Path, now_secs: u64) {
     if let Err(err) = std::fs::write(path, now_secs.to_string()) {
         logging!(
             warn,
             Type::System,
-            "Failed to write post-update show-window marker {}: {err}",
+            "Failed to write post-update marker {}: {err}",
             path.display()
         );
     }
 }
 
-fn take_post_update_show_window_flag_at(path: &Path, now_secs: u64) -> bool {
+fn take_post_update_marker_flag_at(path: &Path, now_secs: u64) -> bool {
     let raw = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(_) => return false,
@@ -1178,28 +1389,61 @@ fn take_post_update_show_window_flag_at(path: &Path, now_secs: u64) -> bool {
     }
 }
 
+fn mark_post_update_mode_at(dir: &Path, silent: bool, now_secs: u64) {
+    let show_path = dir.join(POST_UPDATE_SHOW_WINDOW_MARKER);
+    let silent_path = dir.join(POST_UPDATE_SILENT_START_MARKER);
+    if silent {
+        let _ = std::fs::remove_file(&show_path);
+        write_post_update_marker_at(&silent_path, now_secs);
+    } else {
+        let _ = std::fs::remove_file(&silent_path);
+        write_post_update_marker_at(&show_path, now_secs);
+    }
+}
+
 pub fn mark_post_update_show_window() {
-    if let Some(path) = post_update_show_window_marker_path() {
-        write_post_update_show_window_marker_at(&path, current_unix_secs());
+    if let Ok(dir) = dirs::app_home_dir() {
+        mark_post_update_mode_at(&dir, false, current_unix_secs());
+    }
+}
+
+pub fn mark_post_update_silent_start() {
+    if let Ok(dir) = dirs::app_home_dir() {
+        mark_post_update_mode_at(&dir, true, current_unix_secs());
     }
 }
 
 pub fn take_post_update_show_window_flag() -> bool {
-    post_update_show_window_marker_path()
-        .map(|path| take_post_update_show_window_flag_at(&path, current_unix_secs()))
+    post_update_marker_path(POST_UPDATE_SHOW_WINDOW_MARKER)
+        .map(|path| take_post_update_marker_flag_at(&path, current_unix_secs()))
         .unwrap_or(false)
 }
 
-async fn execute_platform_install_and_quit(task_id: u64, installer_path: PathBuf) -> Result<(), String> {
+pub fn take_post_update_silent_start_flag() -> bool {
+    post_update_marker_path(POST_UPDATE_SILENT_START_MARKER)
+        .map(|path| take_post_update_marker_flag_at(&path, current_unix_secs()))
+        .unwrap_or(false)
+}
+
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos")),
+    allow(clippy::unused_async)
+)]
+async fn execute_platform_install_and_quit(
+    task_id: u64,
+    installer_path: PathBuf,
+    silent: bool,
+) -> Result<(), String> {
     update_task_snapshot(task_id, |snap| {
         snap.stage = UpdateStage::Installing;
         snap.percent = Some(100.0);
         snap.error = None;
+        snap.silent = silent;
     });
 
     #[cfg(target_os = "windows")]
     {
-        tauri::async_runtime::spawn_blocking(move || launch_windows_installer_blocking(&installer_path))
+        tauri::async_runtime::spawn_blocking(move || launch_windows_installer_blocking(&installer_path, silent))
             .await
             .map_err(|e| format!("安装启动线程异常: {e}"))??;
     }
@@ -1207,7 +1451,7 @@ async fn execute_platform_install_and_quit(task_id: u64, installer_path: PathBuf
     #[cfg(target_os = "macos")]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            launch_macos_dmg_installer_blocking(task_id, &installer_path)
+            launch_macos_dmg_installer_blocking(task_id, &installer_path, silent)
         })
         .await
         .map_err(|e| format!("安装启动线程异常: {e}"))??;
@@ -1216,12 +1460,17 @@ async fn execute_platform_install_and_quit(task_id: u64, installer_path: PathBuf
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = installer_path;
+        let _ = silent;
         return Err("当前操作系统暂不支持应用内自动覆盖安装，请使用浏览器下载".to_string());
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        mark_post_update_show_window();
+        if silent {
+            mark_post_update_silent_start();
+        } else {
+            mark_post_update_show_window();
+        }
         update_task_snapshot(task_id, |snap| {
             snap.stage = UpdateStage::Completed;
             snap.percent = Some(100.0);
@@ -1276,12 +1525,237 @@ async fn run_update_pipeline(
         return;
     }
 
-    if let Err(err) = execute_platform_install_and_quit(task_id, verified.final_path).await {
+    if let Err(err) = execute_platform_install_and_quit(task_id, verified.final_path, false).await {
         logging!(error, Type::System, "In-app update install failed: {}", err);
         update_task_snapshot(task_id, |snap| {
             snap.stage = UpdateStage::Error;
             snap.error = Some(err);
         });
+    }
+}
+
+pub(crate) fn has_staged_auto_installable_update() -> bool {
+    let guard = UPDATE_CONTROLLER.lock();
+    let Some(staged) = guard.staged.as_ref() else {
+        return false;
+    };
+    !staged.needs_elevation && staged.installer_path.exists()
+}
+
+pub(crate) async fn try_install_staged_silently_if_quiet() -> bool {
+    use crate::utils::window_manager::{WindowManager, WindowState};
+
+    let cfg = Config::verge().await.data_arc();
+    if !cfg.auto_check_update.unwrap_or(true) || !cfg.auto_install_update.unwrap_or(true) {
+        return false;
+    }
+    if WindowManager::get_main_window_state() == WindowState::VisibleFocused {
+        return false;
+    }
+
+    let (task_id, version, installer_path) = {
+        let mut guard = UPDATE_CONTROLLER.lock();
+        if guard.snapshot.stage.is_active() {
+            return false;
+        }
+        let Some(staged) = guard.staged.clone() else {
+            return false;
+        };
+        if staged.needs_elevation || !staged.installer_path.exists() {
+            return false;
+        }
+        let state = load_auto_update_state();
+        if !should_allow_silent_attempt(&state, &staged.version, env!("CARGO_PKG_VERSION"), current_unix_secs()) {
+            return false;
+        }
+        let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+        guard.snapshot.task_id = task_id;
+        guard.snapshot.version = staged.version.clone();
+        guard.snapshot.silent = true;
+        guard.snapshot.needs_elevation = false;
+        guard.snapshot.error = None;
+        guard.cancel_tx = None;
+        (task_id, staged.version, staged.installer_path)
+    };
+
+    record_silent_attempt_start(&version);
+    logging!(
+        info,
+        Type::System,
+        "Starting silent auto-install for staged version {version}"
+    );
+    match execute_platform_install_and_quit(task_id, installer_path, true).await {
+        Ok(()) => {
+            UPDATE_CONTROLLER.lock().staged = None;
+            true
+        }
+        Err(err) => {
+            logging!(warn, Type::System, "Silent auto-install skipped/failed for {version}: {err}");
+            record_silent_attempt_error(&version, &err);
+            let updated = {
+                let mut guard = UPDATE_CONTROLLER.lock();
+                if let Some(staged) = guard.staged.as_mut()
+                    && staged.version == version
+                {
+                    staged.needs_elevation = true;
+                }
+                guard.snapshot.stage = UpdateStage::ReadyToInstall;
+                guard.snapshot.needs_elevation = true;
+                guard.snapshot.error = None;
+                guard.snapshot.clone()
+            };
+            emit_snapshot(&updated);
+            false
+        }
+    }
+}
+
+pub(crate) async fn stage_or_install_silent_update(
+    version: String,
+    urls: Vec<String>,
+    expected_sha256: String,
+    expected_size: Option<u64>,
+) -> Result<AppUpdateSnapshot, String> {
+    if cfg!(target_os = "windows") && *dirs::PORTABLE_FLAG.get().unwrap_or(&false) {
+        return Err("PORTABLE_UNSUPPORTED".to_string());
+    }
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("UNSUPPORTED_PLATFORM".to_string());
+    }
+
+    let trimmed_version = version.trim().to_string();
+    if trimmed_version.is_empty() {
+        return Err("缺少目标更新版本号".to_string());
+    }
+
+    let validated_sha256 = normalize_expected_sha256(Some(&expected_sha256))?
+        .ok_or_else(|| "自动静默更新要求清单提供有效的 SHA-256 校验值".to_string())?;
+    let safe_urls = sanitize_candidate_urls(&urls, true)?;
+    let size_opt = expected_size.filter(|&s| s > 0);
+
+    // Check existing active task or already-staged installer for the same version.
+    {
+        let guard = UPDATE_CONTROLLER.lock();
+        if guard.snapshot.stage.is_active() {
+            return Ok(guard.snapshot.clone());
+        }
+        if let Some(staged) = guard.staged.as_ref()
+            && staged.version == trimmed_version
+            && staged.installer_path.exists()
+        {
+            let snap = guard.snapshot.clone();
+            drop(guard);
+            let _ = try_install_staged_silently_if_quiet().await;
+            return Ok(UPDATE_CONTROLLER.lock().snapshot.clone().max_or(snap));
+        }
+    }
+
+    let state = load_auto_update_state();
+    if !should_allow_silent_attempt(&state, &trimmed_version, env!("CARGO_PKG_VERSION"), current_unix_secs()) {
+        return Err("该版本已忽略或超过静默自动更新重试上限".to_string());
+    }
+
+    let (task_id, initial, mut cancel_rx) = {
+        let mut guard = UPDATE_CONTROLLER.lock();
+        if guard.snapshot.stage.is_active() {
+            return Ok(guard.snapshot.clone());
+        }
+        let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let initial = AppUpdateSnapshot {
+            task_id,
+            version: trimmed_version.clone(),
+            stage: UpdateStage::Connecting,
+            downloaded_bytes: 0,
+            total_bytes: size_opt,
+            percent: compute_percent(0, size_opt),
+            error: None,
+            silent: true,
+            needs_elevation: false,
+        };
+        guard.snapshot = initial.clone();
+        guard.cancel_tx = Some(cancel_tx);
+        (task_id, initial, cancel_rx)
+    };
+    emit_snapshot(&initial);
+
+    let verified = match download_with_fallbacks(
+        task_id,
+        &safe_urls,
+        Some(&validated_sha256),
+        size_opt,
+        &mut cancel_rx,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) if err == "CANCELLED" => {
+            update_task_snapshot(task_id, |snap| {
+                snap.stage = UpdateStage::Cancelled;
+                snap.error = None;
+            });
+            return Err(err);
+        }
+        Err(err) => {
+            logging!(warn, Type::System, "Silent update download failed for {trimmed_version}: {err}");
+            record_silent_attempt_error(&trimmed_version, &err);
+            update_task_snapshot(task_id, |snap| {
+                snap.stage = UpdateStage::Error;
+                snap.error = Some(err.clone());
+            });
+            return Err(err);
+        }
+    };
+
+    if *cancel_rx.borrow() {
+        remove_file_quietly(&verified.final_path).await;
+        update_task_snapshot(task_id, |snap| {
+            snap.stage = UpdateStage::Cancelled;
+            snap.error = None;
+        });
+        return Err("CANCELLED".to_string());
+    }
+
+    let needs_elevation = !can_auto_install_without_prompt();
+    let ready_snap = {
+        let mut guard = UPDATE_CONTROLLER.lock();
+        if guard.snapshot.task_id != task_id {
+            return Ok(guard.snapshot.clone());
+        }
+        guard.staged = Some(StagedUpdate {
+            version: trimmed_version.clone(),
+            installer_path: verified.final_path,
+            needs_elevation,
+        });
+        guard.cancel_tx = None;
+        guard.snapshot.stage = UpdateStage::ReadyToInstall;
+        guard.snapshot.percent = Some(100.0);
+        guard.snapshot.error = None;
+        guard.snapshot.silent = true;
+        guard.snapshot.needs_elevation = needs_elevation;
+        guard.snapshot.clone()
+    };
+    emit_snapshot(&ready_snap);
+
+    logging!(
+        info,
+        Type::System,
+        "Silent update staged for {trimmed_version} (needs_elevation={needs_elevation})"
+    );
+
+    if !needs_elevation {
+        let _ = try_install_staged_silently_if_quiet().await;
+    }
+    Ok(UPDATE_CONTROLLER.lock().snapshot.clone())
+}
+
+impl AppUpdateSnapshot {
+    fn max_or(self, fallback: Self) -> Self {
+        if self.task_id >= fallback.task_id {
+            self
+        } else {
+            fallback
+        }
     }
 }
 
@@ -1352,6 +1826,66 @@ pub fn cancel_app_update() -> CmdResult<AppUpdateSnapshot> {
 }
 
 #[tauri::command]
+pub fn set_ignored_app_update_version(version: String) -> CmdResult<()> {
+    set_ignored_update_version(Some(version));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn install_staged_app_update() -> CmdResult<AppUpdateSnapshot> {
+    if cfg!(target_os = "windows") && *dirs::PORTABLE_FLAG.get().unwrap_or(&false) {
+        return Err("PORTABLE_UNSUPPORTED".into());
+    }
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("UNSUPPORTED_PLATFORM".into());
+    }
+
+    let (task_id, snapshot, installer_path) = {
+        let mut guard = UPDATE_CONTROLLER.lock();
+        if guard.snapshot.stage.is_active() {
+            return Ok(guard.snapshot.clone());
+        }
+        let Some(staged) = guard.staged.clone() else {
+            return Err("当前没有已下载就绪的安装包".into());
+        };
+        if !staged.installer_path.exists() {
+            guard.staged = None;
+            return Err("已缓存的安装包文件不存在，请重新下载更新".into());
+        }
+        let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+        let initial = AppUpdateSnapshot {
+            task_id,
+            version: staged.version,
+            stage: UpdateStage::Installing,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: Some(100.0),
+            error: None,
+            silent: false,
+            needs_elevation: staged.needs_elevation,
+        };
+        guard.snapshot = initial.clone();
+        guard.cancel_tx = None;
+        (task_id, initial, staged.installer_path)
+    };
+
+    emit_snapshot(&snapshot);
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = execute_platform_install_and_quit(task_id, installer_path, false).await {
+            logging!(error, Type::System, "Staged update install failed: {}", err);
+            update_task_snapshot(task_id, |snap| {
+                snap.stage = UpdateStage::Error;
+                snap.error = Some(err);
+            });
+        } else {
+            UPDATE_CONTROLLER.lock().staged = None;
+        }
+    });
+
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub fn start_app_update(request: AppUpdateRequest) -> CmdResult<AppUpdateSnapshot> {
     if cfg!(target_os = "windows") && *dirs::PORTABLE_FLAG.get().unwrap_or(&false) {
         return Err("PORTABLE_UNSUPPORTED".into());
@@ -1363,6 +1897,47 @@ pub fn start_app_update(request: AppUpdateRequest) -> CmdResult<AppUpdateSnapsho
     let version = request.version.trim().to_string();
     if version.is_empty() {
         return Err("缺少目标更新版本号".into());
+    }
+
+    // Reuse an already-downloaded and SHA-256-verified installer when versions match.
+    {
+        let mut guard = UPDATE_CONTROLLER.lock();
+        if let Some(staged) = guard.staged.clone()
+            && staged.version == version
+            && staged.installer_path.exists()
+            && !guard.snapshot.stage.is_active()
+        {
+            let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+            let initial = AppUpdateSnapshot {
+                task_id,
+                version: staged.version,
+                stage: UpdateStage::Installing,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: Some(100.0),
+                error: None,
+                silent: false,
+                needs_elevation: staged.needs_elevation,
+            };
+            guard.snapshot = initial.clone();
+            guard.cancel_tx = None;
+            drop(guard);
+            emit_snapshot(&initial);
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) =
+                    execute_platform_install_and_quit(task_id, staged.installer_path, false).await
+                {
+                    logging!(error, Type::System, "Staged update install failed: {}", err);
+                    update_task_snapshot(task_id, |snap| {
+                        snap.stage = UpdateStage::Error;
+                        snap.error = Some(err);
+                    });
+                } else {
+                    UPDATE_CONTROLLER.lock().staged = None;
+                }
+            });
+            return Ok(initial);
+        }
     }
 
     let expected_sha256 = normalize_expected_sha256(request.expected_sha256.as_deref())?;
@@ -1388,6 +1963,8 @@ pub fn start_app_update(request: AppUpdateRequest) -> CmdResult<AppUpdateSnapsho
             total_bytes: expected_size,
             percent: compute_percent(0, expected_size),
             error: None,
+            silent: false,
+            needs_elevation: false,
         };
         guard.snapshot = initial.clone();
         guard.cancel_tx = Some(cancel_tx);
@@ -1565,32 +2142,93 @@ mod tests {
             None,
             Some(Path::new("/tmp/backup.app")),
             Path::new("/tmp/relaunch.sh"),
+            false,
         );
         assert!(relaunch.contains("kill -TERM 4242"));
         assert!(relaunch.contains("rm -rf '/tmp/backup.app'"));
         assert!(relaunch.contains("open '/Applications/RocketX.app'"));
+
+        let silent_relaunch = build_macos_wait_and_relaunch_script(
+            4242,
+            Path::new("/Applications/RocketX.app"),
+            None,
+            None,
+            Path::new("/tmp/relaunch.sh"),
+            true,
+        );
+        assert!(silent_relaunch.contains("open -g '/Applications/RocketX.app'"));
+        assert!(!silent_relaunch.contains("open '/Applications/RocketX.app'"));
     }
 
     #[test]
-    fn post_update_show_window_marker_is_one_shot_and_expires() {
+    fn post_update_show_and_silent_markers_are_mutually_exclusive() {
         let dir = std::env::temp_dir().join(format!(
             "rocketx-post-update-marker-{}",
             std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+                .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
         let _ = std::fs::create_dir_all(&dir);
-        let marker = dir.join(POST_UPDATE_SHOW_WINDOW_MARKER);
+        let show_marker = dir.join(super::POST_UPDATE_SHOW_WINDOW_MARKER);
+        let silent_marker = dir.join(super::POST_UPDATE_SILENT_START_MARKER);
 
-        write_post_update_show_window_marker_at(&marker, 10_000);
-        assert!(take_post_update_show_window_flag_at(&marker, 10_030));
-        assert!(!take_post_update_show_window_flag_at(&marker, 10_031));
+        super::mark_post_update_mode_at(&dir, false, 10_000);
+        assert!(show_marker.exists());
+        assert!(!silent_marker.exists());
 
-        write_post_update_show_window_marker_at(&marker, 10_000);
-        assert!(!take_post_update_show_window_flag_at(&marker, 12_000));
-        assert!(!marker.exists());
+        super::mark_post_update_mode_at(&dir, true, 10_010);
+        assert!(!show_marker.exists());
+        assert!(silent_marker.exists());
+        assert!(super::take_post_update_marker_flag_at(&silent_marker, 10_040));
+        assert!(!super::take_post_update_marker_flag_at(&silent_marker, 10_041));
 
+        super::write_post_update_marker_at(&show_marker, 10_000);
+        assert!(!super::take_post_update_marker_flag_at(&show_marker, 12_000));
+        assert!(!show_marker.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn silent_attempt_state_enforces_ignore_max_attempts_backoff_and_clear() {
+        let mut state = super::AutoUpdatePersistedState::default();
+        assert!(super::should_allow_silent_attempt(&state, "2.4.7", "2.4.6", 10_000));
+        assert!(!super::should_allow_silent_attempt(&state, "2.4.6", "2.4.6", 10_000));
+
+        // Ignored version is suppressed
+        state.ignored_version = Some("2.4.7".to_string());
+        assert!(!super::should_allow_silent_attempt(&state, "2.4.7", "2.4.6", 10_000));
+        assert!(super::should_allow_silent_attempt(&state, "2.4.8", "2.4.6", 10_000));
+        state.ignored_version = None;
+
+        // First failure triggers 30m backoff
+        state.last_version = "2.4.7".to_string();
+        state.attempts = 1;
+        state.last_attempt_at_secs = 10_000;
+        assert!(!super::should_allow_silent_attempt(&state, "2.4.7", "2.4.6", 10_000 + 1799));
+        assert!(super::should_allow_silent_attempt(&state, "2.4.7", "2.4.6", 10_000 + 1800));
+
+        // Max 2 attempts blocks further silent tries for the same version
+        state.attempts = 2;
+        assert!(!super::should_allow_silent_attempt(&state, "2.4.7", "2.4.6", 10_000 + 99_999));
+        // New version resets
+        assert!(super::should_allow_silent_attempt(&state, "2.4.8", "2.4.6", 10_000 + 10));
+
+        // Clear stale state once updated to that version
+        let dir = std::env::temp_dir().join(format!(
+            "rocketx-auto-update-state-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join(super::AUTO_UPDATE_STATE_FILE);
+        super::save_persisted_state_at(&path, &state);
+        super::clear_stale_attempt_state_at(&path, "2.4.7");
+        let cleared = super::load_persisted_state_at(&path);
+        assert_eq!(cleared.last_version, "");
+        assert_eq!(cleared.attempts, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

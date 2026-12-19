@@ -149,6 +149,9 @@ pub struct IVerge {
     /// 是否自动检查更新
     pub auto_check_update: Option<bool>,
 
+    /// 是否自动后台静默下载并安装更新
+    pub auto_install_update: Option<bool>,
+
     /// 默认的延迟测试连接
     pub default_latency_test: Option<String>,
 
@@ -471,6 +474,7 @@ impl IVerge {
             proxy_guard_duration: Some(30),
             auto_close_connection: Some(true),
             auto_check_update: Some(true),
+            auto_install_update: Some(true),
             enable_builtin_enhanced: Some(true),
             default_latency_test: Some("https://www.gstatic.com/generate_204".into()),
             health_check_timeout: Some(2000),
@@ -575,6 +579,7 @@ impl IVerge {
 
         patch!(auto_close_connection);
         patch!(auto_check_update);
+        patch!(auto_install_update);
         patch!(default_latency_test);
         patch!(enable_auto_delay_detection);
         patch!(auto_delay_detection_interval_minutes);

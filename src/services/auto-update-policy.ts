@@ -59,11 +59,14 @@ export function shouldAutoPromptDesktopUpdate({
   ignoredVersion,
   promptedVersion,
   remoteVersion,
+  autoInstallEnabled = false,
 }: {
   ignoredVersion: string | null | undefined;
   promptedVersion: string | null | undefined;
   remoteVersion: string | null | undefined;
+  autoInstallEnabled?: boolean;
 }): boolean {
+  if (autoInstallEnabled) return false;
   if (!remoteVersion) return false;
   if (isVersionIgnored(ignoredVersion, remoteVersion)) return false;
   return promptedVersion !== remoteVersion;

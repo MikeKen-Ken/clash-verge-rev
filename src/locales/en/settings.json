@@ -400,6 +400,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Auto Close Connections",
         "autoCheckUpdate": "Auto Check Update",
+        "autoInstallUpdate": "Auto Silent Update",
         "enableBuiltinEnhanced": "Enable Builtin Enhanced",
         "proxyLayoutColumns": "Proxy Layout Columns",
         "autoLogClean": "Auto Log Clean",
@@ -411,6 +412,7 @@
       "tooltips": {
         "autoCloseConnections": "Terminate established connections when the proxy group selection or proxy mode changes",
         "autoCheckUpdate": "Silently check for updates in the background on startup (at most once every 6 hours)",
+        "autoInstallUpdate": "Download updates silently in the background and automatically install & restart to tray when permitted",
         "enableBuiltinEnhanced": "Compatibility handling for the configuration file",
         "autoDelayDetection": "Periodically test the current node latency in the background",
         "defaultLatencyTest": "Used for HTTP client request testing only and won't make a difference to the configuration file"
@@ -435,6 +437,8 @@
         "goToRelease": "Go to Release Page",
         "update": "Update",
         "updateNow": "Update Now",
+        "installReadyNow": "Restart to Update",
+        "authorizeInstall": "Authorize & Install",
         "retry": "Retry Update",
         "download": "Download Update",
         "browserDownload": "Browser Download",
@@ -450,6 +454,10 @@
         "installing": "Installing update and preparing automatic restart…",
         "installingShort": "Installing update…",
         "backgroundBadge": "Downloading update",
+        "readyToInstall": "Update downloaded and verified, ready to install",
+        "readyToInstallElevation": "Update downloaded and verified; click to authorize and install",
+        "readyBadge": "Update ready, click to install",
+        "readyElevationBadge": "Update ready, click to authorize",
         "cancelled": "Download cancelled and temporary file cleaned"
       },
       "messages": {

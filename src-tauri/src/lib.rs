@@ -145,6 +145,8 @@ mod app_init {
             cmd::open_web_url,
             cmd::fetch_app_update_manifest,
             cmd::start_app_update,
+            cmd::install_staged_app_update,
+            cmd::set_ignored_app_update_version,
             cmd::cancel_app_update,
             cmd::get_app_update_status,
             cmd::open_windows_firewall_allowed_apps_settings,

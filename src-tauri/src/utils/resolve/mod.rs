@@ -61,8 +61,11 @@ pub fn resolve_setup_async() {
         init_startup_script().await;
         init_verge_config().await;
         Config::verify_config_initialization().await;
+        crate::cmd::app_update::clear_stale_attempt_state_if_updated(env!("CARGO_PKG_VERSION"));
         let show_window_after_update = crate::cmd::app_update::take_post_update_show_window_flag();
-        init_window(show_window_after_update).await;
+        let silent_start_after_update =
+            !show_window_after_update && crate::cmd::app_update::take_post_update_silent_start_flag();
+        init_window(show_window_after_update, silent_start_after_update).await;
 
         let core_init = AsyncHandler::spawn(|| async {
             init_service_manager().await;
@@ -217,8 +220,9 @@ pub(super) async fn refresh_tray_menu() {
     logging_error!(Type::Setup, Tray::global().update_part().await);
 }
 
-pub(super) async fn init_window(force_show: bool) {
-    let is_silent_start = !force_show && Config::verge().await.data_arc().enable_silent_start.unwrap_or(false);
+pub(super) async fn init_window(force_show: bool, force_silent: bool) {
+    let is_silent_start =
+        force_silent || (!force_show && Config::verge().await.data_arc().enable_silent_start.unwrap_or(false));
     #[cfg(target_os = "macos")]
     if is_silent_start {
         use crate::core::handle::Handle;

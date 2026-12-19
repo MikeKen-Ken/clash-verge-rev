@@ -152,6 +152,15 @@ test("ignored versions and session-prompt deduplication work as expected", () =>
     }),
     true,
   );
+  assert.equal(
+    shouldAutoPromptDesktopUpdate({
+      ignoredVersion: "",
+      promptedVersion: null,
+      remoteVersion: v2,
+      autoInstallEnabled: true,
+    }),
+    false,
+  );
 });
 
 test("resolvePlatformKeysForTarget uses compiled arch on macOS and refuses cross-arch fallback", () => {

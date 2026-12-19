@@ -1,5 +1,6 @@
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
     time::Duration,
 };
@@ -10,7 +11,12 @@ use once_cell::sync::OnceCell;
 use serde::Deserialize;
 
 use crate::{
-    cmd::app_update::fetch_official_update_manifest_text,
+    cmd::app_update::{
+        UpdateStage, fetch_official_update_manifest_text, has_staged_auto_installable_update,
+        load_auto_update_state, normalize_expected_sha256, sanitize_candidate_urls,
+        should_allow_silent_attempt, stage_or_install_silent_update,
+        try_install_staged_silently_if_quiet,
+    },
     config::Config,
     process::AsyncHandler,
     utils::{
@@ -19,9 +25,22 @@ use crate::{
     },
 };
 
-const INITIAL_DELAY: Duration = Duration::from_secs(60);
+const INITIAL_DELAY: Duration = Duration::from_secs(20);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const QUIET_INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const SHANGHAI_OFFSET_SECS: i32 = 8 * 3600;
+const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
+const LEGACY_PROXY_PREFIX: &str = "https://download.clashverge.dev/";
+
+#[derive(Debug, Clone, Deserialize)]
+struct ManifestPlatformEntry {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+}
 
 #[derive(Debug, Deserialize)]
 struct UpdateManifestLite {
@@ -31,6 +50,67 @@ struct UpdateManifestLite {
     version: Option<String>,
     #[serde(default)]
     pub_date: Option<String>,
+    #[serde(default)]
+    platforms: Option<HashMap<String, ManifestPlatformEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedSilentAsset {
+    pub urls: Vec<String>,
+    pub sha256: String,
+    pub size: Option<u64>,
+}
+
+fn unwrap_proxy_url(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for prefix in [GH_PROXY_PREFIX, LEGACY_PROXY_PREFIX] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
+pub(crate) fn platform_keys_for_target(os: &str, arch: &str) -> &'static [&'static str] {
+    match os {
+        "windows" => match arch {
+            "aarch64" => &["windows-aarch64", "windows-x86_64", "win64"],
+            "x86" => &["windows-x86", "windows-i686"],
+            _ => &["windows-x86_64", "win64", "windows-x86", "windows-i686"],
+        },
+        "macos" => match arch {
+            "aarch64" => &["darwin-aarch64", "darwin-arm64", "darwin"],
+            _ => &["darwin-x86_64", "darwin-intel"],
+        },
+        _ => &[],
+    }
+}
+
+fn resolve_manifest_asset_for_keys(
+    platforms: Option<&HashMap<String, ManifestPlatformEntry>>,
+    keys: &[&str],
+) -> Option<ResolvedSilentAsset> {
+    let map = platforms?;
+    let entry = keys.iter().find_map(|key| {
+        let candidate = map.get(*key)?;
+        candidate.url.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
+        Some(candidate)
+    })?;
+
+    let raw_url = entry.url.as_deref()?.trim();
+    let sha256 = normalize_expected_sha256(entry.sha256.as_deref()).ok()??;
+    let primary = unwrap_proxy_url(raw_url).to_string();
+    let mirror = format!("{GH_PROXY_PREFIX}{primary}");
+    let urls = sanitize_candidate_urls(&[primary, mirror], true).ok()?;
+    let size = entry.size.filter(|&s| s > 0);
+    Some(ResolvedSilentAsset { urls, sha256, size })
+}
+
+fn resolve_manifest_asset_for_current_platform(
+    platforms: Option<&HashMap<String, ManifestPlatformEntry>>,
+) -> Option<ResolvedSilentAsset> {
+    let keys = platform_keys_for_target(std::env::consts::OS, std::env::consts::ARCH);
+    resolve_manifest_asset_for_keys(platforms, keys)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,22 +369,33 @@ impl BackgroundUpdateChecker {
     async fn run_loop() {
         tokio::time::sleep(INITIAL_DELAY).await;
         let mut last_notified: Option<String> = None;
-        let mut ticker = tokio::time::interval(CHECK_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_checked_at: Option<tokio::time::Instant> = None;
+        let mut poll_ticker = tokio::time::interval(QUIET_INSTALL_POLL_INTERVAL);
+        poll_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            ticker.tick().await;
+            poll_ticker.tick().await;
 
-            let enabled = Config::verge()
-                .await
-                .data_arc()
-                .auto_check_update
-                .unwrap_or(true);
-            if !enabled {
+            // Quietly install an already-staged auto-installable update whenever the main window is unfocused/closed.
+            if has_staged_auto_installable_update() {
+                let _ = try_install_staged_silently_if_quiet().await;
+            }
+
+            if last_checked_at.is_some_and(|t| t.elapsed() < CHECK_INTERVAL) {
                 continue;
             }
-            // When the main window is open, auto-update-bridge.tsx handles checks interactively.
-            if WindowManager::get_main_window().is_some() {
+            last_checked_at = Some(tokio::time::Instant::now());
+
+            let cfg = Config::verge().await.data_arc();
+            let auto_check_enabled = cfg.auto_check_update.unwrap_or(true);
+            let auto_install_enabled = cfg.auto_install_update.unwrap_or(true);
+            if !auto_check_enabled {
+                continue;
+            }
+
+            // When auto silent install is disabled and the main window is open,
+            // auto-update-bridge.tsx handles interactive confirmation.
+            if !auto_install_enabled && WindowManager::get_main_window().is_some() {
                 continue;
             }
 
@@ -327,13 +418,13 @@ impl BackgroundUpdateChecker {
                 }
             };
             let remote_version = manifest
-                .name
+                .version
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
                     manifest
-                        .version
+                        .name
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
@@ -352,6 +443,67 @@ impl BackgroundUpdateChecker {
             {
                 continue;
             }
+
+            let state = load_auto_update_state();
+            if state
+                .ignored_version
+                .as_deref()
+                .is_some_and(|ignored| ignored.trim() == remote_version)
+            {
+                continue;
+            }
+
+            if auto_install_enabled {
+                let now_secs = Utc::now().timestamp().max(0) as u64;
+                if !should_allow_silent_attempt(&state, remote_version, local_version, now_secs) {
+                    logging!(
+                        debug,
+                        Type::System,
+                        "Skipping silent update for {remote_version}: ignored, max attempts reached, or in backoff"
+                    );
+                    continue;
+                }
+
+                let Some(asset) = resolve_manifest_asset_for_current_platform(manifest.platforms.as_ref()) else {
+                    logging!(
+                        debug,
+                        Type::System,
+                        "Silent update skipped for {remote_version}: missing platform installer URL or valid SHA-256"
+                    );
+                    continue;
+                };
+
+                match stage_or_install_silent_update(
+                    remote_version.to_string(),
+                    asset.urls,
+                    asset.sha256,
+                    asset.size,
+                )
+                .await
+                {
+                    Ok(snap) => {
+                        if snap.stage == UpdateStage::ReadyToInstall
+                            && snap.needs_elevation
+                            && last_notified.as_deref() != Some(remote_version)
+                        {
+                            last_notified = Some(remote_version.to_string());
+                            notify_event(NotificationEvent::UpdateReady {
+                                version: remote_version,
+                            })
+                            .await;
+                        }
+                    }
+                    Err(err) => {
+                        logging!(
+                            debug,
+                            Type::System,
+                            "Silent update stage/install skipped for {remote_version}: {err}"
+                        );
+                    }
+                }
+                continue;
+            }
+
             if last_notified.as_deref() == Some(remote_version) {
                 continue;
             }
@@ -405,6 +557,49 @@ mod tests {
             should_offer_fork_update("2.4.5+ab.1219.bbbbbbb", "2.4.6+ab.0101.aaaaaaa", None, now),
             Some(false)
         );
+    }
+
+    #[test]
+    fn manifest_asset_resolution_requires_valid_sha256_and_matches_platform() {
+        let valid_sha = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+        let official_win =
+            "https://github.com/MikeKen-Ken/clash-verge-rev/releases/download/autobuild/RocketX-Windows-x64-setup.exe";
+        let official_mac =
+            "https://github.com/MikeKen-Ken/clash-verge-rev/releases/download/autobuild/RocketX-macOS-arm64.dmg";
+
+        let mut platforms = super::HashMap::new();
+        platforms.insert(
+            "windows-x86_64".to_string(),
+            super::ManifestPlatformEntry {
+                url: Some(format!("https://gh-proxy.com/{official_win}")),
+                sha256: Some(valid_sha.to_string()),
+                size: Some(42_000_000),
+            },
+        );
+        platforms.insert(
+            "darwin-aarch64".to_string(),
+            super::ManifestPlatformEntry {
+                url: Some(official_mac.to_string()),
+                sha256: None,
+                size: Some(40_000_000),
+            },
+        );
+
+        let win_asset = super::resolve_manifest_asset_for_keys(
+            Some(&platforms),
+            super::platform_keys_for_target("windows", "x86_64"),
+        )
+        .expect("win asset with sha256 should resolve");
+        assert_eq!(win_asset.urls[0], official_win);
+        assert_eq!(win_asset.sha256, valid_sha);
+        assert_eq!(win_asset.size, Some(42_000_000));
+
+        // Missing SHA-256 must be rejected for silent auto-update
+        let mac_asset = super::resolve_manifest_asset_for_keys(
+            Some(&platforms),
+            super::platform_keys_for_target("macos", "aarch64"),
+        );
+        assert!(mac_asset.is_none());
     }
 
     #[allow(non_snake_case)]

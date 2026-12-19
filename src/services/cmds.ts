@@ -934,6 +934,7 @@ export type AppUpdateStage =
   | "connecting"
   | "downloading"
   | "verifying"
+  | "readyToInstall"
   | "installing"
   | "completed"
   | "cancelled"
@@ -947,6 +948,8 @@ export interface AppUpdateSnapshot {
   totalBytes: number | null;
   percent: number | null;
   error: string | null;
+  silent?: boolean;
+  needsElevation?: boolean;
 }
 
 export interface AppUpdateRequest {
@@ -970,4 +973,12 @@ export async function cancelAppUpdate() {
 
 export async function getAppUpdateStatus() {
   return invoke<AppUpdateSnapshot>("get_app_update_status");
+}
+
+export async function installStagedAppUpdate() {
+  return invoke<AppUpdateSnapshot>("install_staged_app_update");
+}
+
+export async function setIgnoredAppUpdateVersion(version: string) {
+  return invoke<void>("set_ignored_app_update_version", { version });
 }

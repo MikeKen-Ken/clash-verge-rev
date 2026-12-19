@@ -400,6 +400,7 @@
         "appLogMaxCount": "应用日志最大数量",
         "autoCloseConnections": "自动关闭连接",
         "autoCheckUpdate": "自动检查更新",
+        "autoInstallUpdate": "自动静默更新",
         "enableBuiltinEnhanced": "内置增强功能",
         "proxyLayoutColumns": "代理页布局列数",
         "autoLogClean": "自动清理日志",
@@ -411,6 +412,7 @@
       "tooltips": {
         "autoCloseConnections": "当代理组选中节点或代理模式变动时，关闭已建立的连接",
         "autoCheckUpdate": "启动时后台静默检查新版本，每 6 小时最多检查一次",
+        "autoInstallUpdate": "发现新版本时后台静默下载，具备权限时自动完成覆盖安装并托盘重启",
         "enableBuiltinEnhanced": "配置文件的兼容性处理",
         "autoDelayDetection": "后台定时检测当前节点延迟",
         "defaultLatencyTest": "仅用于 HTTP 客户端请求测试，不会对配置文件产生影响"
@@ -435,6 +437,8 @@
         "goToRelease": "前往发布页",
         "update": "更新",
         "updateNow": "立即更新",
+        "installReadyNow": "立即重启更新",
+        "authorizeInstall": "授权并安装",
         "retry": "重试更新",
         "download": "下载更新",
         "browserDownload": "浏览器下载",
@@ -450,6 +454,10 @@
         "installing": "正在覆盖安装并准备自动重启…",
         "installingShort": "正在自动安装…",
         "backgroundBadge": "正在下载更新",
+        "readyToInstall": "新版本已下载校验完成，等待安装",
+        "readyToInstallElevation": "新版本已下载校验完成，点击授权即可完成覆盖安装",
+        "readyBadge": "新版本已就绪，点击更新",
+        "readyElevationBadge": "新版本已就绪，点击授权安装",
         "cancelled": "已取消下载并清理临时文件"
       },
       "messages": {

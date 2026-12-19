@@ -35,6 +35,8 @@ import {
   type AppUpdateStage,
   cancelAppUpdate,
   getAppUpdateStatus,
+  installStagedAppUpdate,
+  setIgnoredAppUpdateVersion,
   UPDATE_PROGRESS_EVENT,
 } from "@/services/cmds";
 import { checkForkUpdate, type ForkUpdateInfo } from "@/services/fork-update";
@@ -113,18 +115,24 @@ export const AutoUpdateBridge = () => {
   const migratedCheckedRef = useRef(false);
   const latestTaskIdRef = useRef(0);
 
-  const applySnapshot = useCallback((snap: AppUpdateSnapshot) => {
-    if (snap.taskId > 0 && snap.taskId < latestTaskIdRef.current) {
-      return;
-    }
-    if (snap.taskId > latestTaskIdRef.current) {
-      latestTaskIdRef.current = snap.taskId;
-    }
-    setProgress(snap);
-    if (snap.stage === "error") {
-      setDialogOpen(true);
-    }
-  }, []);
+  const applySnapshot = useCallback(
+    (snap: AppUpdateSnapshot) => {
+      if (snap.taskId > 0 && snap.taskId < latestTaskIdRef.current) {
+        return;
+      }
+      if (snap.taskId > latestTaskIdRef.current) {
+        latestTaskIdRef.current = snap.taskId;
+      }
+      setProgress(snap);
+      if (snap.stage === "readyToInstall") {
+        setUpdateState(true);
+      }
+      if (snap.stage === "error" && !snap.silent) {
+        setDialogOpen(true);
+      }
+    },
+    [setUpdateState],
+  );
 
   // 订阅 Rust 更新下载/校验/安装进度事件，并在挂载时恢复可能的后台任务状态
   useEffect(() => {
@@ -195,6 +203,7 @@ export const AutoUpdateBridge = () => {
   }, [verge, mutateVerge, patchVerge]);
 
   const autoCheckEnabled = verge ? (verge.auto_check_update ?? true) : false;
+  const autoInstallEnabled = verge ? (verge.auto_install_update ?? true) : false;
 
   const runSilentCheck = useCallback(
     async (cooldownMs: number) => {
@@ -237,6 +246,7 @@ export const AutoUpdateBridge = () => {
             ignoredVersion,
             promptedVersion: promptedVersionRef.current,
             remoteVersion: info.version,
+            autoInstallEnabled,
           })
         ) {
           promptedVersionRef.current = info.version;
@@ -249,7 +259,7 @@ export const AutoUpdateBridge = () => {
         inProgressRef.current = false;
       }
     },
-    [autoCheckEnabled, setUpdateState],
+    [autoCheckEnabled, autoInstallEnabled, setUpdateState],
   );
 
   useEffect(() => {
@@ -279,25 +289,30 @@ export const AutoUpdateBridge = () => {
       : null;
   const stage = effectiveProgress?.stage;
   const activeUpdating = isStageActive(stage);
+  const readyToInstall = stage === "readyToInstall";
+  const isSilentActive = activeUpdating && Boolean(effectiveProgress?.silent);
   const cancellable = isStageCancellable(stage);
   const installingLocked = stage === "installing" || stage === "completed";
   const targetVersion = effectiveProgress?.version || dialogInfo?.version || "";
   const canRenderDialog =
     dialogOpen && Boolean(dialogInfo || effectiveProgress);
 
-  // 关闭/收起弹窗：若正在后台下载，仅收起弹窗到右下角胶囊，绝不阻塞主界面
+  // 关闭/收起弹窗：若正在后台下载或已就绪待安装，仅收起弹窗，绝不阻塞主界面
   const handleMinimizeOrClose = () => {
     if (installingLocked) return;
     setDialogOpen(false);
-    if (!activeUpdating) {
+    if (!activeUpdating && !readyToInstall) {
       setProgress((prev) => (prev && !isStageActive(prev.stage) ? null : prev));
     }
   };
 
   const handleIgnore = () => {
-    if (!dialogInfo || activeUpdating || submitting) return;
-    writeStoredString(IGNORED_UPDATE_VERSION_KEY, dialogInfo.version);
+    const versionToIgnore = dialogInfo?.version || effectiveProgress?.version;
+    if (!versionToIgnore || activeUpdating || submitting) return;
+    writeStoredString(IGNORED_UPDATE_VERSION_KEY, versionToIgnore);
+    void setIgnoredAppUpdateVersion(versionToIgnore).catch(() => {});
     setUpdateState(false);
+    setProgress((prev) => (prev?.stage === "readyToInstall" ? null : prev));
     setDialogOpen(false);
   };
 
@@ -311,10 +326,13 @@ export const AutoUpdateBridge = () => {
   };
 
   const handleStartInAppUpdate = async () => {
-    if (!dialogInfo || activeUpdating || submitting) return;
+    if (activeUpdating || submitting) return;
+    if (!readyToInstall && !dialogInfo) return;
     setSubmitting(true);
     try {
-      const snap = await dialogInfo.downloadAndInstall();
+      const snap = readyToInstall
+        ? await installStagedAppUpdate()
+        : await dialogInfo!.downloadAndInstall();
       applySnapshot(snap);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -326,10 +344,10 @@ export const AutoUpdateBridge = () => {
       } else {
         setProgress({
           taskId: latestTaskIdRef.current,
-          version: dialogInfo.version,
+          version: dialogInfo?.version ?? effectiveProgress?.version ?? "",
           stage: "error",
           downloadedBytes: 0,
-          totalBytes: dialogInfo.expectedSize ?? null,
+          totalBytes: dialogInfo?.expectedSize ?? null,
           percent: null,
           error: msg,
         });
@@ -363,6 +381,14 @@ export const AutoUpdateBridge = () => {
         return t("settings.modals.update.status.verifying", {
           defaultValue: "正在校验安装包完整性 (SHA-256)…",
         });
+      case "readyToInstall":
+        return effectiveProgress?.needsElevation
+          ? t("settings.modals.update.status.readyToInstallElevation", {
+              defaultValue: "新版本已下载校验完成，点击授权即可完成覆盖安装",
+            })
+          : t("settings.modals.update.status.readyToInstall", {
+              defaultValue: "新版本已下载校验完成，等待安装",
+            });
       case "installing":
       case "completed":
         return t("settings.modals.update.status.installing", {
@@ -385,44 +411,55 @@ export const AutoUpdateBridge = () => {
 
   return (
     <>
-      {!dialogOpen && activeUpdating && (
-        <Paper
-          elevation={4}
-          onClick={() => setDialogOpen(true)}
-          sx={(theme) => ({
-            position: "fixed",
-            right: 20,
-            bottom: 20,
-            zIndex: theme.zIndex.modal - 1,
-            px: 1.75,
-            py: 1,
-            borderRadius: "999px",
-            display: "flex",
-            alignItems: "center",
-            gap: 1.25,
-            cursor: "pointer",
-            border: `1px solid ${theme.palette.primary.main}40`,
-            bgcolor: theme.palette.background.paper,
-          })}
-        >
-          <CircularProgress
-            size={18}
-            thickness={5}
-            variant={percentValue != null ? "determinate" : "indeterminate"}
-            value={percentValue ?? 0}
-          />
-          <SystemUpdateAltRounded fontSize="small" color="primary" />
-          <Typography variant="caption" fontWeight={600}>
-            {stage === "installing"
-              ? t("settings.modals.update.status.installingShort", {
-                  defaultValue: "正在自动安装…",
-                })
-              : `${t("settings.modals.update.status.backgroundBadge", {
-                  defaultValue: "正在下载更新",
-                })}${percentValue != null ? ` ${percentValue}%` : ""}`}
-          </Typography>
-        </Paper>
-      )}
+      {!dialogOpen &&
+        ((activeUpdating && !isSilentActive) || readyToInstall) && (
+          <Paper
+            elevation={4}
+            onClick={() => setDialogOpen(true)}
+            sx={(theme) => ({
+              position: "fixed",
+              right: 20,
+              bottom: 20,
+              zIndex: theme.zIndex.modal - 1,
+              px: 1.75,
+              py: 1,
+              borderRadius: "999px",
+              display: "flex",
+              alignItems: "center",
+              gap: 1.25,
+              cursor: "pointer",
+              border: `1px solid ${theme.palette.primary.main}40`,
+              bgcolor: theme.palette.background.paper,
+            })}
+          >
+            {activeUpdating && (
+              <CircularProgress
+                size={18}
+                thickness={5}
+                variant={percentValue != null ? "determinate" : "indeterminate"}
+                value={percentValue ?? 0}
+              />
+            )}
+            <SystemUpdateAltRounded fontSize="small" color="primary" />
+            <Typography variant="caption" fontWeight={600}>
+              {readyToInstall
+                ? effectiveProgress?.needsElevation
+                  ? t("settings.modals.update.status.readyElevationBadge", {
+                      defaultValue: "新版本已就绪，点击授权安装",
+                    })
+                  : t("settings.modals.update.status.readyBadge", {
+                      defaultValue: "新版本已就绪，点击更新",
+                    })
+                : stage === "installing"
+                  ? t("settings.modals.update.status.installingShort", {
+                      defaultValue: "正在自动安装…",
+                    })
+                  : `${t("settings.modals.update.status.backgroundBadge", {
+                      defaultValue: "正在下载更新",
+                    })}${percentValue != null ? ` ${percentValue}%` : ""}`}
+            </Typography>
+          </Paper>
+        )}
 
       {canRenderDialog && (
         <Dialog open onClose={handleMinimizeOrClose} maxWidth="xs" fullWidth>
@@ -512,6 +549,12 @@ export const AutoUpdateBridge = () => {
                 </Box>
               )}
 
+              {readyToInstall && (
+                <Alert severity="info" sx={{ py: 0.5, mt: 0.5 }}>
+                  <Typography variant="caption">{renderStageText()}</Typography>
+                </Alert>
+              )}
+
               {stage === "cancelled" && (
                 <Typography variant="caption" color="text.secondary">
                   {renderStageText()}
@@ -557,7 +600,7 @@ export const AutoUpdateBridge = () => {
               </>
             ) : (
               <>
-                {dialogInfo && (
+                {(dialogInfo || readyToInstall) && (
                   <>
                     <Button
                       color="inherit"
@@ -567,16 +610,18 @@ export const AutoUpdateBridge = () => {
                     >
                       {t("settings.modals.update.actions.ignore")}
                     </Button>
-                    <Button
-                      color="inherit"
-                      size="small"
-                      onClick={() => void handleOpenBrowserFallback()}
-                      disabled={submitting}
-                    >
-                      {t("settings.modals.update.actions.browserDownload", {
-                        defaultValue: "浏览器下载",
-                      })}
-                    </Button>
+                    {dialogInfo && (
+                      <Button
+                        color="inherit"
+                        size="small"
+                        onClick={() => void handleOpenBrowserFallback()}
+                        disabled={submitting}
+                      >
+                        {t("settings.modals.update.actions.browserDownload", {
+                          defaultValue: "浏览器下载",
+                        })}
+                      </Button>
+                    )}
                   </>
                 )}
                 <Box sx={{ flex: 1 }} />
@@ -587,19 +632,27 @@ export const AutoUpdateBridge = () => {
                 >
                   {t("settings.modals.update.actions.later")}
                 </Button>
-                {dialogInfo && (
+                {(dialogInfo || readyToInstall) && (
                   <Button
                     variant="contained"
                     onClick={() => void handleStartInAppUpdate()}
                     disabled={submitting}
                   >
-                    {stage === "error"
-                      ? t("settings.modals.update.actions.retry", {
-                          defaultValue: "重试更新",
-                        })
-                      : t("settings.modals.update.actions.updateNow", {
-                          defaultValue: "立即更新",
-                        })}
+                    {readyToInstall
+                      ? effectiveProgress?.needsElevation
+                        ? t("settings.modals.update.actions.authorizeInstall", {
+                            defaultValue: "授权并安装",
+                          })
+                        : t("settings.modals.update.actions.installReadyNow", {
+                            defaultValue: "立即重启更新",
+                          })
+                      : stage === "error"
+                        ? t("settings.modals.update.actions.retry", {
+                            defaultValue: "重试更新",
+                          })
+                        : t("settings.modals.update.actions.updateNow", {
+                            defaultValue: "立即更新",
+                          })}
                   </Button>
                 )}
               </>

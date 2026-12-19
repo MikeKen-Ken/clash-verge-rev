@@ -28,6 +28,9 @@ pub enum NotificationEvent<'a> {
     UpdateAvailable {
         version: &'a str,
     },
+    UpdateReady {
+        version: &'a str,
+    },
     #[cfg(target_os = "macos")]
     AppHidden,
 }
@@ -104,6 +107,12 @@ pub async fn notify_event<'a>(event: NotificationEvent<'a>) {
             notify(
                 "发现新版本".into(),
                 format!("检测到新版本 {}，打开主窗口即可一键更新", version).into(),
+            );
+        }
+        NotificationEvent::UpdateReady { version } => {
+            notify(
+                "新版本已就绪".into(),
+                format!("新版本 {} 已后台下载校验完成，打开主窗口即可一键授权安装", version).into(),
             );
         }
         #[cfg(target_os = "macos")]
