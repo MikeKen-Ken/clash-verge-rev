@@ -1634,7 +1634,7 @@ pub(crate) async fn stage_or_install_silent_update(
     let size_opt = expected_size.filter(|&s| s > 0);
 
     // Check existing active task or already-staged installer for the same version.
-    {
+    let staged_snap = {
         let guard = UPDATE_CONTROLLER.lock();
         if guard.snapshot.stage.is_active() {
             return Ok(guard.snapshot.clone());
@@ -1643,11 +1643,14 @@ pub(crate) async fn stage_or_install_silent_update(
             && staged.version == trimmed_version
             && staged.installer_path.exists()
         {
-            let snap = guard.snapshot.clone();
-            drop(guard);
-            let _ = try_install_staged_silently_if_quiet().await;
-            return Ok(UPDATE_CONTROLLER.lock().snapshot.clone().max_or(snap));
+            Some(guard.snapshot.clone())
+        } else {
+            None
         }
+    };
+    if let Some(snap) = staged_snap {
+        let _ = try_install_staged_silently_if_quiet().await;
+        return Ok(UPDATE_CONTROLLER.lock().snapshot.clone().max_or(snap));
     }
 
     let state = load_auto_update_state();
