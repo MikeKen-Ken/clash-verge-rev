@@ -18,6 +18,17 @@ macro_rules! append {
     };
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn sanitize_macos_tun_device(tun_val: &mut Mapping) {
+    let device_key = Value::from("device");
+    if let Some(dev) = tun_val.get(&device_key).and_then(Value::as_str) {
+        let trimmed = dev.trim();
+        if trimmed.is_empty() || !trimmed.to_ascii_lowercase().starts_with("utun") {
+            tun_val.remove(&device_key);
+        }
+    }
+}
+
 pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
     let tun_key = Value::from("tun");
     let tun_val = config.get(&tun_key);
@@ -61,9 +72,10 @@ pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
         // 当TUN启用时，将修改后的DNS配置写回
         revise!(config, "dns", dns_val);
 
-        // macOS：纠正易导致 DNS 回环的组合（gvisor / strict-route:false）
+        // macOS：纠正易导致 DNS 回环的组合（gvisor / strict-route:false），并剔除非 utun* 设备名（如 Windows 的 vEthernet）
         #[cfg(target_os = "macos")]
         {
+            sanitize_macos_tun_device(&mut tun_val);
             let stack = tun_val.get(Value::from("stack")).and_then(|v| v.as_str()).unwrap_or("");
             if stack.is_empty() || stack.eq_ignore_ascii_case("gvisor") {
                 revise!(tun_val, "stack", "mixed");
@@ -160,5 +172,23 @@ mod tests {
 
         let result_v6 = use_tun(config_v6, true);
         assert!(tun_of(&result_v6).contains_key(Value::from("inet6-address")));
+    }
+
+    #[test]
+    fn sanitize_macos_tun_device_strips_non_utun_and_keeps_utun() {
+        let mut tun_win = Mapping::new();
+        tun_win.insert("device".into(), "vEthernet".into());
+        sanitize_macos_tun_device(&mut tun_win);
+        assert!(!tun_win.contains_key(Value::from("device")));
+
+        let mut tun_empty = Mapping::new();
+        tun_empty.insert("device".into(), "   ".into());
+        sanitize_macos_tun_device(&mut tun_empty);
+        assert!(!tun_empty.contains_key(Value::from("device")));
+
+        let mut tun_mac = Mapping::new();
+        tun_mac.insert("device".into(), "utun9".into());
+        sanitize_macos_tun_device(&mut tun_mac);
+        assert_eq!(tun_mac.get("device").and_then(Value::as_str), Some("utun9"));
     }
 }

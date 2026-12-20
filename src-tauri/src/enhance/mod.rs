@@ -176,16 +176,14 @@ async fn collect_profile_items_for_uid(target_uid: Option<&str>) -> ProfileItems
         }
     };
 
-    let merge_uid: Cow<'_, str> = if let Some(s) = current_item.current_merge() {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned("Merge".into())
-    };
-    let script_uid: Cow<'_, str> = if let Some(s) = current_item.current_script() {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned("Script".into())
-    };
+    let merge_uid: Option<&str> = current_item
+        .current_merge()
+        .map(String::as_str)
+        .filter(|uid| *uid != "Merge");
+    let script_uid: Option<&str> = current_item
+        .current_script()
+        .map(String::as_str)
+        .filter(|uid| *uid != "Script");
     let rules_uid: Cow<'_, str> = if let Some(s) = current_item.current_rules() {
         Cow::Borrowed(s)
     } else {
@@ -208,26 +206,30 @@ async fn collect_profile_items_for_uid(target_uid: Option<&str>) -> ProfileItems
         .and_then(|item| item.name.clone())
         .unwrap_or_default();
 
-    let merge_item = {
-        let item = profiles_arc.get_item(&merge_uid).ok().cloned();
+    let merge_item = if let Some(uid) = merge_uid {
+        let item = profiles_arc.get_item(uid).ok().cloned();
         if let Some(item) = item {
             <Option<ChainItem>>::from_async(&item).await
         } else {
             None
         }
+    } else {
+        None
     }
     .unwrap_or_else(|| ChainItem {
         uid: "".into(),
         data: ChainType::Merge(Mapping::new()),
     });
 
-    let script_item = {
-        let item = profiles_arc.get_item(&script_uid).ok().cloned();
+    let script_item = if let Some(uid) = script_uid {
+        let item = profiles_arc.get_item(uid).ok().cloned();
         if let Some(item) = item {
             <Option<ChainItem>>::from_async(&item).await
         } else {
             None
         }
+    } else {
+        None
     }
     .unwrap_or_else(|| ChainItem {
         uid: "".into(),
@@ -321,12 +323,55 @@ fn chain_merge_mapping(item: &ChainItem) -> Option<Mapping> {
     }
 }
 
-/// 在 `merge_persistent_runtime_patch_from_prev` 之后再次叠入 Merge，使全局/订阅 Merge 文件中的字段优先于旧运行时缓存。
+/// 在 `merge_persistent_runtime_patch_from_prev` 之后再次叠入 Merge，使全局/订阅 Merge 文件中的字段优先于旧运行时缓存；
+/// 同时按初始 `config` 快照保留脚本阶段已迁移过的 `dns.fake-ip-filter` 与 `dns.nameserver-policy`，避免数组整表覆盖回滚兼容迁移；
+/// 键名比对大小写不敏感（因 `use_lowercase` 仅小写化顶层键）。
 fn reapply_merge_layers(config: Mapping, layers: &[Option<Mapping>]) -> Mapping {
+    let preserve_fake_ip_filter = config
+        .get("dns")
+        .and_then(Value::as_mapping)
+        .is_some_and(|dns| {
+            dns.keys()
+                .any(|k| k.as_str().is_some_and(|s| s.eq_ignore_ascii_case("fake-ip-filter")))
+        });
+    let preserve_ns_policy = config
+        .get("dns")
+        .and_then(Value::as_mapping)
+        .is_some_and(|dns| {
+            dns.keys()
+                .any(|k| k.as_str().is_some_and(|s| s.eq_ignore_ascii_case("nameserver-policy")))
+        });
+
     layers
         .iter()
         .filter_map(|layer| layer.as_ref())
-        .fold(config, |cfg, merge| use_merge(merge, cfg))
+        .fold(config, |cfg, merge| {
+            if !preserve_fake_ip_filter && !preserve_ns_policy {
+                return use_merge(merge, cfg);
+            }
+
+            let mut sanitized = use_lowercase(merge);
+            let mut remove_empty_dns = false;
+            if let Some(Value::Mapping(merge_dns)) = sanitized.get_mut("dns") {
+                merge_dns.retain(|k, _| {
+                    let Some(name) = k.as_str() else {
+                        return true;
+                    };
+                    if preserve_fake_ip_filter && name.eq_ignore_ascii_case("fake-ip-filter") {
+                        return false;
+                    }
+                    if preserve_ns_policy && name.eq_ignore_ascii_case("nameserver-policy") {
+                        return false;
+                    }
+                    true
+                });
+                remove_empty_dns = merge_dns.is_empty();
+            }
+            if remove_empty_dns {
+                sanitized.remove(Value::from("dns"));
+            }
+            use_merge(&sanitized, cfg)
+        })
 }
 
 fn process_global_items(
@@ -391,7 +436,9 @@ fn process_profile_items(
         config = use_merge(&merge, config);
     }
 
-    if let ChainType::Script(script) = script_item.data {
+    if !script_item.uid.is_empty()
+        && let ChainType::Script(script) = script_item.data
+    {
         let mut logs = vec![];
         match use_script_owned(script, config, profile_name) {
             Ok((res_config, res_logs)) => {
@@ -867,9 +914,29 @@ fn apply_offline_overrides(mut config: Mapping) -> Mapping {
     config
 }
 
+fn switch_dns_nameserver_to_direct(config: &mut Mapping) {
+    if let Some(Value::Mapping(dns)) = config.get_mut("dns") {
+        let replacement = dns
+            .get("direct-nameserver")
+            .and_then(Value::as_sequence)
+            .filter(|seq| !seq.is_empty())
+            .cloned()
+            .or_else(|| {
+                dns.get("default-nameserver")
+                    .and_then(Value::as_sequence)
+                    .filter(|seq| !seq.is_empty())
+                    .cloned()
+            });
+        if let Some(servers) = replacement {
+            dns.insert(Value::from("nameserver"), Value::Sequence(servers));
+        }
+        dns.remove(Value::from("fallback"));
+    }
+}
+
 /// 直连/全局模式下覆盖运行配置的 rules，不改变 proxy-groups，界面不切换组。
 /// 强制 mode: rule，使核心按规则选策略：全局走 MATCH,Auto（策略组 Auto），直连走 MATCH,Direct（策略 Direct），而非核心内置的 GLOBAL/DIRECT。
-/// 不修改顶层 nameserver / dns.nameserver，保留配置原有 DNS。
+/// 直连模式下同时将 dns.nameserver 切换为 direct-nameserver（回退 default-nameserver），避免 respect-rules: true 时直连访问海外 DoH/DoT 断网。
 fn apply_direct_global_overrides(mut config: Mapping, mode: ClashMode) -> Mapping {
     // 强制 rule 模式，否则核心会按 mode: global/direct 用内置 GLOBAL/DIRECT，忽略我们的 MATCH 规则
     config.insert("mode".into(), Value::from("rule"));
@@ -879,8 +946,11 @@ fn apply_direct_global_overrides(mut config: Mapping, mode: ClashMode) -> Mappin
         config.insert("rules".into(), Value::Sequence(vec![Value::from(match_rule)]));
     }
 
-    // 删除顶层与 dns 下的 nameserver-policy；不改动 nameserver / dns 基础服务器
+    // 删除顶层与 dns 下的 nameserver-policy；直连模式切为国内 DNS，全局模式保留原有海外 DNS
     strip_nameserver_policy_for_mode_override(&mut config);
+    if mode == ClashMode::Direct {
+        switch_dns_nameserver_to_direct(&mut config);
+    }
 
     logging!(info, Type::Core, "applied {} mode overrides (rules)", mode.as_str());
     config
@@ -907,14 +977,29 @@ fn value_as_usize(v: &Value) -> Option<usize> {
         .or_else(|| v.as_i64().and_then(|n| usize::try_from(n).ok()))
 }
 
-/// 无快照时：广告规则插在 `RULE-SET,trackerslist` 之后，否则插在首条 `MATCH` 之前（与常见订阅脚本顺序一致）。
+/// 无快照时：广告规则优先插在 `RULE-SET,c-wl-dir,` 之后，其次插在首个引用 `RULE-SET,google,` / `RULE-SET,google)` 的规则之前，
+/// 再次插在 `RULE-SET,privateip,` 之后，否则插在首条 `MATCH,` 之前（与 `custom-clash-script.js` 顺序一致，确保屏蔽 Google 广告）。
 fn default_ads_rule_insert_index(rules: &[Value]) -> usize {
+    if let Some(i) = rules.iter().position(|r| {
+        r.as_str()
+            .map(|s| s.trim().starts_with("RULE-SET,c-wl-dir,"))
+            .unwrap_or(false)
+    }) {
+        return (i + 1).min(rules.len());
+    }
     if let Some(i) = rules.iter().position(|r| {
         r.as_str()
             .map(|s| {
                 let t = s.trim();
-                t.starts_with("RULE-SET,trackerslist,")
+                t.starts_with("RULE-SET,google,") || t.contains("(RULE-SET,google)") || t.contains("(RULE-SET,google,")
             })
+            .unwrap_or(false)
+    }) {
+        return i;
+    }
+    if let Some(i) = rules.iter().position(|r| {
+        r.as_str()
+            .map(|s| s.trim().starts_with("RULE-SET,privateip,"))
             .unwrap_or(false)
     }) {
         return (i + 1).min(rules.len());
@@ -950,13 +1035,18 @@ pub(crate) fn apply_proxy_ads_block(mut config: Mapping) -> Mapping {
     config.remove(&Value::from(constants::proxy_ads::NS_POLICY_INDEX_KEY));
     config.remove(&Value::from(constants::proxy_ads::NS_POLICY_VALUE_SNAPSHOT_KEY));
 
+    let has_ads_provider = config
+        .get("rule-providers")
+        .and_then(Value::as_mapping)
+        .is_some_and(|providers| providers.contains_key(Value::from("ads")));
+
     let has_ads_rule = config
         .get("rules")
         .and_then(|v| v.as_sequence())
         .is_some_and(|rules| rules.iter().any(rule_is_proxy_ads));
 
     if enable_proxy_ads_block {
-        if has_ads_rule {
+        if !has_ads_provider || has_ads_rule {
             config.remove(&Value::from(constants::proxy_ads::RULE_INDEX_KEY));
         } else {
             let insert_idx = config
@@ -1433,6 +1523,9 @@ dns:
     fn proxy_ads_enable_restores_rule_without_nameserver_policy() {
         let yaml = r#"
 proxy-ads-block: true
+rule-providers:
+  ads:
+    type: http
 rules:
   - GEOIP,CN,DIRECT
   - RULE-SET,trackerslist,REJECT
@@ -1466,5 +1559,130 @@ dns:
             .filter_map(|(k, _)| k.as_str())
             .collect();
         assert_eq!(keys, vec!["rule-set:private", "rule-set:trackerslist", "rule-set:cn",]);
+    }
+
+    #[test]
+    fn proxy_ads_enable_skips_insert_when_ads_provider_missing() {
+        let yaml = r#"
+proxy-ads-block: true
+rules:
+  - RULE-SET,google,Google
+  - MATCH,PROXY
+"#;
+        let mut config: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(yaml).expect("yaml");
+        config.insert(
+            serde_yaml_ng::Value::from(crate::constants::proxy_ads::RULE_INDEX_KEY),
+            serde_yaml_ng::Value::Number(serde_yaml_ng::Number::from(0_i64)),
+        );
+        let config = super::apply_proxy_ads_block(config);
+        let rules = config.get("rules").and_then(|v| v.as_sequence()).expect("rules");
+        assert_eq!(rules.len(), 2);
+        assert!(!rules.iter().any(|r| r.as_str() == Some("RULE-SET,ads,REJECT")));
+        assert!(config.get(crate::constants::proxy_ads::RULE_INDEX_KEY).is_none());
+    }
+
+    #[test]
+    fn default_ads_insert_index_prefers_after_c_wl_dir_and_before_google() {
+        let after_wl: Vec<serde_yaml_ng::Value> = vec![
+            "RULE-SET,privateip,Direct,no-resolve".into(),
+            "RULE-SET,c-wl-dir,Direct".into(),
+            "RULE-SET,google,Google".into(),
+            "RULE-SET,trackerslist,Direct".into(),
+            "MATCH,Final".into(),
+        ];
+        assert_eq!(super::default_ads_rule_insert_index(&after_wl), 2);
+
+        let before_google: Vec<serde_yaml_ng::Value> = vec![
+            "AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,google)),REJECT".into(),
+            "RULE-SET,google,Google".into(),
+            "RULE-SET,trackerslist,Direct".into(),
+            "MATCH,Final".into(),
+        ];
+        assert_eq!(super::default_ads_rule_insert_index(&before_google), 0);
+    }
+
+    #[test]
+    fn direct_mode_switches_nameserver_to_direct_and_global_keeps_original() {
+        let yaml = r#"
+mode: rule
+proxy-groups:
+  - name: "Auto"
+    type: select
+    proxies:
+      - "DIRECT"
+  - name: "Direct"
+    type: select
+    proxies:
+      - "DIRECT"
+dns:
+  nameserver:
+    - https://1.1.1.1/dns-query
+  direct-nameserver:
+    - https://223.5.5.5/dns-query
+  fallback:
+    - https://8.8.8.8/dns-query
+  nameserver-policy:
+    "rule-set:cn": https://223.5.5.5/dns-query#DIRECT
+rules:
+  - MATCH,Auto
+"#;
+        let config: Mapping = serde_yaml_ng::from_str(yaml).expect("yaml");
+
+        let direct = finalize_runtime_config(config.clone(), false, ClashMode::Direct);
+        let direct_dns = direct.get("dns").and_then(|v| v.as_mapping()).expect("dns");
+        let direct_ns = direct_dns.get("nameserver").and_then(|v| v.as_sequence()).expect("ns");
+        assert_eq!(direct_ns.len(), 1);
+        assert_eq!(direct_ns[0].as_str(), Some("https://223.5.5.5/dns-query"));
+        assert!(direct_dns.get("fallback").is_none());
+
+        let global = finalize_runtime_config(config, false, ClashMode::Global);
+        let global_dns = global.get("dns").and_then(|v| v.as_mapping()).expect("dns");
+        let global_ns = global_dns.get("nameserver").and_then(|v| v.as_sequence()).expect("ns");
+        assert_eq!(global_ns.len(), 1);
+        assert_eq!(global_ns[0].as_str(), Some("https://1.1.1.1/dns-query"));
+        assert!(global_dns.get("fallback").is_some());
+    }
+
+    #[test]
+    fn reapply_merge_layers_preserves_migrated_dns_filter_and_policy() {
+        use super::reapply_merge_layers;
+
+        let base: Mapping = serde_yaml_ng::from_str(
+            r#"
+allow-lan: true
+dns:
+  fake-ip-filter:
+    - RULE-SET,private,real-ip
+    - DOMAIN-KEYWORD,steamcloud,real-ip
+  nameserver-policy:
+    "rule-set:cn": https://223.5.5.5/dns-query#DIRECT
+"#,
+        )
+        .expect("base");
+        let merge: Mapping = serde_yaml_ng::from_str(
+            r#"
+allow-lan: false
+dns:
+  Fake-Ip-Filter:
+    - RULE-SET,fakeip-filter,real-ip
+    - RULE-SET,c-real-ip-kw,real-ip
+  Nameserver-Policy:
+    "rule-set:cn,fakeip-filter": https://223.5.5.5/dns-query#DIRECT
+  default-nameserver:
+    - tls://223.5.5.5:853
+"#,
+        )
+        .expect("merge");
+
+        let merged = reapply_merge_layers(base, &[Some(merge)]);
+        assert_eq!(merged.get("allow-lan").and_then(|v| v.as_bool()), Some(false));
+        let dns = merged.get("dns").and_then(|v| v.as_mapping()).expect("dns");
+        let filter = dns.get("fake-ip-filter").and_then(|v| v.as_sequence()).expect("filter");
+        assert_eq!(filter[0].as_str(), Some("RULE-SET,private,real-ip"));
+        assert_eq!(filter[1].as_str(), Some("DOMAIN-KEYWORD,steamcloud,real-ip"));
+        let policy = dns.get("nameserver-policy").and_then(|v| v.as_mapping()).expect("policy");
+        assert!(policy.contains_key(serde_yaml_ng::Value::from("rule-set:cn")));
+        assert!(!policy.contains_key(serde_yaml_ng::Value::from("rule-set:cn,fakeip-filter")));
+        assert!(dns.contains_key(serde_yaml_ng::Value::from("default-nameserver")));
     }
 }

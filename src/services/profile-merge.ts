@@ -43,7 +43,8 @@ import {
 import { isHttpsWebdavUrl, isWebdavConfigured } from "@/services/webdav-status";
 import { debugLog } from "@/utils/debug";
 
-const TRAFFIC_NODE_REGEX = /剩余流量|套餐到期|traffic|expire/i;
+const TRAFFIC_NODE_REGEX =
+  /剩余流量|套餐到期|到期时间|过期时间|距离下次重置|重置流量|更新订阅|最新官网|官方网站|防失联|网址发布|traffic|expire/i;
 const LOCAL_BACKUP_DESC = "auto backup before merge";
 const LOCAL_BACKUP_NAME_PATTERN = /^Local-backup-\d+$/i;
 const LOCAL_BACKUP_KEEP = 2;
@@ -446,6 +447,70 @@ export const buildMergeScriptHelpers = (): MergeScriptHelpers => ({
   sanitizeProxy: sanitizeMergedProxy,
 });
 
+const ENGLISH_REGION_FALLBACKS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:Japan|Tokyo|Osaka|Nagoya|Fukuoka|Sapporo)\b/i, "🇯🇵"],
+  [/\b(?:Singapore)\b/i, "🇸🇬"],
+  [
+    /\b(?:United\s*States|USA|America|Los\s*Angeles|Seattle|San\s*Jose|Silicon\s*Valley|New\s*York|Dallas|Chicago|Miami)\b/i,
+    "🇺🇸",
+  ],
+  [/\b(?:Taiwan|Taipei|Kaohsiung|Taichung)\b/i, "🇹🇼"],
+  [/\b(?:Korea|Seoul|Busan)\b/i, "🇰🇷"],
+  [/\b(?:Hong\s*Kong)\b/i, "🇭🇰"],
+  [/\b(?:Macau|Macao)\b/i, "🇲🇴"],
+  [/\b(?:Germany|Frankfurt|Berlin|Munich)\b/i, "🇩🇪"],
+  [/\b(?:United\s*Kingdom|Britain|London|Manchester)\b/i, "🇬🇧"],
+  [/\b(?:France|Paris|Marseille)\b/i, "🇫🇷"],
+  [/\b(?:Netherlands|Amsterdam|Haarlem)\b/i, "🇳🇱"],
+  [/\b(?:Canada|Toronto|Vancouver|Montreal)\b/i, "🇨🇦"],
+  [/\b(?:Australia|Sydney|Melbourne)\b/i, "🇦🇺"],
+  [/\b(?:India|Mumbai|Chennai)\b/i, "🇮🇳"],
+  [/\b(?:Turkey|Türkiye|Istanbul)\b/i, "🇹🇷"],
+  [/\b(?:Russia|Moscow)\b/i, "🇷🇺"],
+  [/\b(?:Malaysia|Kuala\s*Lumpur)\b/i, "🇲🇾"],
+  [/\b(?:Thailand|Bangkok)\b/i, "🇹🇭"],
+  [/\b(?:Vietnam|Hanoi|Ho\s*Chi\s*Minh)\b/i, "🇻🇳"],
+  [/\b(?:Philippines|Manila)\b/i, "🇵🇭"],
+  [/\b(?:Indonesia|Jakarta)\b/i, "🇮🇩"],
+  [/\b(?:Brazil|S[aã]o\s*Paulo)\b/i, "🇧🇷"],
+  [/\b(?:Dubai|UAE|Emirates)\b/i, "🇦🇪"],
+  [/\b(?:Spain|Madrid|Barcelona)\b/i, "🇪🇸"],
+  [/\b(?:Italy|Milan|Rome)\b/i, "🇮🇹"],
+  [/\b(?:Switzerland|Zurich|Geneva)\b/i, "🇨🇭"],
+];
+
+function extractExitFlagEmoji(rawName: unknown): string | null {
+  if (typeof rawName !== "string" || !rawName) return null;
+  let lastFlag: string | null = null;
+  const len = rawName.length;
+  for (let i = 0; i < len; ) {
+    const cp1 = rawName.codePointAt(i);
+    if (cp1 === undefined) break;
+    const step1 = cp1 > 0xffff ? 2 : 1;
+    if (cp1 >= 0x1f1e6 && cp1 <= 0x1f1ff && i + step1 < len) {
+      const cp2 = rawName.codePointAt(i + step1);
+      if (cp2 !== undefined && cp2 >= 0x1f1e6 && cp2 <= 0x1f1ff) {
+        const step2 = cp2 > 0xffff ? 2 : 1;
+        lastFlag = rawName.slice(i, i + step1 + step2);
+        i += step1 + step2;
+        continue;
+      }
+    }
+    i += step1;
+  }
+  return lastFlag;
+}
+
+function resolveEnglishRegionFlag(rawName: unknown): string | null {
+  if (typeof rawName !== "string" || !rawName) return null;
+  for (const [re, flag] of ENGLISH_REGION_FALLBACKS) {
+    if (re.test(rawName)) {
+      return flag;
+    }
+  }
+  return null;
+}
+
 export function runDefaultMerge(
   sources: MergeSourceInput[],
   helpers: MergeScriptHelpers,
@@ -463,7 +528,11 @@ export function runDefaultMerge(
       if (!helpers.isValidProxyNode(rawProxy)) {
         continue;
       }
-      const flag = helpers.resolveFlag(rawProxy.name);
+      // 地区识别优先级与 config/custom-merge-script.js 一致：末尾落地国旗 → helpers.resolveFlag → 英文国家/城市名兜底
+      const flag =
+        extractExitFlagEmoji(rawProxy.name) ||
+        helpers.resolveFlag(rawProxy.name) ||
+        resolveEnglishRegionFlag(rawProxy.name);
       if (!flag) {
         dropped += 1;
         continue;

@@ -962,6 +962,9 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   assert.ok(defaultEnhanced["rule-providers"].container);
 
   const rules = Array.from(defaultEnhanced.rules);
+  const idxPrivateIp = rules.indexOf("RULE-SET,privateip,Direct,no-resolve");
+  const idxCProcRej = rules.indexOf("RULE-SET,c-proc-rej,REJECT");
+  const idxContainer = rules.indexOf("RULE-SET,container,Download");
   const idxGoogle = rules.indexOf("RULE-SET,google,Google");
   const idxCDir = rules.indexOf("RULE-SET,c-dir,Direct");
   const idxCDl = rules.indexOf("RULE-SET,c-dl,Download");
@@ -969,13 +972,13 @@ test("Download and Download-Auto groups use ✅ subscription + overseas default,
   const idxTelegramIp = rules.indexOf("RULE-SET,telegramip,Download,no-resolve");
   const idxAi = rules.indexOf("RULE-SET,ai,Google");
   const idxCnIp = rules.indexOf("RULE-SET,cnip,Direct,no-resolve");
-  const idxContainer = rules.indexOf("RULE-SET,container,Download");
   const idxMatch = rules.indexOf("MATCH,Final");
 
-  assert.ok(idxGoogle >= 0 && idxCDir > idxGoogle);
+  assert.ok(idxPrivateIp >= 0 && idxCProcRej > idxPrivateIp);
+  assert.ok(idxContainer >= 0 && idxGoogle > idxContainer && idxCDir > idxGoogle);
   assert.ok(idxCDl > idxCDir && idxTelegram > idxCDl && idxTelegramIp > idxTelegram);
   assert.ok(idxAi > idxTelegramIp);
-  assert.ok(idxCnIp > idxAi && idxContainer > idxCnIp && idxMatch > idxContainer);
+  assert.ok(idxCnIp > idxAi && idxMatch > idxCnIp);
 });
 
 test("Download-Auto bypasses UDP filter and keeps non-UDP nodes while Auto and Google stay UDP-only", () => {
@@ -1286,5 +1289,96 @@ test("custom-clash-script preserves proxy-providers use backing without hijackin
     typeof googleGroup["exclude-filter"] === "string" &&
       googleGroup["exclude-filter"].includes("🇭🇰"),
     "Provider-backed Google group must attach unsupported-region exclude-filter",
+  );
+});
+
+test("custom-clash-script drops DustinWin, staggers all 30 providers uniquely, and migrates legacy fake-ip-filter & nameserver-policy", () => {
+  const scriptCode = fs.readFileSync(
+    path.join(repoRoot, "config/custom-clash-script.js"),
+    "utf8",
+  );
+  const clashMain = vm.runInNewContext(`${scriptCode}\nmain;`, { console });
+  const input = {
+    dns: {
+      "fake-ip-filter": [
+        "RULE-SET,fakeip-filter,real-ip",
+        "RULE-SET,c-real-ip-kw,real-ip",
+        "RULE-SET,private,real-ip",
+        "MATCH,fake-ip",
+      ],
+      "nameserver-policy": {
+        "rule-set:c-pxy,google": ["https://1.1.1.1/dns-query"],
+        "rule-set:cn,fakeip-filter,private": ["https://223.5.5.5/dns-query#DIRECT"],
+        "rule-set:fakeip-filter": ["https://223.5.5.5/dns-query#DIRECT"],
+      },
+    },
+    proxies: [{ name: "🇯🇵 Test 01", type: "ss", server: "192.0.2.1", port: 443, udp: true }],
+    "proxy-groups": [
+      { name: "🚀 节点选择", type: "select", proxies: ["🇯🇵 Test 01"] },
+      { name: "🎯 全球直连", type: "select", proxies: ["DIRECT"] },
+      { name: "🐟 漏网之鱼", type: "select", proxies: ["🚀 节点选择", "DIRECT"] },
+    ],
+    rules: ["MATCH,🐟 漏网之鱼"],
+  };
+
+  const out = clashMain(input);
+  const providers = out["rule-providers"];
+  const names = Object.keys(providers);
+  assert.equal(names.length, 30);
+  assert.ok(!providers["fakeip-filter"]);
+  assert.ok(!providers.applications);
+  assert.ok(providers.ntp && providers.stun && providers.cn && providers.cnip && providers.ads && providers.trackerslist);
+
+  const intervals = new Set();
+  for (const [name, cfg] of Object.entries(providers)) {
+    assert.ok(
+      !/dustinwin/i.test(cfg.url),
+      `Provider ${name} still references DustinWin: ${cfg.url}`,
+    );
+    assert.ok(
+      !intervals.has(cfg.interval),
+      `Duplicate interval ${cfg.interval} on provider ${name}`,
+    );
+    intervals.add(cfg.interval);
+  }
+
+  const migratedFilter = Array.from(out.dns["fake-ip-filter"]);
+  assert.ok(!migratedFilter.includes("RULE-SET,fakeip-filter,real-ip"));
+  assert.ok(!migratedFilter.includes("RULE-SET,c-real-ip-kw,real-ip"));
+  assert.equal(migratedFilter.filter((r) => r === "RULE-SET,private,real-ip").length, 1);
+  assert.ok(migratedFilter.includes("RULE-SET,ntp,real-ip"));
+  assert.ok(migratedFilter.includes("RULE-SET,stun,real-ip"));
+  assert.ok(migratedFilter.includes("DOMAIN-WILDCARD,time.*.com,real-ip"));
+  assert.ok(migratedFilter.includes("DOMAIN-KEYWORD,steamcloud,real-ip"));
+
+  const policyKeys = Object.keys(out.dns["nameserver-policy"]);
+  assert.deepEqual(policyKeys, ["rule-set:c-pxy,google", "rule-set:cn,private"]);
+});
+
+test("runDefaultMerge prioritizes exit flag, falls back to English region names, and filters all 13 info-node keywords", () => {
+  const { mod } = loadProfileMerge();
+  const helpers = mod.buildMergeScriptHelpers();
+  const merged = mod.runDefaultMerge(
+    [
+      {
+        uid: "sub1",
+        name: "机场",
+        desc: "",
+        proxies: [
+          { name: "🇨🇳➡️🇯🇵 深圳-东京", type: "ss", server: "192.0.2.1", port: 443 },
+          { name: "Tokyo Premium 01", type: "ss", server: "192.0.2.2", port: 443 },
+          { name: "距离下次重置 10 天", type: "ss", server: "192.0.2.3", port: 443 },
+          { name: "最新官网 example.com", type: "ss", server: "192.0.2.4", port: 443 },
+          { name: "防失联备用地址", type: "ss", server: "192.0.2.5", port: 443 },
+          { name: "到期时间 2099-01-01", type: "ss", server: "192.0.2.6", port: 443 },
+          { name: "Unknown Region X", type: "ss", server: "192.0.2.7", port: 443 },
+        ],
+      },
+    ],
+    helpers,
+  );
+  assert.deepEqual(
+    Array.from(merged, (p) => p.name),
+    ["🇯🇵 机场 01", "🇯🇵 机场 02"],
   );
 });
