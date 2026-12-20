@@ -495,24 +495,24 @@ async fn merge_default_config(
 
 fn apply_builtin_scripts(mut config: Mapping, clash_core: Option<String>, enable_builtin: bool) -> Mapping {
     if enable_builtin {
-        ChainItem::builtin()
+        for item in ChainItem::builtin()
             .into_iter()
             .filter(|(s, _)| s.is_support(clash_core.as_ref()))
             .map(|(_, c)| c)
-            .for_each(|item| {
-                logging!(debug, Type::Core, "run builtin script {}", item.uid);
-                if let ChainType::Script(script) = item.data {
-                    match use_script_owned(script, config, &String::from("")) {
-                        Ok((res_config, _)) => {
-                            config = res_config;
-                        }
-                        Err((err, orig_config)) => {
-                            config = orig_config;
-                            logging!(error, Type::Core, "builtin script error `{err}`");
-                        }
+        {
+            logging!(debug, Type::Core, "run builtin script {}", item.uid);
+            if let ChainType::Script(script) = item.data {
+                match use_script_owned(script, config, &String::from("")) {
+                    Ok((res_config, _)) => {
+                        config = res_config;
+                    }
+                    Err((err, orig_config)) => {
+                        config = orig_config;
+                        logging!(error, Type::Core, "builtin script error `{err}`");
                     }
                 }
-            });
+            }
+        }
     }
 
     config
