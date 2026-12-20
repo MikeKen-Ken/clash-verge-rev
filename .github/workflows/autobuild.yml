@@ -2,11 +2,12 @@ name: Auto Build
 
 on:
   workflow_dispatch:
-  # 推送 dev 时触发；是否真正执行构建由 check_commit 判定（手动运行 force_build）
+  # 推送 dev 或手动运行时触发构建
   push:
     branches:
       - dev
-permissions: write-all
+permissions:
+  contents: read
 env:
   TAG_NAME: autobuild
   TAG_CHANNEL: AutoBuild
@@ -18,17 +19,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check_commit:
-    name: Check Commit Needs Build
-    uses: clash-verge-rev/clash-verge-rev/.github/workflows/check-commit-needs-build.yml@dev
-    with:
-      tag_name: autobuild
-      force_build: ${{ github.event_name == 'workflow_dispatch' }}
-
   regression-tests:
     name: Recovery and connection regression checks
-    needs: check_commit
-    if: ${{ needs.check_commit.outputs.should_run == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,8 +90,9 @@ jobs:
   update_tag:
     name: Update tag
     runs-on: ubuntu-latest
-    needs: [check_commit, regression-tests]
-    if: ${{ needs.check_commit.outputs.should_run == 'true' }}
+    needs: [regression-tests]
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -146,8 +139,9 @@ jobs:
   # 自用构建：不签名、不公证。Windows + macOS Apple Silicon（M1/M2 等）
   autobuild-windows-macos:
     name: Autobuild Windows / macOS
-    needs: [check_commit, update_tag]
-    if: ${{ needs.check_commit.outputs.should_run == 'true' }}
+    needs: [update_tag]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -367,8 +361,8 @@ jobs:
 
   shorten-autobuild-assets:
     name: Shorten autobuild asset names
-    needs: [check_commit, update_tag, autobuild-windows-macos]
-    if: ${{ !cancelled() && needs.check_commit.outputs.should_run == 'true' && needs.update_tag.result == 'success' && needs.autobuild-windows-macos.result != 'skipped' }}
+    needs: [update_tag, autobuild-windows-macos]
+    if: ${{ !cancelled() && needs.update_tag.result == 'success' && needs.autobuild-windows-macos.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -384,8 +378,8 @@ jobs:
 
   upload-autobuild-update-json:
     name: Upload autobuild update.json
-    needs: [check_commit, update_tag, autobuild-windows-macos, shorten-autobuild-assets]
-    if: ${{ !cancelled() && needs.check_commit.outputs.should_run == 'true' && needs.update_tag.result == 'success' && needs.shorten-autobuild-assets.result == 'success' }}
+    needs: [update_tag, autobuild-windows-macos, shorten-autobuild-assets]
+    if: ${{ !cancelled() && needs.update_tag.result == 'success' && needs.shorten-autobuild-assets.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
