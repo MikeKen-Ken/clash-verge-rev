@@ -217,6 +217,7 @@ impl Mihomo {
         on_message: F,
     ) -> Result<ConnectionId>
     where
+        T: Send + 'static,
         M: Fn(std::result::Result<Message, tokio_tungstenite::tungstenite::Error>) -> Option<T> + Send + 'static,
         F: Fn(T) -> bool + Send + 'static,
     {
@@ -1078,9 +1079,11 @@ pub(crate) async fn drive_ws_reader_with_mapper<S, E, T, M, F>(
             log::debug!("connection [{id}] closed or errored");
             manager.0.write().await.remove(&id);
         }
-        if let Some(response) = map_message(message)
-            && !on_message(response)
-        {
+        let should_stop = match map_message(message) {
+            Some(response) => !on_message(response),
+            None => false,
+        };
+        if should_stop {
             manager.0.write().await.remove(&id);
             break;
         }

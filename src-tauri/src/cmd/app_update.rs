@@ -2295,6 +2295,7 @@ mod tests {
         assert_eq!(cleared.last_version, "");
         assert_eq!(cleared.attempts, 0);
         // Verify in-memory cache updates on save and stays consistent without re-reading disk.
+        assert!(super::save_persisted_state_at(&path, &state));
         let mut cache = super::AutoUpdateStateCache::default();
         let cached_before = cache.load(&path);
         assert_eq!(cached_before.last_version, "2.4.7");
