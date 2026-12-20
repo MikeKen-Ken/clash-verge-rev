@@ -18,6 +18,10 @@ const closedTrafficCache = new WeakMap<
   IConnectionsItem[],
   { sessionStartMs: number; download: number; upload: number }
 >();
+const snapshotTrafficCache = new WeakMap<
+  ConnectionTrafficInput,
+  { sessionStartMs: number; result: NonDirectSessionTraffic }
+>();
 
 export const getConnectionStartMs = (c: IConnectionsItem): number => {
   const cached = startMsCache.get(c);
@@ -32,8 +36,15 @@ export const computeNonDirectSessionTraffic = (
   connections: ConnectionTrafficInput | undefined,
   sessionStartMs: number,
 ): NonDirectSessionTraffic => {
-  const active = connections?.activeConnections ?? [];
-  const closed = connections?.closedConnections ?? [];
+  if (!connections) {
+    return { download: 0, upload: 0 };
+  }
+  const cachedSnapshot = snapshotTrafficCache.get(connections);
+  if (cachedSnapshot && cachedSnapshot.sessionStartMs === sessionStartMs) {
+    return cachedSnapshot.result;
+  }
+  const active = connections.activeConnections ?? [];
+  const closed = connections.closedConnections ?? [];
   let download = 0;
   let upload = 0;
   for (const c of active) {
@@ -47,7 +58,9 @@ export const computeNonDirectSessionTraffic = (
   if (cachedClosed && cachedClosed.sessionStartMs === sessionStartMs) {
     download += cachedClosed.download;
     upload += cachedClosed.upload;
-    return { download, upload };
+    const result = { download, upload };
+    snapshotTrafficCache.set(connections, { sessionStartMs, result });
+    return result;
   }
   let closedDownload = 0;
   let closedUpload = 0;
@@ -58,7 +71,7 @@ export const computeNonDirectSessionTraffic = (
     closedDownload += c.download ?? 0;
     closedUpload += c.upload ?? 0;
   }
-  if (connections?.closedConnections) {
+  if (connections.closedConnections) {
     closedTrafficCache.set(closed, {
       sessionStartMs,
       download: closedDownload,
@@ -67,5 +80,7 @@ export const computeNonDirectSessionTraffic = (
   }
   download += closedDownload;
   upload += closedUpload;
-  return { download, upload };
+  const result = { download, upload };
+  snapshotTrafficCache.set(connections, { sessionStartMs, result });
+  return result;
 };

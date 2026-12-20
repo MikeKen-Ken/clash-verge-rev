@@ -70,8 +70,14 @@ export const SidebarStatusCard = () => {
     () => computeNonDirectSessionTraffic(connections, sessionStartMs),
     [connections, sessionStartMs],
   );
-  const [dlVal, dlUnit] = parseTraffic(nonDirectTraffic.download);
-  const [ulVal, ulUnit] = parseTraffic(nonDirectTraffic.upload);
+  const [dlVal, dlUnit] = useMemo(
+    () => parseTraffic(nonDirectTraffic.download),
+    [nonDirectTraffic.download],
+  );
+  const [ulVal, ulUnit] = useMemo(
+    () => parseTraffic(nonDirectTraffic.upload),
+    [nonDirectTraffic.upload],
+  );
   const activeConnCount = connections?.activeConnections?.length ?? 0;
 
   const handleTunToggle = useLockFn(async (value: boolean) => {

@@ -46,7 +46,7 @@ impl WrapStream {
 
                 let mut buf = [0u8; 1];
                 match s.try_read(&mut buf) {
-                    Ok(n) => Ok(n != 0),
+                    Ok(_) => Ok(false),
                     Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(true),
                     Err(_) => Err(Error::ConnectionLost),
                 }
@@ -57,7 +57,7 @@ impl WrapStream {
 
                 let mut buf = [0u8; 1];
                 match s.try_read(&mut buf) {
-                    Ok(n) => Ok(n != 0),
+                    Ok(_) => Ok(false),
                     Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(true),
                     Err(_) => Err(Error::ConnectionLost),
                 }
@@ -276,15 +276,15 @@ fn generate_socket_response(header: String, body: String) -> Result<reqwest::Res
     }
 }
 
-async fn read_header(reader: &mut BufReader<&mut WrapStream>) -> Result<String> {
+async fn read_header(reader: &mut BufReader<&mut WrapStream>, line: &mut String) -> Result<String> {
     let mut header = String::new();
     loop {
-        let mut line = String::new();
-        let size = reader.read_line(&mut line).await?;
+        line.clear();
+        let size = reader.read_line(line).await?;
         if size == 0 {
             return Err(Error::HttpParseError("no response".to_string()));
         }
-        header.push_str(&line);
+        header.push_str(line);
         if line == "\r\n" {
             break;
         }
@@ -294,37 +294,41 @@ async fn read_header(reader: &mut BufReader<&mut WrapStream>) -> Result<String> 
     Ok(header)
 }
 
-async fn read_chunked_data(reader: &mut BufReader<&mut WrapStream>) -> Result<String> {
+async fn read_chunked_data(reader: &mut BufReader<&mut WrapStream>, line: &mut String) -> Result<String> {
     let mut body = Vec::new();
     loop {
         // 读 chunk size
-        let mut size_line = String::new();
-        reader.read_line(&mut size_line).await?;
-        let size_line = size_line.trim();
+        line.clear();
+        let read = reader.read_line(line).await?;
+        if read == 0 {
+            return Err(Error::HttpParseError("unexpected eof in chunk size".to_string()));
+        }
+        let size_line = line.trim();
         if size_line.is_empty() {
             continue;
         }
-        let chunk_size = usize::from_str_radix(size_line, 16)
+        let size_token = size_line.split(';').next().unwrap_or(size_line).trim();
+        let chunk_size = usize::from_str_radix(size_token, 16)
             .map_err(|e| Error::HttpParseError(format!("Failed to parse chunk size: {e}")))?;
 
         if chunk_size == 0 {
             // 读掉最后的 CRLF
-            let mut end = String::new();
-            reader.read_line(&mut end).await?;
+            line.clear();
+            reader.read_line(line).await?;
             break;
         }
 
-        // 读 chunk data
-        let mut chunk_data = vec![0u8; chunk_size];
-        reader.read_exact(&mut chunk_data).await?;
-        body.extend_from_slice(&chunk_data);
+        // 读 chunk data（直接读入 body，避免每次 chunk 分配临时 Vec）
+        let start = body.len();
+        body.resize(start + chunk_size, 0);
+        reader.read_exact(&mut body[start..]).await?;
 
         // 读掉结尾 CRLF
-        let mut crlf = String::new();
-        reader.read_line(&mut crlf).await?;
+        line.clear();
+        reader.read_line(line).await?;
     }
     log::trace!("read chunked data done");
-    Ok(String::from_utf8(body)?)
+    Ok(String::from_utf8(body).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 // ----------------------------------------------------------------
@@ -805,19 +809,26 @@ async fn send_by_local_socket_with_priority(
             conn.readable().await?;
 
             let mut reader = BufReader::new(&mut conn.stream);
+            let mut line_buf = String::with_capacity(128);
 
             // 读取解析 header
             log::debug!("read headers");
-            let header = read_header(&mut reader).await?;
-            // 解析 Content-Length, 判断是否是 chunked 响应
+            let header = read_header(&mut reader, &mut line_buf).await?;
+            // 解析 Content-Length, 判断是否是 chunked 响应（零分配 ASCII 忽略大小写比较）
             let mut content_length: Option<usize> = None;
             let mut is_chunked = false;
             for line in header.lines() {
-                if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
-                    content_length = Some(v.trim().parse()?);
-                }
-                if line.to_lowercase().contains("transfer-encoding: chunked") {
-                    is_chunked = true;
+                if let Some((name, value)) = line.split_once(':') {
+                    let name = name.trim();
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = Some(value.trim().parse()?);
+                    } else if name.eq_ignore_ascii_case("transfer-encoding")
+                        && value
+                            .split(',')
+                            .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
+                    {
+                        is_chunked = true;
+                    }
                 }
             }
 
@@ -825,12 +836,13 @@ async fn send_by_local_socket_with_priority(
             log::debug!("read body");
             let body = if is_chunked {
                 log::trace!("parse chunked data");
-                read_chunked_data(&mut reader).await?
+                read_chunked_data(&mut reader, &mut line_buf).await?
             } else if let Some(content_length) = content_length {
                 log::trace!("content length: {content_length}");
                 let mut body_buf = vec![0u8; content_length];
                 reader.read_exact(&mut body_buf).await?;
-                String::from_utf8_lossy(&body_buf).to_string()
+                String::from_utf8(body_buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
             } else {
                 // 使用空的 body
                 String::new()

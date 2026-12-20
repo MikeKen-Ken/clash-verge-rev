@@ -302,10 +302,47 @@ class MihomoWebSocket {
         this.listeners = listeners;
         this.channel = channel;
     }
+    static decodeRawMessage(raw) {
+        if (typeof raw !== "string") {
+            return raw;
+        }
+        if (raw.charCodeAt(0) !== 0) {
+            return { type: "Text", data: raw };
+        }
+        const kind = raw.charAt(1);
+        const body = raw.slice(2);
+        if (kind === "T") {
+            return { type: "Text", data: body };
+        }
+        try {
+            if (kind === "C") {
+                return {
+                    type: "Close",
+                    data: body ? JSON.parse(body) : null,
+                };
+            }
+            if (kind === "B") {
+                return { type: "Binary", data: JSON.parse(body) };
+            }
+            if (kind === "P") {
+                return { type: "Ping", data: JSON.parse(body) };
+            }
+            if (kind === "O") {
+                return { type: "Pong", data: JSON.parse(body) };
+            }
+        }
+        catch {
+            return kind === "C" ? { type: "Close", data: null } : null;
+        }
+        return null;
+    }
     static async connectChannel(command, args = {}) {
         const listeners = new Set();
         const onMessage = new Channel();
-        onMessage.onmessage = (message) => {
+        onMessage.onmessage = (raw) => {
+            const message = MihomoWebSocket.decodeRawMessage(raw);
+            if (!message)
+                return;
             listeners.forEach((l) => {
                 l(message);
             });

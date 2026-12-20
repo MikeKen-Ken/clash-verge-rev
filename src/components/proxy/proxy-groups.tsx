@@ -82,6 +82,7 @@ interface Props {
   hideUnavailableNodes?: boolean;
   showProxyDetail?: boolean;
   onRegisterCheckAll?: ((runner: (() => void) | null) => void) | null;
+  onDelayCheckingChange?: (checking: boolean) => void;
   onActiveSelectionChange?: (
     selection: {
       groupName: string;
@@ -123,6 +124,7 @@ export const ProxyGroups = (props: Props) => {
     hideUnavailableNodes = false,
     showProxyDetail = true,
     onRegisterCheckAll,
+    onDelayCheckingChange,
     onActiveSelectionChange,
   } = props;
   const [proxyChain, setProxyChain] = useState<ProxyChainItem[]>(() => {
@@ -324,9 +326,26 @@ export const ProxyGroups = (props: Props) => {
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollPositionRef = useRef<Record<string, number>>({});
+  const lastSavedScrollJsonRef = useRef<string | null>(null);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restoredScrollModeRef = useRef<string | null>(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const scrollerRef = useRef<Element | null>(null);
+
+  const flushScrollPosition = useCallback(() => {
+    if (scrollSaveTimerRef.current != null) {
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    try {
+      const json = JSON.stringify(scrollPositionRef.current);
+      if (json === lastSavedScrollJsonRef.current) return;
+      lastSavedScrollJsonRef.current = json;
+      localStorage.setItem("proxy-scroll-positions", json);
+    } catch (e) {
+      console.error("Error saving scroll position:", e);
+    }
+  }, []);
 
   // 仅在切换 mode 后首次有数据时从 localStorage 恢复滚动位置，避免搜索/折叠/刷新时强行跳回
   useEffect(() => {
@@ -341,6 +360,7 @@ export const ProxyGroups = (props: Props) => {
       if (savedPositions) {
         const positions = JSON.parse(savedPositions);
         scrollPositionRef.current = positions;
+        lastSavedScrollJsonRef.current = savedPositions;
         const savedPosition = positions[mode];
 
         if (savedPosition !== undefined) {
@@ -363,20 +383,31 @@ export const ProxyGroups = (props: Props) => {
     };
   }, [mode, renderList.length]);
 
-  // 改为使用节流函数保存滚动位置
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushScrollPosition();
+    };
+    window.addEventListener("pagehide", flushScrollPosition);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("pagehide", flushScrollPosition);
+      document.removeEventListener("visibilitychange", onHide);
+      flushScrollPosition();
+    };
+  }, [flushScrollPosition]);
+
+  // 滚动停止后再防抖写入 localStorage，并在卸载/切后台时 flush
   const saveScrollPosition = useCallback(
     (scrollTop: number) => {
-      try {
-        scrollPositionRef.current[mode] = scrollTop;
-        localStorage.setItem(
-          "proxy-scroll-positions",
-          JSON.stringify(scrollPositionRef.current),
-        );
-      } catch (e) {
-        console.error("Error saving scroll position:", e);
+      scrollPositionRef.current[mode] = scrollTop;
+      if (scrollSaveTimerRef.current != null) {
+        clearTimeout(scrollSaveTimerRef.current);
       }
+      scrollSaveTimerRef.current = setTimeout(() => {
+        flushScrollPosition();
+      }, 1000);
     },
-    [mode],
+    [flushScrollPosition, mode],
   );
 
   // 使用改进的滚动处理
@@ -620,6 +651,7 @@ export const ProxyGroups = (props: Props) => {
         return;
       }
       isDelayCheckingRef.current = true;
+      onDelayCheckingChange?.(true);
       const endManualOverrideTracking = beginDelayCheckManualOverrideTracking();
       let delayTestFailed = false;
       debugLog(`[ProxyGroups] 开始测试所有分组延迟`);
@@ -988,11 +1020,19 @@ export const ProxyGroups = (props: Props) => {
             hideNotice(noticeId);
           }
           isDelayCheckingRef.current = false;
+          onDelayCheckingChange?.(false);
           endManualOverrideTracking();
         }
       }
     },
-    [availableGroups, current, onProxies, t, verge?.auto_close_connection],
+    [
+      availableGroups,
+      current,
+      onDelayCheckingChange,
+      onProxies,
+      t,
+      verge?.auto_close_connection,
+    ],
   );
 
   useEffect(() => {

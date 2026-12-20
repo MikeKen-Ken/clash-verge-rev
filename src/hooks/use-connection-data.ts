@@ -4,11 +4,11 @@ import { MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
 import {
   flushConnectionPersist,
-  getClosedConnectionsFromStorage,
-  getConnectionSnapshot,
+  readConnectionStorageState,
   setClosedConnectionsInStorage,
   setConnectionSnapshot,
 } from "@/utils/closed-connections-storage";
+import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
 import {
   compactRejectClosed,
   isRejectOutbound,
@@ -63,6 +63,13 @@ export const initConnData: ConnectionMonitorData = {
 // 跨页面保留最近一次稳定连接数据，避免路由切回时先闪回空状态。
 let latestStableConnData: ConnectionMonitorData = initConnData;
 let hasHydratedFromStorage = false;
+let hydrationInFlight: Promise<{
+  snapshot: import("@/utils/closed-connections-storage").ConnectionSnapshot | null;
+  closed: IConnectionsItem[];
+}> | null = null;
+let lastObservedTunEnabled: boolean | null = null;
+let lastAppliedClosedLimit: number | null = null;
+let lastObservedVisible: boolean | null = null;
 
 export interface ConnectionMonitorData {
   uploadTotal: number;
@@ -139,10 +146,11 @@ const dedupeClosedConnectionsById = (
 ): IConnectionsItem[] => {
   const map = new Map<string, IConnectionsItem>();
   for (const item of items) {
-    const closedAt = item.closedAt ?? new Date(item.start || 0).getTime();
+    const closedAt = item.closedAt ?? getConnectionStartMs(item);
     const existing = map.get(item.id);
-    const existingClosedAt =
-      existing?.closedAt ?? new Date(existing?.start || 0).getTime();
+    const existingClosedAt = existing
+      ? (existing.closedAt ?? getConnectionStartMs(existing))
+      : -1;
     if (!existing || closedAt >= existingClosedAt) {
       map.set(
         item.id,
@@ -185,8 +193,8 @@ export const trimClosedConnectionsByMaxCount = (
   if (closedConnections.length <= max) return closedConnections;
   return [...closedConnections]
     .sort((a, b) => {
-      const aAt = a.closedAt ?? new Date(a.start || 0).getTime();
-      const bAt = b.closedAt ?? new Date(b.start || 0).getTime();
+      const aAt = a.closedAt ?? getConnectionStartMs(a);
+      const bAt = b.closedAt ?? getConnectionStartMs(b);
       return bAt - aAt;
     })
     .slice(0, max);
@@ -214,7 +222,11 @@ export const mergeConnectionSnapshot = (
       registerProcessPath(process, processPath);
     }
   });
-  const newIds = new Set(nextConnections.map((conn) => conn.id));
+  const recentClosedCount = payload.recentClosed?.length ?? 0;
+  const needNewIds = previousActive.length > 0 || recentClosedCount > 0;
+  const newIds = needNewIds
+    ? new Set(nextConnections.map((conn) => conn.id))
+    : null;
 
   // Keep surviving connections in their previous relative order to reduce row reshuffle,
   // but constrain the array to the incoming snapshot length.
@@ -244,13 +256,16 @@ export const mergeConnectionSnapshot = (
     ? previousActive
     : [...carried, ...newcomers];
 
-  const newlyClosed = previousActive
-    .filter((conn) => !newIds.has(conn.id))
-    .map((conn) => ({ ...conn, closedAt: now } as IConnectionsItem));
+  const newlyClosed =
+    newIds && previousActive.length > 0
+      ? previousActive
+          .filter((conn) => !newIds.has(conn.id))
+          .map((conn) => ({ ...conn, closedAt: now }) as IConnectionsItem)
+      : [];
 
   const previousClosed = previous.closedConnections ?? [];
   const fromRecentClosed =
-    (payload.recentClosed?.length ?? 0) === 0
+    recentClosedCount === 0 || !newIds
       ? []
       : normalizeRecentClosedFromPayload(
           payload,
@@ -258,8 +273,14 @@ export const mergeConnectionSnapshot = (
           new Set(previousClosed.map((conn) => conn.id)),
         );
 
-  const incomingClosed = [...newlyClosed, ...fromRecentClosed];
+  const incomingClosed =
+    newlyClosed.length === 0
+      ? fromRecentClosed
+      : fromRecentClosed.length === 0
+        ? newlyClosed
+        : newlyClosed.concat(fromRecentClosed);
   let closedConnections = previousClosed;
+  let closedChanged = false;
   if (incomingClosed.length > 0) {
     const closedAcc = incomingClosed.some(isRejectOutbound)
       ? upsertRejectClosedBatch(previousClosed, incomingClosed)
@@ -268,20 +289,21 @@ export const mergeConnectionSnapshot = (
       dedupeClosedConnectionsById(closedAcc),
       activeClosedConnectionsLimit,
     );
+    closedChanged =
+      closedConnections.length !== previousClosed.length ||
+      closedConnections.some(
+        (conn, index) =>
+          previousClosed[index]?.id !== conn.id ||
+          previousClosed[index]?.closedAt !== conn.closedAt,
+      );
   } else if (previousClosed.length > activeClosedConnectionsLimit) {
     closedConnections = trimClosedConnectionsByMaxCount(
       previousClosed,
       activeClosedConnectionsLimit,
     );
+    closedChanged = closedConnections.length !== previousClosed.length;
   }
-  // 仅当最终列表内容变化时才调度写盘（写盘侧另有节流）
-  const closedChanged =
-    closedConnections.length !== previousClosed.length ||
-    closedConnections.some(
-      (conn, index) =>
-        previousClosed[index]?.id !== conn.id ||
-        previousClosed[index]?.closedAt !== conn.closedAt,
-    );
+  // 仅当最终列表内容变化时才调度写盘（写盘侧另有节流与内容签名去重）
   if (closedChanged) {
     void setClosedConnectionsInStorage(closedConnections);
   }
@@ -314,7 +336,6 @@ export const useConnectionData = () => {
    * upload/download values that accumulated before this point.
    */
   const [sessionStartMs, setSessionStartMs] = useState(currentSessionStartMs);
-  const prevTunEnabledRef = useRef(tunEnabled);
   const emptySnapshotStartedAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -325,12 +346,18 @@ export const useConnectionData = () => {
   }, []);
 
   useEffect(() => {
+    if (lastAppliedClosedLimit === closedLimit) return;
+    lastAppliedClosedLimit = closedLimit;
     setActiveClosedConnectionsLimit(closedLimit);
   }, [closedLimit]);
 
   useEffect(() => {
-    if (prevTunEnabledRef.current !== tunEnabled) {
-      prevTunEnabledRef.current = tunEnabled;
+    if (lastObservedTunEnabled === null) {
+      lastObservedTunEnabled = tunEnabled;
+      return;
+    }
+    if (lastObservedTunEnabled !== tunEnabled) {
+      lastObservedTunEnabled = tunEnabled;
       resetConnectionTrafficSession();
     }
   }, [tunEnabled]);
@@ -470,11 +497,10 @@ export const useConnectionData = () => {
       },
     });
 
-  const prevVisibleRef = useRef(visible);
-
   useEffect(() => {
-    const wasVisible = prevVisibleRef.current;
-    prevVisibleRef.current = visible;
+    const wasVisible = lastObservedVisible;
+    lastObservedVisible = visible;
+    if (wasVisible === null || wasVisible === visible) return;
     if (wasVisible && !visible) {
       void flushConnectionPersist();
     } else if (!wasVisible && visible) {
@@ -482,7 +508,7 @@ export const useConnectionData = () => {
     }
   }, [visible]);
 
-  // 仅在首次冷启动且内存尚无连接数据时从 IndexedDB 恢复上次快照，避免切回连接页时用旧快照覆盖实时数据
+  // 仅在首次冷启动且内存尚无连接数据时从 IndexedDB 单事务恢复快照，避免双开库与多消费者重复读
   useEffect(() => {
     if (!subscriptionCacheKey || hasHydratedFromStorage) return;
     if (
@@ -493,9 +519,17 @@ export const useConnectionData = () => {
       return;
     }
     let cancelled = false;
-    getConnectionSnapshot()
-      .then((snapshot) => {
-        if (cancelled) return;
+    if (!hydrationInFlight) {
+      hydrationInFlight = readConnectionStorageState()
+        .catch(() => ({ snapshot: null, closed: [] as IConnectionsItem[] }))
+        .finally(() => {
+          hydrationInFlight = null;
+        });
+    }
+    hydrationInFlight
+      .then(({ snapshot, closed: rawClosed }) => {
+        if (cancelled || hasHydratedFromStorage) return;
+        hasHydratedFromStorage = true;
         if (
           snapshot &&
           (snapshot.activeConnections?.length > 0 ||
@@ -506,7 +540,6 @@ export const useConnectionData = () => {
             activeClosedConnectionsLimit,
           );
           const next = { ...snapshot, closedConnections: closed };
-          hasHydratedFromStorage = true;
           mutate(
             subscriptionCacheKey,
             (prev: ConnectionMonitorData | undefined) => {
@@ -524,15 +557,11 @@ export const useConnectionData = () => {
           );
           return;
         }
-        return getClosedConnectionsFromStorage();
-      })
-      .then((raw) => {
-        if (cancelled || !raw || !Array.isArray(raw)) return;
+        if (!Array.isArray(rawClosed) || rawClosed.length === 0) return;
         const closed = trimClosedConnectionsByMaxCount(
-          compactRejectClosed(raw),
+          compactRejectClosed(rawClosed),
           activeClosedConnectionsLimit,
         );
-        hasHydratedFromStorage = true;
         if (closed.length === 0) return;
         mutate(
           subscriptionCacheKey,

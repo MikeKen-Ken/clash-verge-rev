@@ -192,6 +192,11 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
     if hot_only {
         #[cfg(target_os = "macos")]
         let touches_tun = payload.contains_key("tun");
+        let persisted_find_process_mode = payload
+            .get("find-process-mode")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "off" | "strict" | "always"));
         // 热路径：PATCH 核心运行配置，避免 `reload_config` 触发全部 proxy-group 重跑健康检测
         let json = match serde_json::to_value(serde_yaml_ng::Value::Mapping(payload)) {
             Ok(value) => value,
@@ -203,6 +208,17 @@ pub async fn patch_runtime_config(payload: Mapping) -> CmdResult<()> {
         match handle::Handle::mihomo().await.patch_base_config(&json).await {
             Ok(()) => {
                 Config::runtime().await.apply();
+                if let Some(mode) = persisted_find_process_mode {
+                    let verge = Config::verge().await;
+                    let patch = crate::config::IVerge {
+                        find_process_mode: Some(mode.into()),
+                        ..Default::default()
+                    };
+                    verge.edit_draft(|d| d.patch_config(&patch));
+                    verge.apply();
+                    let snapshot = verge.latest_arc();
+                    logging_error!(Type::Config, snapshot.save_file().await);
+                }
                 #[cfg(target_os = "macos")]
                 if touches_tun {
                     crate::utils::resolve::dns::sync_public_dns_for_applied_runtime().await;

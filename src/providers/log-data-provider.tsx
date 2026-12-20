@@ -8,7 +8,7 @@ import { LogDataContext } from "./log-data-context";
 
 /**
  * 在主导航布局内常驻挂载日志状态，避免切换路由后丢失已缓冲条目。
- * 窗口可见但不在「日志」页时仅在内存中缓冲；窗口隐藏时暂停日志 WebSocket，恢复可见后再重连并通过 getClashLogs() 回填。
+ * 仅在窗口可见且处于「日志」页时连接 /logs WebSocket；离开日志页或隐藏窗口时断开连接，重新进入时通过 getClashLogs() 回填。
  */
 export const LogDataProvider = ({ children }: { children: ReactNode }) => {
   const { pathname } = useLocation();

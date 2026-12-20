@@ -85,6 +85,10 @@ pub struct IVerge {
     /// enable tun override (merge app tun config and use_tun; when false, profile tun is used as-is)
     pub enable_tun_override: Option<bool>,
 
+    /// persistent find-process-mode override (`off` | `strict` | `always`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub find_process_mode: Option<String>,
+
     /// can the app auto startup
     pub enable_auto_launch: Option<bool>,
 
@@ -544,6 +548,7 @@ impl IVerge {
 
         patch!(enable_tun_mode);
         patch!(enable_tun_override);
+        patch!(find_process_mode);
         patch!(enable_auto_launch);
         patch!(enable_silent_start);
         patch!(enable_hover_jump_navigator);

@@ -2,7 +2,7 @@ import { SettingsRounded } from "@mui/icons-material";
 import BuildRounded from "@mui/icons-material/BuildRounded";
 import DeleteForeverRounded from "@mui/icons-material/DeleteForeverRounded";
 import ReplayRounded from "@mui/icons-material/ReplayRounded";
-import { Box, Button, Typography } from "@mui/material";
+import { Box, Button, Switch, Typography } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -37,7 +37,7 @@ interface Props {
 const SettingClash = ({ onError: _, embedded }: Props) => {
   const { t } = useTranslation();
 
-  const { version } = useClash();
+  const { clash, version, patchClash } = useClash();
   const { verge, patchVerge, mutateVerge } = useVerge();
   const { isServiceOk, mutateSystemState } = useSystemState();
   const { installServiceAndRestartCore } = useServiceInstaller();
@@ -90,6 +90,26 @@ const SettingClash = ({ onError: _, embedded }: Props) => {
   const content = (
     <>
       <ClashCoreViewer ref={coreRef} />
+
+      <SettingItem
+        label={t("settings.sections.clash.form.fields.processLookup")}
+        extra={
+          <TooltipIcon
+            title={t("settings.sections.clash.form.tooltips.processLookup")}
+            sx={{ opacity: "0.7" }}
+          />
+        }
+      >
+        <Switch
+          edge="end"
+          checked={(clash?.["find-process-mode"] ?? verge?.find_process_mode) !== "off"}
+          onChange={(_, checked) => {
+            void patchClash({
+              "find-process-mode": checked ? "strict" : "off",
+            }).catch((err) => showNotice.error(err));
+          }}
+        />
+      </SettingItem>
 
       <SettingItem
         label={t("settings.sections.clash.form.fields.clashCore")}

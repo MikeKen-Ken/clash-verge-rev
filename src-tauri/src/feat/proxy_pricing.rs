@@ -224,7 +224,7 @@ pub async fn save_proxy_pricing_file(raw_json: &str) -> Result<()> {
     write_atomic(&path, &normalized).await
 }
 
-async fn ensure_https_webdav_configured() -> Result<()> {
+async fn ensure_https_webdav_configured() -> Result<String> {
     let verge = Config::verge().await.data_arc();
     let url = verge.webdav_url.as_deref().unwrap_or("").trim();
     let username = verge.webdav_username.as_deref().unwrap_or("").trim();
@@ -235,7 +235,9 @@ async fn ensure_https_webdav_configured() -> Result<()> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         bail!("WebDAV URL must use HTTPS");
     }
-    Ok(())
+    Ok(crate::cmd::runtime_yaml_publish::webdav_endpoint_fingerprint(
+        url, username, password,
+    ))
 }
 
 fn webdav_object_missing(error: &impl std::fmt::Display) -> bool {
@@ -244,19 +246,35 @@ fn webdav_object_missing(error: &impl std::fmt::Display) -> bool {
 }
 
 pub async fn upload_proxy_pricing_webdav() -> Result<()> {
-    ensure_https_webdav_configured().await?;
+    let fingerprint = ensure_https_webdav_configured().await?;
     let normalized = get_proxy_pricing_file().await?;
     if normalized.len() > MAX_PROXY_PRICING_BYTES {
         bail!("Proxy pricing payload exceeds 1 MB");
     }
+    let payload_hash = crate::cmd::runtime_yaml_publish::sha256_hex(normalized.as_bytes());
+    let Some(cache_gen) = crate::cmd::runtime_yaml_publish::check_webdav_upload_needed(
+        &fingerprint,
+        REMOTE_PROXY_PRICING_OBJECT,
+        &payload_hash,
+    ) else {
+        logging!(debug, Type::Network, "节点价格配置内容未变化，跳过重复 WebDAV 上传");
+        return Ok(());
+    };
     WebDavClient::global()
         .put_bytes(REMOTE_PROXY_PRICING_OBJECT, normalized.into_bytes())
         .await
-        .context("Failed to upload proxy pricing to WebDAV")
+        .context("Failed to upload proxy pricing to WebDAV")?;
+    crate::cmd::runtime_yaml_publish::record_webdav_upload_success(
+        cache_gen,
+        &fingerprint,
+        REMOTE_PROXY_PRICING_OBJECT,
+        payload_hash,
+    );
+    Ok(())
 }
 
 pub async fn download_proxy_pricing_webdav() -> Result<Option<String>> {
-    ensure_https_webdav_configured().await?;
+    let _ = ensure_https_webdav_configured().await?;
     let bytes = match WebDavClient::global()
         .get_bytes(REMOTE_PROXY_PRICING_OBJECT, MAX_PROXY_PRICING_BYTES)
         .await

@@ -25,25 +25,31 @@ let skipSnapshotBackfill = false;
  */
 let lastWsLogLevelApplied: LogLevel | undefined;
 
+const AFTER_PORT_PROCESS_RE = /:\d+\(([^)]+)\)/g;
+const EXE_SUFFIX_RE = /\.exe$/i;
+const APP_SUFFIX_RE = /\.app$/i;
+const PROCESS_TOKEN_RE = /^[a-zA-Z0-9_.-]+$/;
+const DIGITS_ONLY_RE = /^\d+$/;
+
 /**
  * Extract process name from log payload.
  * Process name only appears as IP:port(processName), e.g. 198.18.0.1:52631(BaiduNetdisk.exe)
  * Must not match RuleSet(name) or other (...) that are not after :port.
  */
 function extractProcessName(payload: string): string | undefined {
-  if (!payload) return undefined;
+  if (!payload || !payload.includes(":")) return undefined;
 
   // Only match (processName) when preceded by :port so we don't match RuleSet(proxy) etc.
-  const afterPort = /:\d+\(([^)]+)\)/g;
+  AFTER_PORT_PROCESS_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = afterPort.exec(payload)) !== null) {
+  while ((m = AFTER_PORT_PROCESS_RE.exec(payload)) !== null) {
     const inner = m[1];
-    if (/\.exe$/i.test(inner)) return inner;
-    if (/\.app$/i.test(inner)) return inner;
+    if (EXE_SUFFIX_RE.test(inner)) return inner;
+    if (APP_SUFFIX_RE.test(inner)) return inner;
     if (
       inner.length > 2 &&
-      /^[a-zA-Z0-9_.-]+$/.test(inner) &&
-      !/^\d+$/.test(inner)
+      PROCESS_TOKEN_RE.test(inner) &&
+      !DIGITS_ONLY_RE.test(inner)
     ) {
       return inner;
     }
@@ -149,7 +155,7 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
   >({
     storageKey: "mihomo_logs_date",
     buildSubscriptKey: (date) =>
-      enableLog && isWindowVisible ? `getClashLog-${date}` : null,
+      enableLog && isWindowVisible && isActive ? `getClashLog-${date}` : null,
     fallbackData: EMPTY_LOG_FALLBACK,
     keepPreviousData: !clearedWhilePaused,
     connect: () => MihomoWebSocket.connect_logs(logLevel),
@@ -181,6 +187,12 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
           return;
         }
         const pendingLogs = buffer.splice(0, buffer.length);
+        // 惰性提取进程名：仅在日志页真正消费渲染前执行正则，避免缓冲丢弃时浪费 CPU
+        for (const item of pendingLogs) {
+          if (!item.processName && item.payload) {
+            item.processName = extractProcessName(item.payload);
+          }
+        }
         next(null, (current) => appendLogs(current, pendingLogs));
         flushTimer = null;
       };
@@ -216,10 +228,6 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
               return;
             }
             parsed.time = getCurrentTimestamp();
-            // Extract process name from payload if not already present
-            if (!parsed.processName && parsed.payload) {
-              parsed.processName = extractProcessName(parsed.payload);
-            }
             buffer.push(parsed);
             if (buffer.length > MAX_LOG_NUM) {
               buffer.splice(0, buffer.length - MAX_LOG_NUM);

@@ -18,7 +18,7 @@ import {
   BaseSearchBox,
   BaseStyledSelect,
 } from "@/components/base";
-import LogItem from "@/components/log/log-item";
+import LogItem, { compileLogHighlightRegex } from "@/components/log/log-item";
 import { useClash } from "@/hooks/use-clash";
 import { useClashLog } from "@/hooks/use-clash-log";
 import { usePageSearch } from "@/hooks/use-page-search";
@@ -62,6 +62,10 @@ const LogPage = () => {
   const isDescending = logOrder === "desc";
 
   const { searchState, match, onSearch } = usePageSearch("logs");
+  const searchHighlightRegex = useMemo(
+    () => compileLogHighlightRegex(searchState),
+    [searchState],
+  );
   const {
     response: { data: logData, error: logSubscriptionError },
     refreshGetClashLog,
@@ -280,7 +284,11 @@ const LogPage = () => {
             flex: 1,
           }}
           itemContent={(index, item) => (
-            <LogItem value={item} searchState={searchState} />
+            <LogItem
+              value={item}
+              searchState={searchState}
+              searchRegex={searchHighlightRegex}
+            />
           )}
           followOutput={isDescending ? false : "smooth"}
         />

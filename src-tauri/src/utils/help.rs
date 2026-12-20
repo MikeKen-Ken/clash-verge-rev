@@ -54,16 +54,18 @@ pub async fn read_seq_map(path: &PathBuf) -> Result<SeqMap> {
     read_yaml(path).await
 }
 
-/// save the data to the file
-/// can set `prefix` string to add some comments
-pub async fn save_yaml<T: Serialize + Sync>(path: &PathBuf, data: &T, prefix: Option<&str>) -> Result<()> {
+/// serialize data to yaml string with optional comment prefix
+pub async fn serialize_yaml<T: Serialize + Sync>(data: &T, prefix: Option<&str>) -> Result<String> {
     let data_str = with_encryption(|| async { serde_yaml_ng::to_string(data) }).await?;
 
-    let yaml_str = match prefix {
+    Ok(match prefix {
         Some(prefix) => format!("{prefix}\n\n{data_str}"),
         None => data_str,
-    };
+    })
+}
 
+/// write bytes atomically via temp file + rename in the target directory
+pub async fn write_atomic_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let path_str = path.as_os_str().to_string_lossy().to_string();
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -75,15 +77,21 @@ pub async fn save_yaml<T: Serialize + Sync>(path: &PathBuf, data: &T, prefix: Op
         .and_then(|n| n.to_str())
         .unwrap_or("config.yaml");
     let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", nanoid!(8, &ALPHABET)));
-    tokio::fs::write(&tmp_path, yaml_str.as_bytes())
+    tokio::fs::write(&tmp_path, bytes)
         .await
         .with_context(|| format!("failed to write temp file for \"{path_str}\""))?;
     if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(err).with_context(|| format!("failed to save file \"{path_str}\""));
     }
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     Ok(())
+}
+
+/// save the data to the file
+/// can set `prefix` string to add some comments
+pub async fn save_yaml<T: Serialize + Sync>(path: &PathBuf, data: &T, prefix: Option<&str>) -> Result<()> {
+    let yaml_str = serialize_yaml(data, prefix).await?;
+    write_atomic_bytes(path, yaml_str.as_bytes()).await
 }
 
 const ALPHABET: [char; 62] = [

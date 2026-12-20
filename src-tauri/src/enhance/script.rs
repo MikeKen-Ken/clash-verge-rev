@@ -11,8 +11,92 @@ const MAX_OUTPUTS: usize = 1000;
 const MAX_OUTPUT_SIZE: usize = 1024 * 1024; // 1MB
 const MAX_JSON_SIZE: usize = 10 * 1024 * 1024; // 10MB
 
+/// 识别默认空模板脚本（剥离 JS 注释与空白后仅返回原 config），免于启动 Boa 引擎与 10MB JSON 往返。
+pub(crate) fn is_noop_default_script(script: &str) -> bool {
+    let stripped = strip_js_comments_and_whitespace(script);
+    matches!(
+        stripped.as_str(),
+        "functionmain(config,profileName){returnconfig;}"
+            | "functionmain(config,profileName){returnconfig}"
+            | "functionmain(config){returnconfig;}"
+            | "functionmain(config){returnconfig}"
+            | "constmain=(config,profileName)=>config;"
+            | "constmain=(config,profileName)=>config"
+            | "constmain=(config)=>config;"
+            | "constmain=(config)=>config"
+    )
+}
+
+fn strip_js_comments_and_whitespace(src: &str) -> std::string::String {
+    let bytes = src.as_bytes();
+    let mut out = std::string::String::with_capacity(bytes.len().min(128));
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if !ch.is_whitespace() {
+            out.push(ch);
+            if out.len() > 128 {
+                return out;
+            }
+        }
+        i += len;
+    }
+    out
+}
+
+fn all_keys_lowercase_ascii(config: &Mapping) -> bool {
+    config
+        .keys()
+        .all(|key| key.as_str().is_some_and(|s| !s.bytes().any(|b| b.is_ascii_uppercase())))
+}
+
+pub(crate) fn use_script_owned(
+    script: String,
+    config: Mapping,
+    name: &String,
+) -> std::result::Result<(Mapping, Vec<(String, String)>), (Error, Mapping)> {
+    if is_noop_default_script(script.as_str()) {
+        let out = if all_keys_lowercase_ascii(&config) {
+            config
+        } else {
+            use_lowercase(&config)
+        };
+        return Ok((out, vec![]));
+    }
+    match use_script_inner(script, &config, name) {
+        Ok(res) => Ok(res),
+        Err(err) => Err((err, config)),
+    }
+}
+
 // TODO 使用引用改进上下相关处理，避免不必要 Clone
 pub fn use_script(script: String, config: &Mapping, name: &String) -> Result<(Mapping, Vec<(String, String)>)> {
+    if is_noop_default_script(script.as_str()) {
+        if all_keys_lowercase_ascii(config) {
+            return Ok((config.clone(), vec![]));
+        }
+        return Ok((use_lowercase(config), vec![]));
+    }
+    use_script_inner(script, config, name)
+}
+
+fn use_script_inner(script: String, config: &Mapping, name: &String) -> Result<(Mapping, Vec<(String, String)>)> {
     let mut context = Context::default();
 
     let outputs = Arc::new(Mutex::new(vec![]));
@@ -249,4 +333,22 @@ fn test_memory_limits() {
     let result = use_script(script.into(), config, &String::from(""));
     // 应该失败或被限制
     assert!(result.is_ok()); // 会被限制但不会 panic
+}
+
+#[test]
+fn test_is_noop_default_script() {
+    assert!(!is_noop_default_script(""));
+    assert!(is_noop_default_script(
+        "// Define main function (script entry)\nfunction main(config, profileName) {\n  return config;\n}\n"
+    ));
+    assert!(is_noop_default_script(
+        "/* default */ function main(config) { return config }"
+    ));
+    assert!(is_noop_default_script("const main = (config) => config;"));
+    assert!(!is_noop_default_script(
+        "function main(config) { config.mode = 'rule'; return config; }"
+    ));
+    assert!(!is_noop_default_script(
+        "function main(config) { console.log('hi'); return config; }"
+    ));
 }

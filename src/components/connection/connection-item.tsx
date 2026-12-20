@@ -9,7 +9,7 @@ import {
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import dayjs from "dayjs";
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { closeConnection } from "tauri-plugin-mihomo-api";
 
@@ -33,7 +33,7 @@ interface Props {
   onContextMenu?: (event: MouseEvent, connection: IConnectionsItem) => void;
 }
 
-export const ConnectionItem = (props: Props) => {
+export const ConnectionItem = memo((props: Props) => {
   const { value, closed, onShowDetail, onContextMenu } = props;
 
   const { id, metadata, chains, start, curUpload, curDownload } = value;
@@ -94,4 +94,4 @@ export const ConnectionItem = (props: Props) => {
       />
     </ListItem>
   );
-};
+});

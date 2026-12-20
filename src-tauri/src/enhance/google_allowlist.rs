@@ -6,11 +6,12 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const GOOGLE_CHECK_STATE_FILE: &str = "google-region-check-state.json";
+pub const GOOGLE_CHECK_REPORT_FILE: &str = "google-region-check-report.json";
 const DEFAULT_URL: &str = "https://gemini.google.com/?hl=en";
 const DEFAULT_FALLBACK_URL: &str = "https://play.google.com/store/games";
 const DEFAULT_CROSCHECHK_URL: &str = "https://www.youtube.com/premium";
@@ -191,6 +192,47 @@ pub fn google_check_state_path() -> Option<PathBuf> {
         .map(|d| d.join(GOOGLE_CHECK_STATE_FILE))
 }
 
+fn google_check_report_path_for(state_path: &Path) -> PathBuf {
+    state_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(GOOGLE_CHECK_REPORT_FILE)
+}
+
+fn normalized_string_set(items: &[String]) -> BTreeSet<&str> {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn allowlist_sets_equal(
+    prev: Option<&GoogleNodeAllowlist>,
+    next: &GoogleNodeAllowlist,
+) -> bool {
+    let Some(prev) = prev else {
+        return false;
+    };
+    prev.enabled == next.enabled
+        && normalized_string_set(&prev.fingerprints) == normalized_string_set(&next.fingerprints)
+        && normalized_string_set(&prev.names) == normalized_string_set(&next.names)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleCheckMetaRef<'a> {
+    v: u32,
+    updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<&'a GoogleCheckConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run_at: Option<i64>,
+    quarantine: &'a HashMap<String, GoogleNodeQuarantineEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowlist: Option<&'a GoogleNodeAllowlist>,
+}
+
 fn write_atomic_json(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
@@ -200,7 +242,11 @@ fn write_atomic_json(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = parent.join(format!(".google-region-check-state-{nonce}.tmp"));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("google-region-check");
+    let tmp_path = parent.join(format!(".{stem}-{nonce}.tmp"));
     std::fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
     let mut last_err = None;
     for _ in 0..3 {
@@ -216,6 +262,20 @@ fn write_atomic_json(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Err(last_err.unwrap_or_else(|| "rename failed".to_string()))
 }
 
+/// Lightweight read that skips the full node report file.
+pub fn load_google_check_meta() -> Option<GoogleCheckDiskState> {
+    let path = google_check_state_path()?;
+    load_google_check_meta_at(&path)
+}
+
+fn load_google_check_meta_at(path: &Path) -> Option<GoogleCheckDiskState> {
+    let _guard = STATE_FILE_LOCK.lock();
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut state = serde_json::from_str::<GoogleCheckDiskState>(&raw).ok()?;
+    state.report = None;
+    Some(state)
+}
+
 pub fn load_google_check_disk_state() -> Option<GoogleCheckDiskState> {
     let path = google_check_state_path()?;
     load_google_check_disk_state_at(&path)
@@ -224,7 +284,16 @@ pub fn load_google_check_disk_state() -> Option<GoogleCheckDiskState> {
 fn load_google_check_disk_state_at(path: &Path) -> Option<GoogleCheckDiskState> {
     let _guard = STATE_FILE_LOCK.lock();
     let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<GoogleCheckDiskState>(&raw).ok()
+    let mut state = serde_json::from_str::<GoogleCheckDiskState>(&raw).ok()?;
+    if state.report.is_none() {
+        let report_path = google_check_report_path_for(path);
+        if let Ok(report_raw) = std::fs::read_to_string(&report_path)
+            && let Ok(report_val) = serde_json::from_str::<serde_json::Value>(&report_raw)
+        {
+            state.report = Some(report_val);
+        }
+    }
+    Some(state)
 }
 
 pub fn save_google_check_disk_state(state: &GoogleCheckDiskState) -> Result<(), String> {
@@ -238,37 +307,77 @@ fn save_google_check_disk_state_at(
     state: &GoogleCheckDiskState,
 ) -> Result<(), String> {
     let _guard = STATE_FILE_LOCK.lock();
-    let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    if let Some(ref report) = state.report {
+        let report_path = google_check_report_path_for(path);
+        let report_bytes = serde_json::to_vec(report).map_err(|e| e.to_string())?;
+        write_atomic_json(&report_path, &report_bytes)?;
+    }
+    let meta = GoogleCheckMetaRef {
+        v: state.v,
+        updated_at: state.updated_at,
+        config: state.config.as_ref(),
+        last_run_at: state.last_run_at,
+        quarantine: &state.quarantine,
+        allowlist: state.allowlist.as_ref(),
+    };
+    let bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
     write_atomic_json(path, &bytes)
 }
 
 pub fn read_google_check_disk_state_json() -> Result<Option<serde_json::Value>, String> {
     let path =
         google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    read_google_check_disk_state_json_at(&path)
+}
+
+fn read_google_check_disk_state_json_at(path: &Path) -> Result<Option<serde_json::Value>, String> {
     let _guard = STATE_FILE_LOCK.lock();
     if !path.exists() {
         return Ok(None);
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    if !parsed.is_object() {
+    let mut parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let Some(obj) = parsed.as_object_mut() else {
         return Ok(None);
+    };
+    if obj.get("report").is_none_or(serde_json::Value::is_null) {
+        let report_path = google_check_report_path_for(path);
+        if report_path.exists()
+            && let Ok(report_raw) = std::fs::read_to_string(&report_path)
+            && let Ok(report_val) = serde_json::from_str::<serde_json::Value>(&report_raw)
+        {
+            obj.insert("report".to_string(), report_val);
+        }
     }
     Ok(Some(parsed))
 }
 
 pub fn write_google_check_disk_state_json(raw: serde_json::Value) -> Result<(), String> {
-    if !raw.is_object() {
-        return Err("google check state must be a JSON object".to_string());
-    }
     let path =
         google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    write_google_check_disk_state_json_at(&path, raw)
+}
+
+fn write_google_check_disk_state_json_at(
+    path: &Path,
+    mut raw: serde_json::Value,
+) -> Result<(), String> {
+    let Some(obj) = raw.as_object_mut() else {
+        return Err("google check state must be a JSON object".to_string());
+    };
     let _guard = STATE_FILE_LOCK.lock();
+    if let Some(report_val) = obj.remove("report")
+        && report_val.is_object()
+    {
+        let report_path = google_check_report_path_for(path);
+        let report_bytes = serde_json::to_vec(&report_val).map_err(|e| e.to_string())?;
+        write_atomic_json(&report_path, &report_bytes)?;
+    }
     let bytes = serde_json::to_vec(&raw).map_err(|e| e.to_string())?;
-    write_atomic_json(&path, &bytes)
+    write_atomic_json(path, &bytes)
 }
 
 fn yaml_value_to_trimmed_lower(val: Option<&Value>) -> String {
@@ -355,7 +464,7 @@ fn is_builtin_policy_name(name: &str) -> bool {
 }
 
 pub fn apply_google_allowlist(config: Mapping) -> Mapping {
-    let allowlist = load_google_check_disk_state().and_then(|s| s.allowlist);
+    let allowlist = load_google_check_meta().and_then(|s| s.allowlist);
     apply_google_allowlist_with_list(config, allowlist.as_ref())
 }
 
@@ -461,8 +570,11 @@ fn apply_google_allowlist_with_list(
 #[cfg(test)]
 mod tests {
     use super::{
-        GoogleNodeAllowlist, apply_google_allowlist_with_list, build_google_node_fingerprint,
-        load_google_check_disk_state_at, save_google_check_disk_state_at, GoogleCheckDiskState,
+        GoogleCheckDiskState, GoogleNodeAllowlist, allowlist_sets_equal,
+        apply_google_allowlist_with_list, build_google_node_fingerprint,
+        google_check_report_path_for, load_google_check_disk_state_at, load_google_check_meta_at,
+        read_google_check_disk_state_json_at, save_google_check_disk_state_at,
+        write_google_check_disk_state_json_at,
     };
     use serde_yaml_ng::{Mapping, Value};
 
@@ -559,6 +671,91 @@ proxy-groups:
         let loaded = load_google_check_disk_state_at(&path).expect("load ok");
         assert_eq!(loaded.updated_at, 42);
         assert_eq!(loaded.last_run_at, Some(99));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowlist_sets_equal_ignores_order_duplicates_and_updated_at() {
+        let prev = GoogleNodeAllowlist {
+            enabled: true,
+            updated_at: 1,
+            fingerprints: vec!["b".into(), "a".into(), "a".into()],
+            names: vec!["n2".into(), "n1".into()],
+        };
+        let same = GoogleNodeAllowlist {
+            enabled: true,
+            updated_at: 999,
+            fingerprints: vec![" a ".into(), "b".into()],
+            names: vec!["n1".into(), "n2".into(), "n1".into()],
+        };
+        let diff = GoogleNodeAllowlist {
+            enabled: true,
+            updated_at: 999,
+            fingerprints: vec!["a".into(), "c".into()],
+            names: vec!["n1".into(), "n2".into()],
+        };
+        assert!(!allowlist_sets_equal(None, &same));
+        assert!(allowlist_sets_equal(Some(&prev), &same));
+        assert!(!allowlist_sets_equal(Some(&prev), &diff));
+    }
+
+    #[test]
+    fn split_report_file_roundtrips_and_reads_legacy_embedded_report() {
+        let dir = std::env::temp_dir().join(format!(
+            "rocketx-gcheck-split-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join("google-region-check-state.json");
+        let report = serde_json::json!({ "version": 2, "nodes": [{ "proxyName": "jp-1" }] });
+        let state = GoogleCheckDiskState {
+            v: 1,
+            updated_at: 10,
+            last_run_at: Some(20),
+            report: Some(report.clone()),
+            ..GoogleCheckDiskState::default()
+        };
+        save_google_check_disk_state_at(&path, &state).expect("save ok");
+        let meta_raw = std::fs::read_to_string(&path).expect("read meta");
+        assert!(!meta_raw.contains("jp-1"));
+        assert!(google_check_report_path_for(&path).exists());
+        assert!(load_google_check_meta_at(&path).expect("meta ok").report.is_none());
+        assert_eq!(
+            load_google_check_disk_state_at(&path).expect("full ok").report,
+            Some(report.clone())
+        );
+
+        let merged_json = read_google_check_disk_state_json_at(&path)
+            .expect("json read ok")
+            .expect("some");
+        assert_eq!(merged_json["report"], report);
+
+        // Null report write must preserve existing report file.
+        write_google_check_disk_state_json_at(
+            &path,
+            serde_json::json!({ "v": 1, "updatedAt": 30, "report": null }),
+        )
+        .expect("meta write ok");
+        assert_eq!(
+            load_google_check_disk_state_at(&path).expect("still has report").report,
+            Some(report.clone())
+        );
+
+        // Legacy monolithic state with embedded report remains readable.
+        let legacy_dir = dir.join("legacy");
+        std::fs::create_dir_all(&legacy_dir).expect("mkdir");
+        let legacy_path = legacy_dir.join("google-region-check-state.json");
+        std::fs::write(
+            &legacy_path,
+            serde_json::json!({ "v": 1, "updatedAt": 5, "report": report }).to_string(),
+        )
+        .expect("write legacy");
+        assert_eq!(
+            load_google_check_disk_state_at(&legacy_path).expect("legacy ok").report,
+            Some(report)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

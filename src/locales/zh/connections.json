@@ -27,6 +27,8 @@
             "closeConnection": "关闭连接",
             "closeNonDirect": "关闭非 DIRECT 连接",
             "temporaryRules": "临时规则 {{count}}",
+            "processLookupOn": "进程识别：开",
+            "processLookupOff": "进程识别：关",
             "deviceView": "设备视图 {{count}}",
             "mergeByDomain": "按域名合并",
             "cancelMergeByDomain": "取消合并"

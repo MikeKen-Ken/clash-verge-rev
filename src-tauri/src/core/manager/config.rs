@@ -136,7 +136,15 @@ impl CoreManager {
             return Err(error);
         }
 
-        let check_path = match Config::generate_file(ConfigType::Check).await {
+        let yaml = match Config::serialize_runtime_yaml().await {
+            Ok(yaml) => yaml,
+            Err(error) => {
+                Config::runtime().await.discard();
+                return Err(error);
+            }
+        };
+
+        let check_path = match Config::write_config_bytes(ConfigType::Check, yaml.as_bytes()).await {
             Ok(path) => path,
             Err(error) => {
                 Config::runtime().await.discard();
@@ -163,7 +171,7 @@ impl CoreManager {
             }
         }
 
-        if let Err(error) = Config::generate_file(ConfigType::Run).await {
+        if let Err(error) = Config::write_config_bytes(ConfigType::Run, yaml.as_bytes()).await {
             Config::runtime().await.discard();
             return Err(error);
         }
@@ -231,9 +239,19 @@ impl CoreManager {
     }
 
     pub async fn apply_generate_config(&self) -> Result<(bool, String)> {
-        match CoreConfigValidator::global().validate_config().await {
+        let yaml = match Config::serialize_runtime_yaml().await {
+            Ok(yaml) => yaml,
+            Err(e) => {
+                Config::runtime().await.discard();
+                return Err(e);
+            }
+        };
+        match CoreConfigValidator::global()
+            .validate_config_with_bytes(yaml.as_bytes())
+            .await
+        {
             Ok((true, _)) => {
-                let run_path = Config::generate_file(ConfigType::Run).await?;
+                let run_path = Config::write_config_bytes(ConfigType::Run, yaml.as_bytes()).await?;
                 self.apply_config(run_path).await?;
                 Ok((true, String::new()))
             }

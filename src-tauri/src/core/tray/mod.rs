@@ -715,6 +715,19 @@ fn create_proxy_menu_item(
     Ok((proxies_submenu, inline_proxy_items))
 }
 
+async fn get_runtime_proxy_group_order() -> Option<HashMap<String, usize>> {
+    let runtime = Config::runtime().await.latest_arc();
+    let config = runtime.config.as_ref()?;
+    let groups = config.get("proxy-groups").and_then(|groups| groups.as_sequence())?;
+    let order_map = groups
+        .iter()
+        .filter_map(|group| group.get("name").and_then(|name| name.as_str()))
+        .enumerate()
+        .map(|(index, name)| (name.into(), index))
+        .collect::<HashMap<String, usize>>();
+    Some(order_map)
+}
+
 async fn create_tray_menu(
     app_handle: &AppHandle,
     current_proxy_mode: ClashMode,
@@ -732,40 +745,7 @@ async fn create_tray_menu(
     .await
     .map_or(None, |res| res.ok());
 
-    let runtime_proxy_groups_order = cmd::get_runtime_config()
-        .await
-        .map_err(|e| {
-            logging!(
-                error,
-                Type::Cmd,
-                "Failed to fetch runtime proxy groups for tray menu: {e}"
-            );
-        })
-        .ok()
-        .flatten()
-        .map(|config| {
-            config
-                .get("proxy-groups")
-                .and_then(|groups| groups.as_sequence())
-                .map(|groups| {
-                    groups
-                        .iter()
-                        .filter_map(|group| group.get("name"))
-                        .filter_map(|name| name.as_str())
-                        .map(|name| name.into())
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default()
-        });
-
-    let proxy_group_order_map: Option<HashMap<smartstring::SmartString<smartstring::LazyCompact>, usize>> =
-        runtime_proxy_groups_order.as_ref().map(|group_names| {
-            group_names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| (name.clone(), index))
-                .collect::<HashMap<String, usize>>()
-        });
+    let proxy_group_order_map = get_runtime_proxy_group_order().await;
 
     let verge_settings = Config::verge().await.latest_arc();
     let tray_proxy_groups_display_mode = verge_settings

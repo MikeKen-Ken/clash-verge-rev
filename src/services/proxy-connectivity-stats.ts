@@ -469,6 +469,7 @@ export function hasStoredConnectivityStats(): boolean {
 
 let hydrateInFlight: Promise<void> | null = null;
 let hydratePending = false;
+let lastHydratedRaw: string | null = null;
 
 /**
  * 从数据目录拉取内核写入的联通统计，覆盖 localStorage 缓存。
@@ -485,6 +486,9 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
       hydratePending = false;
       try {
         const raw = await invoke<string>("read_connectivity_stats_file");
+        if (raw === lastHydratedRaw && cachedStore !== null) {
+          continue;
+        }
         const diskStoreRaw = parseStatsPayload(raw);
         const { store: diskStore } = pruneEmptyProxyEntries(diskStoreRaw);
         const diskHasData = Object.keys(diskStore).length > 0;
@@ -501,12 +505,12 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
         }
 
         cachedStore = diskStore;
+        lastHydratedRaw = raw;
         const payload: StatsFileV2 = { v: STORE_VERSION, data: diskStore };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        notifyConnectivityStats();
       } catch {
         // ignore hydrate failure
-      } finally {
-        notifyConnectivityStats();
       }
     } while (hydratePending);
   })().finally(() => {
@@ -1029,6 +1033,7 @@ export async function clearConnectivityStats(): Promise<void> {
   await runConnectivityPersistenceTransaction(async () => {
     await publishConnectivityReset();
     cachedStore = {};
+    lastHydratedRaw = null;
     try {
       const payload: StatsFileV2 = { v: STORE_VERSION, data: {} };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -1054,6 +1059,7 @@ export async function clearConnectivityStatsForProxy(
     const latest = { ...loadStore() };
     delete latest[proxyName];
     cachedStore = latest;
+    lastHydratedRaw = null;
     removed = true;
     try {
       const payload: StatsFileV2 = { v: STORE_VERSION, data: latest };

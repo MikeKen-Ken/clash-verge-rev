@@ -25,6 +25,7 @@ interface IConfigData {
   mode: string;
   /** Desktop proxy page ad-block toggle, removed before runtime config is written. */
   "proxy-ads-block"?: boolean;
+  "find-process-mode"?: "always" | "strict" | "off" | string;
   ipv6: boolean;
   "socket-port": number;
   "allow-lan": boolean;
@@ -966,6 +967,7 @@ interface IVergeConfig {
   tray_inline_outbound_modes?: boolean;
   enable_tun_mode?: boolean;
   enable_tun_override?: boolean;
+  find_process_mode?: "always" | "strict" | "off" | string;
   enable_auto_light_weight_mode?: boolean;
   auto_light_weight_minutes?: number;
   enable_auto_launch?: boolean;

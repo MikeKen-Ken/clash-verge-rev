@@ -9,6 +9,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use clash_verge_logging::{Type, logging};
 use once_cell::sync::OnceCell;
 use serde::Deserialize;
+use tokio::sync::Notify;
 
 use crate::{
     cmd::app_update::{
@@ -347,6 +348,7 @@ pub(crate) fn should_offer_fork_update(
 
 pub struct BackgroundUpdateChecker {
     started: AtomicBool,
+    staged_notify: Notify,
 }
 
 impl BackgroundUpdateChecker {
@@ -354,7 +356,12 @@ impl BackgroundUpdateChecker {
         static INSTANCE: OnceCell<BackgroundUpdateChecker> = OnceCell::new();
         INSTANCE.get_or_init(|| Self {
             started: AtomicBool::new(false),
+            staged_notify: Notify::new(),
         })
+    }
+
+    pub fn notify_staged_update(&self) {
+        self.staged_notify.notify_one();
     }
 
     pub fn start(&self) {
@@ -370,154 +377,165 @@ impl BackgroundUpdateChecker {
         tokio::time::sleep(INITIAL_DELAY).await;
         let mut last_notified: Option<String> = None;
         let mut last_checked_at: Option<tokio::time::Instant> = None;
-        let mut poll_ticker = tokio::time::interval(QUIET_INSTALL_POLL_INTERVAL);
-        poll_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            poll_ticker.tick().await;
-
             // Quietly install an already-staged auto-installable update whenever the main window is unfocused/closed.
             if has_staged_auto_installable_update() {
                 let _ = try_install_staged_silently_if_quiet().await;
             }
 
-            if last_checked_at.is_some_and(|t| t.elapsed() < CHECK_INTERVAL) {
-                continue;
-            }
-            last_checked_at = Some(tokio::time::Instant::now());
-
-            let cfg = Config::verge().await.data_arc();
-            let auto_check_enabled = cfg.auto_check_update.unwrap_or(true);
-            let auto_install_enabled = cfg.auto_install_update.unwrap_or(true);
-            if !auto_check_enabled {
-                continue;
+            if last_checked_at.is_none_or(|t| t.elapsed() >= CHECK_INTERVAL) {
+                last_checked_at = Some(tokio::time::Instant::now());
+                Self::run_manifest_check(&mut last_notified).await;
             }
 
-            // When auto silent install is disabled and the main window is open,
-            // auto-update-bridge.tsx handles interactive confirmation.
-            if !auto_install_enabled && WindowManager::get_main_window().is_some() {
-                continue;
-            }
-
-            let raw = match fetch_official_update_manifest_text().await {
-                Ok(text) => text,
-                Err(err) => {
-                    logging!(debug, Type::System, "Headless update check skipped: {err}");
-                    continue;
-                }
+            // Only poll every 15s while a staged auto-installable update exists; otherwise sleep until the next check or notification.
+            let sleep_duration = if has_staged_auto_installable_update() {
+                QUIET_INSTALL_POLL_INTERVAL
+            } else {
+                last_checked_at.map_or(CHECK_INTERVAL, |t| CHECK_INTERVAL.saturating_sub(t.elapsed()))
             };
-            let manifest: UpdateManifestLite = match serde_json::from_str(&raw) {
-                Ok(m) => m,
-                Err(err) => {
-                    logging!(
-                        warn,
-                        Type::System,
-                        "Headless update check failed to parse manifest: {err}"
-                    );
-                    continue;
+            if !sleep_duration.is_zero() {
+                tokio::select! {
+                    () = tokio::time::sleep(sleep_duration) => {}
+                    () = Self::global().staged_notify.notified() => {}
                 }
-            };
-            let remote_version = manifest
-                .version
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    manifest
-                        .name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                });
-            let Some(remote_version) = remote_version else {
-                continue;
-            };
-            let local_version = env!("CARGO_PKG_VERSION");
-            let now_ms = Utc::now().timestamp_millis();
-            if should_offer_fork_update(
-                remote_version,
-                local_version,
-                manifest.pub_date.as_deref(),
-                now_ms,
-            ) != Some(true)
-            {
-                continue;
             }
-
-            let state = load_auto_update_state();
-            if state
-                .ignored_version
-                .as_deref()
-                .is_some_and(|ignored| ignored.trim() == remote_version)
-            {
-                continue;
-            }
-
-            if auto_install_enabled {
-                let now_secs = Utc::now().timestamp().max(0) as u64;
-                if !should_allow_silent_attempt(&state, remote_version, local_version, now_secs) {
-                    logging!(
-                        debug,
-                        Type::System,
-                        "Skipping silent update for {remote_version}: ignored, max attempts reached, or in backoff"
-                    );
-                    continue;
-                }
-
-                let Some(asset) = resolve_manifest_asset_for_current_platform(manifest.platforms.as_ref()) else {
-                    logging!(
-                        debug,
-                        Type::System,
-                        "Silent update skipped for {remote_version}: missing platform installer URL or valid SHA-256"
-                    );
-                    continue;
-                };
-
-                match stage_or_install_silent_update(
-                    remote_version.to_string(),
-                    asset.urls,
-                    asset.sha256,
-                    asset.size,
-                )
-                .await
-                {
-                    Ok(snap) => {
-                        if snap.stage == UpdateStage::ReadyToInstall
-                            && snap.needs_elevation
-                            && last_notified.as_deref() != Some(remote_version)
-                        {
-                            last_notified = Some(remote_version.to_string());
-                            notify_event(NotificationEvent::UpdateReady {
-                                version: remote_version,
-                            })
-                            .await;
-                        }
-                    }
-                    Err(err) => {
-                        logging!(
-                            debug,
-                            Type::System,
-                            "Silent update stage/install skipped for {remote_version}: {err}"
-                        );
-                    }
-                }
-                continue;
-            }
-
-            if last_notified.as_deref() == Some(remote_version) {
-                continue;
-            }
-            last_notified = Some(remote_version.to_string());
-            logging!(
-                info,
-                Type::System,
-                "Headless update check found new version {remote_version} (local={local_version})"
-            );
-            notify_event(NotificationEvent::UpdateAvailable {
-                version: remote_version,
-            })
-            .await;
         }
+    }
+
+    async fn run_manifest_check(last_notified: &mut Option<String>) {
+        let cfg = Config::verge().await.data_arc();
+        let auto_check_enabled = cfg.auto_check_update.unwrap_or(true);
+        let auto_install_enabled = cfg.auto_install_update.unwrap_or(true);
+        if !auto_check_enabled {
+            return;
+        }
+
+        // When auto silent install is disabled and the main window is open,
+        // auto-update-bridge.tsx handles interactive confirmation.
+        if !auto_install_enabled && WindowManager::get_main_window().is_some() {
+            return;
+        }
+
+        let raw = match fetch_official_update_manifest_text().await {
+            Ok(text) => text,
+            Err(err) => {
+                logging!(debug, Type::System, "Headless update check skipped: {err}");
+                return;
+            }
+        };
+        let manifest: UpdateManifestLite = match serde_json::from_str(&raw) {
+            Ok(m) => m,
+            Err(err) => {
+                logging!(
+                    warn,
+                    Type::System,
+                    "Headless update check failed to parse manifest: {err}"
+                );
+                return;
+            }
+        };
+        let remote_version = manifest
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                manifest
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(remote_version) = remote_version else {
+            return;
+        };
+        let local_version = env!("CARGO_PKG_VERSION");
+        let now_ms = Utc::now().timestamp_millis();
+        if should_offer_fork_update(
+            remote_version,
+            local_version,
+            manifest.pub_date.as_deref(),
+            now_ms,
+        ) != Some(true)
+        {
+            return;
+        }
+
+        let state = load_auto_update_state();
+        if state
+            .ignored_version
+            .as_deref()
+            .is_some_and(|ignored| ignored.trim() == remote_version)
+        {
+            return;
+        }
+
+        if auto_install_enabled {
+            let now_secs = Utc::now().timestamp().max(0) as u64;
+            if !should_allow_silent_attempt(&state, remote_version, local_version, now_secs) {
+                logging!(
+                    debug,
+                    Type::System,
+                    "Skipping silent update for {remote_version}: ignored, max attempts reached, or in backoff"
+                );
+                return;
+            }
+
+            let Some(asset) = resolve_manifest_asset_for_current_platform(manifest.platforms.as_ref()) else {
+                logging!(
+                    debug,
+                    Type::System,
+                    "Silent update skipped for {remote_version}: missing platform installer URL or valid SHA-256"
+                );
+                return;
+            };
+
+            match stage_or_install_silent_update(
+                remote_version.to_string(),
+                asset.urls,
+                asset.sha256,
+                asset.size,
+            )
+            .await
+            {
+                Ok(snap) => {
+                    if snap.stage == UpdateStage::ReadyToInstall
+                        && snap.needs_elevation
+                        && last_notified.as_deref() != Some(remote_version)
+                    {
+                        *last_notified = Some(remote_version.to_string());
+                        notify_event(NotificationEvent::UpdateReady {
+                            version: remote_version,
+                        })
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    logging!(
+                        debug,
+                        Type::System,
+                        "Silent update stage/install skipped for {remote_version}: {err}"
+                    );
+                }
+            }
+            return;
+        }
+
+        if last_notified.as_deref() == Some(remote_version) {
+            return;
+        }
+        *last_notified = Some(remote_version.to_string());
+        logging!(
+            info,
+            Type::System,
+            "Headless update check found new version {remote_version} (local={local_version})"
+        );
+        notify_event(NotificationEvent::UpdateAvailable {
+            version: remote_version,
+        })
+        .await;
     }
 }
 

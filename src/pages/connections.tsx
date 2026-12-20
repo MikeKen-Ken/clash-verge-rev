@@ -103,7 +103,7 @@ const ConnectionsPage = () => {
   const lanSettingsPersistRunningRef = useRef(false);
   const closingBlockedIpsRef = useRef<Set<string>>(new Set());
   const blockedCloseLastRunAtRef = useRef<Map<string, number>>(new Map());
-  const { clash } = useClash();
+  const { clash, patchClash } = useClash();
   const { networkInterfaces } = useNetworkInterfaces();
 
   const {
@@ -169,13 +169,14 @@ const ConnectionsPage = () => {
   const isDevicesView = connectionsType === "active" && connectionsView === "devices";
 
   const activeLanConnections = useMemo(() => {
+    if (!isDevicesView) return [];
     const active = connections?.activeConnections ?? [];
     return active.filter(
       (conn) =>
         !blockedLanIpSet.has(conn.metadata?.sourceIP || "") &&
         isRemoteLanClientConnection(conn, localInterfaceIps),
     );
-  }, [connections?.activeConnections, blockedLanIpSet, localInterfaceIps]);
+  }, [isDevicesView, connections?.activeConnections, blockedLanIpSet, localInterfaceIps]);
   const silentDeviceItems = useMemo(() => {
     if (!isDevicesView) return [];
     const byIp = new Map<string, IConnectionsItem[]>();
@@ -436,7 +437,6 @@ const ConnectionsPage = () => {
   }, [clash]);
 
   useEffect(() => {
-    const localInterfaceIps = extractLocalInterfaceIps(networkInterfaces);
     const active = connections?.activeConnections ?? [];
     if (active.length === 0 || blockedLanIps.length === 0) return;
     const targets = Array.from(
@@ -500,6 +500,24 @@ const ConnectionsPage = () => {
               {t("shared.actions.clear")}
             </Button>
           )}
+          <Button
+            size="small"
+            variant={clash?.["find-process-mode"] !== "off" ? "contained" : "outlined"}
+            color="primary"
+            onClick={() => {
+              const nextMode =
+                clash?.["find-process-mode"] !== "off" ? "off" : "strict";
+              void patchClash({ "find-process-mode": nextMode }).catch((err) =>
+                showNotice.error(err),
+              );
+            }}
+          >
+            {t(
+              clash?.["find-process-mode"] !== "off"
+                ? "connections.components.actions.processLookupOn"
+                : "connections.components.actions.processLookupOff",
+            )}
+          </Button>
           <Button
             size="small"
             variant={sessionRules.length > 0 ? "contained" : "outlined"}

@@ -12,7 +12,7 @@ use self::{
     chain::{AsyncChainItemFrom as _, ChainItem, ChainType},
     field::{use_keys, use_lowercase, use_sort},
     merge::use_merge,
-    script::use_script,
+    script::use_script_owned,
     seq::{SeqMap, use_seq},
     tun::use_tun,
 };
@@ -345,13 +345,16 @@ fn process_global_items(
 
     if let ChainType::Script(script) = global_script.data {
         let mut logs = vec![];
-        match use_script(script, &config, profile_name) {
+        match use_script_owned(script, config, profile_name) {
             Ok((res_config, res_logs)) => {
                 exists_keys.extend(use_keys(&res_config));
                 config = res_config;
                 logs.extend(res_logs);
             }
-            Err(err) => logs.push(("exception".into(), err.to_string().into())),
+            Err((err, orig_config)) => {
+                config = orig_config;
+                logs.push(("exception".into(), err.to_string().into()));
+            }
         }
         result_map.insert(global_script.uid, logs);
     }
@@ -390,13 +393,16 @@ fn process_profile_items(
 
     if let ChainType::Script(script) = script_item.data {
         let mut logs = vec![];
-        match use_script(script, &config, profile_name) {
+        match use_script_owned(script, config, profile_name) {
             Ok((res_config, res_logs)) => {
                 exists_keys.extend(use_keys(&res_config));
                 config = res_config;
                 logs.extend(res_logs);
             }
-            Err(err) => logs.push(("exception".into(), err.to_string().into())),
+            Err((err, orig_config)) => {
+                config = orig_config;
+                logs.push(("exception".into(), err.to_string().into()));
+            }
         }
         result_map.insert(script_item.uid, logs);
     }
@@ -496,11 +502,12 @@ fn apply_builtin_scripts(mut config: Mapping, clash_core: Option<String>, enable
             .for_each(|item| {
                 logging!(debug, Type::Core, "run builtin script {}", item.uid);
                 if let ChainType::Script(script) = item.data {
-                    match use_script(script, &config, &String::from("")) {
+                    match use_script_owned(script, config, &String::from("")) {
                         Ok((res_config, _)) => {
                             config = res_config;
                         }
-                        Err(err) => {
+                        Err((err, orig_config)) => {
+                            config = orig_config;
                             logging!(error, Type::Core, "builtin script error `{err}`");
                         }
                     }
@@ -727,28 +734,29 @@ async fn enhance_with_options(
     let global_merge_snapshot = chain_merge_mapping(&global_merge);
     let profile_merge_snapshot = chain_merge_mapping(&merge_item);
 
-    // process globals
-    let (config, exists_keys, result_map) = process_global_items(config, global_merge, global_script, &profile_name);
-
-    // process profile-specific items
-    let (config, exists_keys, result_map) = process_profile_items(
-        config,
-        exists_keys,
-        result_map,
-        rules_item,
-        proxies_item,
-        groups_item,
-        merge_item,
-        script_item,
-        &profile_name,
-    );
-
-    // 用户要求禁止 clash_config 合并，避免客户端改写 mihomo 配置。
-    // 这里保留 clash_config 仅用于后续读取 mode，不再写入运行配置。
-    let config = config;
-
-    // builtin scripts
-    let mut config = apply_builtin_scripts(config, clash_core, enable_builtin);
+    // process globals + profile items + builtin scripts inside spawn_blocking so Boa JS never blocks Tokio workers.
+    let (mut config, exists_keys, result_map) = tokio::task::spawn_blocking(move || {
+        let (config, exists_keys, result_map) =
+            process_global_items(config, global_merge, global_script, &profile_name);
+        let (config, exists_keys, result_map) = process_profile_items(
+            config,
+            exists_keys,
+            result_map,
+            rules_item,
+            proxies_item,
+            groups_item,
+            merge_item,
+            script_item,
+            &profile_name,
+        );
+        // 用户要求禁止 clash_config 合并，避免客户端改写 mihomo 配置。
+        // 这里保留 clash_config 仅用于后续读取 mode，不再写入运行配置。
+        let config = apply_builtin_scripts(config, clash_core, enable_builtin);
+        (config, exists_keys, result_map)
+    })
+    .await
+    .map_err(|err| logging!(error, Type::Config, "enhance script task panicked: {err}"))
+    .unwrap_or_else(|_| (Mapping::new(), Vec::new(), HashMap::new()));
 
     {
         let verge = Config::verge().await;
@@ -764,14 +772,22 @@ async fn enhance_with_options(
         }),
         None => ClashMode::Rule,
     });
-    let prev_runtime_config = Config::runtime().await.latest_arc().config.clone();
+    let prev_runtime_arc = Config::runtime().await.latest_arc();
+    let prev_runtime_config = prev_runtime_arc.config.as_ref();
 
     // 保留用户经 patch_runtime_config 热改的顶层项（含「屏蔽广告」）；否则 generate 会按订阅默认值覆盖，磁盘运行配置与核心 PATCH 不一致
-    IRuntime::merge_persistent_runtime_patch_from_prev(prev_runtime_config.as_ref(), &mut config);
+    IRuntime::merge_persistent_runtime_patch_from_prev(prev_runtime_config, &mut config);
 
     // 全局/订阅 Merge 须在 persistent patch 之后再次合并，否则 allow-lan、tun、dns 等会被旧运行时覆盖，保存 Merge 后 clash-verge.yaml 看似无变化
     config = reapply_merge_layers(config, &[global_merge_snapshot, profile_merge_snapshot]);
-    IRuntime::restore_runtime_patch_after_merge(prev_runtime_config.as_ref(), &mut config);
+    IRuntime::restore_runtime_patch_after_merge(prev_runtime_config, &mut config);
+    drop(prev_runtime_arc);
+    {
+        let verge_arc = Config::verge().await.latest_arc();
+        if let Some(mode) = verge_arc.find_process_mode.as_deref().map(str::trim).filter(|s| matches!(*s, "off" | "strict" | "always")) {
+            config.insert("find-process-mode".into(), Value::from(mode));
+        }
+    }
     let lan_mixed_port = Config::verge().await.latest_arc().lan_mixed_port;
     config = apply_lan_mixed_port(config, lan_mixed_port);
 
@@ -779,7 +795,6 @@ async fn enhance_with_options(
     config = apply_dns_settings(config, enable_dns_settings).await;
 
     config = finalize_runtime_config(config, enable_tun, mode);
-    let fallback_config = config.clone();
     config = tokio::task::spawn_blocking(move || {
         let config = google_allowlist::apply_google_allowlist(config);
         connectivity_order::apply_connectivity_proxy_order(config)
@@ -787,7 +802,7 @@ async fn enhance_with_options(
         .await
         .unwrap_or_else(|err| {
             logging!(error, Type::Config, "apply_connectivity_proxy_order task panicked: {err}");
-            fallback_config
+            Mapping::new()
         });
 
     let mut exists_keys_set = HashSet::new();

@@ -1240,84 +1240,142 @@ fn load_persisted_state_at(path: &Path) -> AutoUpdatePersistedState {
         .unwrap_or_default()
 }
 
-fn save_persisted_state_at(path: &Path, state: &AutoUpdatePersistedState) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+static AUTO_UPDATE_STATE_CACHE: Lazy<Mutex<AutoUpdateStateCache>> =
+    Lazy::new(|| Mutex::new(AutoUpdateStateCache::default()));
+
+#[derive(Default)]
+struct AutoUpdateStateCache {
+    entry: Option<(PathBuf, AutoUpdatePersistedState)>,
+}
+
+impl AutoUpdateStateCache {
+    fn load(&mut self, path: &Path) -> AutoUpdatePersistedState {
+        if let Some((cached_path, cached_state)) = self.entry.as_ref()
+            && cached_path.as_path() == path
+        {
+            return cached_state.clone();
+        }
+        let loaded = load_persisted_state_at(path);
+        self.entry = Some((path.to_path_buf(), loaded.clone()));
+        loaded
     }
-    if let Ok(json) = serde_json::to_string_pretty(state) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
+
+    fn update<F>(&mut self, path: &Path, mutate: F)
+    where
+        F: FnOnce(&mut AutoUpdatePersistedState) -> bool,
+    {
+        let mut state = match self.entry.as_ref() {
+            Some((cached_path, cached_state)) if cached_path.as_path() == path => cached_state.clone(),
+            _ => load_persisted_state_at(path),
+        };
+        if !mutate(&mut state) {
+            if self.entry.as_ref().is_none_or(|(cached_path, _)| cached_path.as_path() != path) {
+                self.entry = Some((path.to_path_buf(), state));
+            }
+            return;
+        }
+        if save_persisted_state_at(path, &state) {
+            self.entry = Some((path.to_path_buf(), state));
         } else {
-            let _ = std::fs::remove_file(&tmp);
+            self.entry = None;
         }
     }
 }
 
-pub(crate) fn load_auto_update_state() -> AutoUpdatePersistedState {
-    auto_update_state_path()
-        .map(|p| load_persisted_state_at(&p))
-        .unwrap_or_default()
+fn save_persisted_state_at(path: &Path, state: &AutoUpdatePersistedState) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(json) = serde_json::to_string_pretty(state) else {
+        return false;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    false
 }
 
-pub(crate) fn record_silent_attempt_start(version: &str) {
+fn update_auto_update_state<F>(mutate: F)
+where
+    F: FnOnce(&mut AutoUpdatePersistedState) -> bool,
+{
     let Some(path) = auto_update_state_path() else {
         return;
     };
-    let mut state = load_persisted_state_at(&path);
-    let trimmed = version.trim();
-    if state.last_version.trim() != trimmed {
-        state.last_version = trimmed.to_string();
-        state.attempts = 1;
-    } else {
-        state.attempts = state.attempts.saturating_add(1);
-    }
-    state.last_attempt_at_secs = current_unix_secs();
-    state.last_error = None;
-    save_persisted_state_at(&path, &state);
+    AUTO_UPDATE_STATE_CACHE.lock().update(&path, mutate);
 }
 
-pub(crate) fn record_silent_attempt_error(version: &str, err: &str) {
-    let Some(path) = auto_update_state_path() else {
-        return;
-    };
-    let mut state = load_persisted_state_at(&path);
-    let trimmed = version.trim();
-    if state.last_version.trim() != trimmed {
-        state.last_version = trimmed.to_string();
-        state.attempts = 1;
-    }
-    state.last_attempt_at_secs = current_unix_secs();
-    state.last_error = Some(err.to_string());
-    save_persisted_state_at(&path, &state);
-}
-
-fn clear_stale_attempt_state_at(path: &Path, current_version: &str) {
-    let mut state = load_persisted_state_at(path);
+fn clear_stale_fields(state: &mut AutoUpdatePersistedState, current_version: &str) -> bool {
     if !state.last_version.is_empty() && state.last_version.trim() == current_version.trim() {
         state.last_version.clear();
         state.attempts = 0;
         state.last_attempt_at_secs = 0;
         state.last_error = None;
-        save_persisted_state_at(path, &state);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn load_auto_update_state() -> AutoUpdatePersistedState {
+    let Some(path) = auto_update_state_path() else {
+        return AutoUpdatePersistedState::default();
+    };
+    AUTO_UPDATE_STATE_CACHE.lock().load(&path)
+}
+
+pub(crate) fn record_silent_attempt_start(version: &str) {
+    update_auto_update_state(|state| {
+        let trimmed = version.trim();
+        if state.last_version.trim() != trimmed {
+            state.last_version = trimmed.to_string();
+            state.attempts = 1;
+        } else {
+            state.attempts = state.attempts.saturating_add(1);
+        }
+        state.last_attempt_at_secs = current_unix_secs();
+        state.last_error = None;
+        true
+    });
+}
+
+pub(crate) fn record_silent_attempt_error(version: &str, err: &str) {
+    update_auto_update_state(|state| {
+        let trimmed = version.trim();
+        if state.last_version.trim() != trimmed {
+            state.last_version = trimmed.to_string();
+            state.attempts = 1;
+        }
+        state.last_attempt_at_secs = current_unix_secs();
+        state.last_error = Some(err.to_string());
+        true
+    });
+}
+
+#[cfg(test)]
+fn clear_stale_attempt_state_at(path: &Path, current_version: &str) {
+    let mut state = load_persisted_state_at(path);
+    if clear_stale_fields(&mut state, current_version) {
+        let _ = save_persisted_state_at(path, &state);
     }
 }
 
 pub fn clear_stale_attempt_state_if_updated(current_version: &str) {
-    if let Some(path) = auto_update_state_path() {
-        clear_stale_attempt_state_at(&path, current_version);
-    }
+    update_auto_update_state(|state| clear_stale_fields(state, current_version));
 }
 
 pub(crate) fn set_ignored_update_version(version: Option<String>) {
-    let Some(path) = auto_update_state_path() else {
-        return;
-    };
-    let mut state = load_persisted_state_at(&path);
-    state.ignored_version = version
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    save_persisted_state_at(&path, &state);
+    update_auto_update_state(|state| {
+        let next = version
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        if state.ignored_version == next {
+            return false;
+        }
+        state.ignored_version = next;
+        true
+    });
 }
 
 pub(crate) fn can_auto_install_without_prompt() -> bool {
@@ -1747,7 +1805,11 @@ pub(crate) async fn stage_or_install_silent_update(
     );
 
     if !needs_elevation {
-        let _ = try_install_staged_silently_if_quiet().await;
+        let installed = try_install_staged_silently_if_quiet().await;
+        if !installed && has_staged_auto_installable_update() {
+            crate::module::background_update_check::BackgroundUpdateChecker::global()
+                .notify_staged_update();
+        }
     }
     Ok(UPDATE_CONTROLLER.lock().snapshot.clone())
 }
@@ -2232,6 +2294,15 @@ mod tests {
         let cleared = super::load_persisted_state_at(&path);
         assert_eq!(cleared.last_version, "");
         assert_eq!(cleared.attempts, 0);
+        // Verify in-memory cache updates on save and stays consistent without re-reading disk.
+        let mut cache = super::AutoUpdateStateCache::default();
+        let cached_before = cache.load(&path);
+        assert_eq!(cached_before.last_version, "2.4.7");
+        cache.update(&path, |s| super::clear_stale_fields(s, "2.4.7"));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cache.load(&path).last_version, "");
+        assert_eq!(cache.load(&path).attempts, 0);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

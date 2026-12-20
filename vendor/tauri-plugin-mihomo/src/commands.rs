@@ -233,7 +233,7 @@ pub(crate) async fn upgrade_geo(state: State<'_, RwLock<Mihomo>>) -> Result<()> 
 #[command]
 pub(crate) async fn ws_traffic(
     state: State<'_, RwLock<Mihomo>>,
-    on_message: Channel<serde_json::Value>,
+    on_message: Channel<String>,
 ) -> Result<ConnectionId> {
     state
         .read()
@@ -245,7 +245,7 @@ pub(crate) async fn ws_traffic(
 #[command]
 pub(crate) async fn ws_memory(
     state: State<'_, RwLock<Mihomo>>,
-    on_message: Channel<serde_json::Value>,
+    on_message: Channel<String>,
 ) -> Result<ConnectionId> {
     state
         .read()
@@ -257,7 +257,7 @@ pub(crate) async fn ws_memory(
 #[command]
 pub(crate) async fn ws_connections(
     state: State<'_, RwLock<Mihomo>>,
-    on_message: Channel<serde_json::Value>,
+    on_message: Channel<String>,
 ) -> Result<ConnectionId> {
     state
         .read()
@@ -270,7 +270,7 @@ pub(crate) async fn ws_connections(
 pub(crate) async fn ws_logs(
     state: State<'_, RwLock<Mihomo>>,
     level: LogLevel,
-    on_message: Channel<serde_json::Value>,
+    on_message: Channel<String>,
 ) -> Result<ConnectionId> {
     state
         .read()

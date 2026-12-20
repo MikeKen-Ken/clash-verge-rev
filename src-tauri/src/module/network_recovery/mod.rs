@@ -16,7 +16,9 @@ use coordinator::RecoveryGate;
 use fingerprint::NetworkFingerprint;
 
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const FALLBACK_POLL_DIVISOR: u32 = 12;
+const HEALTHY_ESCALATION_INTERVAL: Duration = Duration::from_secs(30);
+const ACTIVE_ESCALATION_WINDOW: Duration = Duration::from_secs(60);
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const NETWORK_SETTLE_DELAY: Duration = Duration::from_millis(750);
 const NETWORK_INITIAL_DELAY: Duration = Duration::from_secs(10);
 const DUPLICATE_RECOVERY_WINDOW: Duration = Duration::from_secs(12);
@@ -70,28 +72,54 @@ async fn run(mut events: mpsc::Receiver<NetworkEvent>) {
     let mut previous = capture_or_log("initial network fingerprint").await;
     let mut recovery_gate = RecoveryGate::new(DUPLICATE_RECOVERY_WINDOW);
     let mut last_sequence = 0;
-    let mut last_restart = None;
-    let mut poll = tokio::time::interval(NETWORK_POLL_INTERVAL);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    poll.tick().await;
-    let mut poll_ticks: u32 = 0;
+    let mut last_restart: Option<Instant> = None;
+    let mut active_until: Option<Instant> = None;
+    let mut last_escalation_check: Option<Instant> = None;
+    let mut last_fallback_poll = Instant::now();
     loop {
+        let now = Instant::now();
+        let escalation_active = last_sequence != 0
+            || active_until.is_some_and(|until| until > now)
+            || last_restart.is_some_and(|instant| instant.elapsed() < ACTIVE_ESCALATION_WINDOW);
+        let escalation_interval = if escalation_active {
+            NETWORK_POLL_INTERVAL
+        } else {
+            HEALTHY_ESCALATION_INTERVAL
+        };
+        let sleep_dur = if !has_route_notifications {
+            NETWORK_POLL_INTERVAL
+        } else {
+            escalation_interval
+        };
         tokio::select! {
-            _ = poll.tick() => {
-                match check_escalation(&mut last_sequence, &mut last_restart).await {
+            _ = tokio::time::sleep(sleep_dur) => {
+                let check_due = last_escalation_check
+                    .is_none_or(|instant| instant.elapsed() >= escalation_interval);
+                let action = if check_due {
+                    last_escalation_check = Some(Instant::now());
+                    check_escalation(&mut last_sequence, &mut last_restart).await
+                } else {
+                    MonitorAction::Observe
+                };
+                match action {
                     MonitorAction::Observe => {
-                        poll_ticks = poll_ticks.wrapping_add(1);
-                        if !has_route_notifications || poll_ticks % FALLBACK_POLL_DIVISOR == 0 {
+                        if !has_route_notifications
+                            || last_fallback_poll.elapsed() >= FALLBACK_POLL_INTERVAL
+                        {
+                            last_fallback_poll = Instant::now();
                             observe_network_change(&mut previous, &mut recovery_gate).await;
                         }
                     }
-                    MonitorAction::RetryLater => {}
+                    MonitorAction::RetryLater => {
+                        active_until = Some(Instant::now() + ACTIVE_ESCALATION_WINDOW);
+                    }
                     MonitorAction::Stop => return,
                 }
             }
             _ = notifications::changed() => {
                 // Bursts collapse into one pending wake; never force a reset
                 // solely because an unrelated interface generated a callback.
+                active_until = Some(Instant::now() + ACTIVE_ESCALATION_WINDOW);
                 observe_network_change(&mut previous, &mut recovery_gate).await;
             }
             event = events.recv() => {
@@ -100,6 +128,8 @@ async fn run(mut events: mpsc::Receiver<NetworkEvent>) {
                 };
                 match event {
                     NetworkEvent::Resume => {
+                        active_until = Some(Instant::now() + ACTIVE_ESCALATION_WINDOW);
+                        last_escalation_check = Some(Instant::now());
                         match check_escalation(&mut last_sequence, &mut last_restart).await {
                             MonitorAction::Observe => {
                                 recover_from_resume(&mut previous, &mut recovery_gate).await;

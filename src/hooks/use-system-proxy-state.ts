@@ -3,14 +3,14 @@ import useSWR, { mutate } from "swr";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
 
 import { useVerge } from "@/hooks/use-verge";
-import { useAppData } from "@/providers/app-data-context";
+import { useAppStaticData } from "@/providers/app-data-context";
 import { getAutotemProxy } from "@/services/cmds";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 
 // 系统代理状态检测统一逻辑
 export const useSystemProxyState = () => {
   const { verge, mutateVerge, patchVerge } = useVerge();
-  const { sysproxy } = useAppData();
+  const { sysproxy } = useAppStaticData();
   const { data: autoproxy } = useSWR("getAutotemProxy", getAutotemProxy, {
     revalidateOnFocus: true,
     revalidateOnReconnect: true,

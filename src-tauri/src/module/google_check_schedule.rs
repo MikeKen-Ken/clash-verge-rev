@@ -21,7 +21,8 @@ use crate::{
     core::{CoreManager, handle},
     enhance::google_allowlist::{
         GoogleCheckConfig, GoogleCheckDiskState, GoogleNodeAllowlist, GoogleNodeQuarantineEntry,
-        build_google_node_fingerprint, load_google_check_disk_state, save_google_check_disk_state,
+        allowlist_sets_equal, build_google_node_fingerprint, load_google_check_meta,
+        save_google_check_disk_state,
     },
     process::AsyncHandler,
     utils::{
@@ -299,14 +300,28 @@ fn build_probe_options(config: &GoogleCheckConfig) -> ProxyGoogleCheckOptions {
     }
 }
 
-fn count_unique_ok(items: &[NodeCheckItem]) -> usize {
-    let mut seen = HashSet::new();
-    for item in items {
-        if item.status == "ok" {
-            seen.insert(item.key());
+struct CheckProgress {
+    items: Vec<NodeCheckItem>,
+    unique_ok_keys: HashSet<String>,
+}
+
+impl CheckProgress {
+    fn new(items: Vec<NodeCheckItem>) -> Self {
+        let mut unique_ok_keys = HashSet::new();
+        for item in &items {
+            if item.status == "ok" {
+                unique_ok_keys.insert(item.key());
+            }
+        }
+        Self {
+            items,
+            unique_ok_keys,
         }
     }
-    seen.len()
+
+    fn unique_ok_count(&self) -> usize {
+        self.unique_ok_keys.len()
+    }
 }
 
 fn mirror_rep_to_siblings(
@@ -328,7 +343,7 @@ fn mirror_rep_to_siblings(
 }
 
 async fn run_single_round(
-    items: &Arc<Mutex<Vec<NodeCheckItem>>>,
+    progress: &Arc<Mutex<CheckProgress>>,
     siblings_by_rep: &HashMap<usize, Vec<usize>>,
     quarantine: &Arc<Mutex<HashMap<String, GoogleNodeQuarantineEntry>>>,
     survivors: &[usize],
@@ -343,7 +358,7 @@ async fn run_single_round(
     let mut handles = Vec::with_capacity(survivors.len());
     for &idx in survivors {
         let sem = sem.clone();
-        let items = items.clone();
+        let progress = progress.clone();
         let quarantine = quarantine.clone();
         let opts = probe_options.clone();
         let probes_required = config.probes_per_node;
@@ -354,11 +369,11 @@ async fn run_single_round(
                 return;
             };
             let (proxy_name, fp, key) = {
-                let guard = items.lock().await;
-                if stop_target > 0 && count_unique_ok(&guard) >= stop_target {
+                let guard = progress.lock().await;
+                if stop_target > 0 && guard.unique_ok_count() >= stop_target {
                     return;
                 }
-                let node = &guard[idx];
+                let node = &guard.items[idx];
                 if node.status != "pending" {
                     return;
                 }
@@ -368,25 +383,29 @@ async fn run_single_round(
             let dto = mihomo_ipc::get_proxy_google_check(&proxy_name, &opts).await;
             let now_ms = Utc::now().timestamp_millis();
             let mut rate_limited = false;
+            let mut q_remove: Option<String> = None;
+            let mut q_insert: Option<(String, GoogleNodeQuarantineEntry)> = None;
 
             {
-                let mut guard = items.lock().await;
+                let mut guard = progress.lock().await;
                 match dto {
                     Ok(res) => {
                         let status = res.status.as_str();
                         if status == "ok" {
-                            guard[idx].rounds_passed += 1;
-                            if guard[idx].rounds_passed >= probes_required {
-                                guard[idx].status = "ok".to_string();
-                                guard[idx].quarantine_until = None;
-                                quarantine.lock().await.remove(&key);
+                            guard.items[idx].rounds_passed += 1;
+                            if guard.items[idx].rounds_passed >= probes_required {
+                                guard.items[idx].status = "ok".to_string();
+                                guard.items[idx].quarantine_until = None;
+                                guard.unique_ok_keys.insert(key.clone());
+                                q_remove = Some(key);
                             }
                         } else if status == "cn_blocked" || status == "geo_blocked" {
-                            guard[idx].status = status.to_string();
+                            guard.items[idx].status = status.to_string();
+                            guard.unique_ok_keys.remove(&key);
                             if quarantine_days > 0 {
                                 let until = now_ms + (quarantine_days as i64) * DAY_MS;
-                                guard[idx].quarantine_until = Some(until);
-                                quarantine.lock().await.insert(
+                                guard.items[idx].quarantine_until = Some(until);
+                                q_insert = Some((
                                     key.clone(),
                                     GoogleNodeQuarantineEntry {
                                         key,
@@ -398,21 +417,21 @@ async fn run_single_round(
                                         quarantined_at: now_ms,
                                         expires_at: until,
                                     },
-                                );
+                                ));
                             }
                         } else if is_rate_limit_dto(&res) {
                             rate_limited = true;
-                            guard[idx].status = "inconclusive".to_string();
+                            guard.items[idx].status = "inconclusive".to_string();
                         } else if status == "unreachable" {
-                            guard[idx].status = "unreachable".to_string();
+                            guard.items[idx].status = "unreachable".to_string();
                         } else {
-                            guard[idx].status = "inconclusive".to_string();
+                            guard.items[idx].status = "inconclusive".to_string();
                         }
-                        guard[idx].result = Some(res);
+                        guard.items[idx].result = Some(res);
                     }
                     Err(err) => {
-                        guard[idx].status = "unreachable".to_string();
-                        guard[idx].result = Some(ProxyGoogleCheckDto {
+                        guard.items[idx].status = "unreachable".to_string();
+                        guard.items[idx].result = Some(ProxyGoogleCheckDto {
                             status: "unreachable".to_string(),
                             supported: false,
                             region: None,
@@ -424,14 +443,20 @@ async fn run_single_round(
                         });
                     }
                 }
-                let rep = guard[idx].clone();
+                let rep = guard.items[idx].clone();
                 for sib in siblings {
-                    guard[sib].status = rep.status.clone();
-                    guard[sib].rounds_passed = rep.rounds_passed;
-                    guard[sib].rounds_required = rep.rounds_required;
-                    guard[sib].quarantine_until = rep.quarantine_until;
-                    guard[sib].result = rep.result.clone();
+                    guard.items[sib].status = rep.status.clone();
+                    guard.items[sib].rounds_passed = rep.rounds_passed;
+                    guard.items[sib].rounds_required = rep.rounds_required;
+                    guard.items[sib].quarantine_until = rep.quarantine_until;
+                    guard.items[sib].result = rep.result.clone();
                 }
+            }
+
+            if let Some(rm_key) = q_remove {
+                quarantine.lock().await.remove(&rm_key);
+            } else if let Some((ins_key, entry)) = q_insert {
+                quarantine.lock().await.insert(ins_key, entry);
             }
 
             let wait_ms = if rate_limited {
@@ -515,7 +540,7 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
         .filter(|&i| items[i].status == "pending")
         .collect();
 
-    let items_arc = Arc::new(Mutex::new(items));
+    let progress_arc = Arc::new(Mutex::new(CheckProgress::new(items)));
     let quarantine_arc = Arc::new(Mutex::new(quarantine_map.clone()));
 
     let mut survivors = initial_pending;
@@ -525,13 +550,13 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
             break;
         }
         {
-            let guard = items_arc.lock().await;
-            if stop_target > 0 && count_unique_ok(&guard) >= stop_target {
+            let guard = progress_arc.lock().await;
+            if stop_target > 0 && guard.unique_ok_count() >= stop_target {
                 break;
             }
         }
         run_single_round(
-            &items_arc,
+            &progress_arc,
             &siblings_by_rep,
             &quarantine_arc,
             &survivors,
@@ -540,16 +565,16 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
             &probe_options,
         )
         .await;
-        let guard = items_arc.lock().await;
-        survivors.retain(|&idx| guard[idx].status == "pending");
+        let guard = progress_arc.lock().await;
+        survivors.retain(|&idx| guard.items[idx].status == "pending");
     }
 
     {
-        let mut guard = items_arc.lock().await;
+        let mut guard = progress_arc.lock().await;
         for &rep_idx in &all_rep_indexes {
-            if guard[rep_idx].status == "pending" || guard[rep_idx].status == "running" {
-                guard[rep_idx].status = "skipped".to_string();
-                mirror_rep_to_siblings(&mut guard, &siblings_by_rep, rep_idx);
+            if guard.items[rep_idx].status == "pending" || guard.items[rep_idx].status == "running" {
+                guard.items[rep_idx].status = "skipped".to_string();
+                mirror_rep_to_siblings(&mut guard.items, &siblings_by_rep, rep_idx);
             }
         }
     }
@@ -562,19 +587,19 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
     };
     let mut rescue_attempted = false;
     let need_rescue = {
-        let guard = items_arc.lock().await;
-        count_unique_ok(&guard) < effective_min
+        let guard = progress_arc.lock().await;
+        guard.unique_ok_count() < effective_min
     };
     if need_rescue {
         let mut quarantined_reps: Vec<(i64, usize)> = {
-            let guard = items_arc.lock().await;
+            let guard = progress_arc.lock().await;
             let qguard = quarantine_arc.lock().await;
             all_rep_indexes
                 .iter()
                 .copied()
-                .filter(|&i| guard[i].status == "quarantined")
+                .filter(|&i| guard.items[i].status == "quarantined")
                 .map(|i| {
-                    let at = qguard.get(&guard[i].key()).map(|e| e.quarantined_at).unwrap_or(0);
+                    let at = qguard.get(&guard.items[i].key()).map(|e| e.quarantined_at).unwrap_or(0);
                     (at, i)
                 })
                 .collect()
@@ -584,13 +609,13 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
             quarantined_reps.sort_by_key(|(at, _)| *at);
             let rescue_indexes: Vec<usize> = quarantined_reps.into_iter().map(|(_, i)| i).collect();
             let saved_until: HashMap<usize, Option<i64>> = {
-                let mut guard = items_arc.lock().await;
+                let mut guard = progress_arc.lock().await;
                 let mut map = HashMap::new();
                 for &idx in &rescue_indexes {
-                    map.insert(idx, guard[idx].quarantine_until);
-                    guard[idx].status = "pending".to_string();
-                    guard[idx].rounds_passed = 0;
-                    mirror_rep_to_siblings(&mut guard, &siblings_by_rep, idx);
+                    map.insert(idx, guard.items[idx].quarantine_until);
+                    guard.items[idx].status = "pending".to_string();
+                    guard.items[idx].rounds_passed = 0;
+                    mirror_rep_to_siblings(&mut guard.items, &siblings_by_rep, idx);
                 }
                 map
             };
@@ -600,13 +625,13 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
                     break;
                 }
                 {
-                    let guard = items_arc.lock().await;
-                    if count_unique_ok(&guard) >= effective_min {
+                    let guard = progress_arc.lock().await;
+                    if guard.unique_ok_count() >= effective_min {
                         break;
                     }
                 }
                 run_single_round(
-                    &items_arc,
+                    &progress_arc,
                     &siblings_by_rep,
                     &quarantine_arc,
                     &r_survivors,
@@ -615,26 +640,27 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
                     &probe_options,
                 )
                 .await;
-                let guard = items_arc.lock().await;
-                r_survivors.retain(|&idx| guard[idx].status == "pending");
+                let guard = progress_arc.lock().await;
+                r_survivors.retain(|&idx| guard.items[idx].status == "pending");
             }
-            let mut guard = items_arc.lock().await;
+            let mut guard = progress_arc.lock().await;
             for idx in rescue_indexes {
-                if guard[idx].status == "pending" || guard[idx].status == "skipped" {
-                    guard[idx].status = "quarantined".to_string();
-                    guard[idx].quarantine_until = saved_until.get(&idx).copied().flatten();
-                    mirror_rep_to_siblings(&mut guard, &siblings_by_rep, idx);
+                if guard.items[idx].status == "pending" || guard.items[idx].status == "skipped" {
+                    guard.items[idx].status = "quarantined".to_string();
+                    guard.items[idx].quarantine_until = saved_until.get(&idx).copied().flatten();
+                    mirror_rep_to_siblings(&mut guard.items, &siblings_by_rep, idx);
                 }
             }
         }
     }
 
-    let final_items = items_arc.lock().await.clone();
+    let final_items = progress_arc.lock().await.items.clone();
     quarantine_map = quarantine_arc.lock().await.clone();
     let finished_at = Utc::now().timestamp_millis();
     let ok_items: Vec<&NodeCheckItem> = final_items.iter().filter(|i| i.status == "ok").collect();
 
     let mut auto_applied = false;
+    let mut allowlist_unchanged = false;
     if config.auto_apply_on_schedule && !ok_items.is_empty() {
         let mut fps = Vec::new();
         let mut names = Vec::new();
@@ -650,13 +676,18 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
                 names.push(name.to_string());
             }
         }
-        state.allowlist = Some(GoogleNodeAllowlist {
+        let next_allowlist = GoogleNodeAllowlist {
             enabled: true,
             updated_at: finished_at,
             fingerprints: fps,
             names,
-        });
-        auto_applied = true;
+        };
+        if allowlist_sets_equal(state.allowlist.as_ref(), &next_allowlist) {
+            allowlist_unchanged = true;
+        } else {
+            state.allowlist = Some(next_allowlist);
+            auto_applied = true;
+        }
     }
 
     let report_json = serde_json::json!({
@@ -680,7 +711,12 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
     state.quarantine = quarantine_map;
     state.report = Some(report_json);
 
-    if let Err(err) = save_google_check_disk_state(&state) {
+    let save_state = state.clone();
+    let save_res = tokio::task::spawn_blocking(move || save_google_check_disk_state(&save_state))
+        .await
+        .map_err(|e| format!("save task join error: {e}"))
+        .and_then(|r| r);
+    if let Err(err) = save_res {
         anyhow::bail!("save google-region-check-state.json failed: {err}");
     }
 
@@ -709,6 +745,13 @@ async fn execute_headless_google_check(mut state: GoogleCheckDiskState) -> anyho
                 );
             }
         }
+    } else if allowlist_unchanged {
+        logging!(
+            info,
+            Type::Network,
+            "Headless Google region check allowlist unchanged ({} ok nodes); skipping core reload",
+            ok_items.len()
+        );
     } else {
         logging!(
             info,
@@ -757,7 +800,11 @@ impl GoogleCheckScheduler {
                 continue;
             }
 
-            let state = load_google_check_disk_state().unwrap_or_default();
+            let state = tokio::task::spawn_blocking(load_google_check_meta)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let config = state.config.clone().unwrap_or_default().normalized();
             let last_run_at_ms = state.last_run_at.unwrap_or(0);
             let now_ms = Utc::now().timestamp_millis();

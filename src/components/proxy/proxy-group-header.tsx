@@ -13,7 +13,7 @@ import {
   Tooltip,
   styled,
 } from "@mui/material";
-import { useEffect } from "react";
+import { memo, useEffect } from "react";
 
 import { useIconCache } from "@/hooks/use-icon-cache";
 import { useVerge } from "@/hooks/use-verge";
@@ -33,12 +33,12 @@ interface Props {
   onConfigureGroupSubscriptions?: (groupName: string) => void;
 }
 
-export const ProxyGroupHeader = ({
+export const ProxyGroupHeader = memo(function ProxyGroupHeader({
   item,
   onHeadState,
   getDisplayNowForGroup,
   onConfigureGroupSubscriptions,
-}: Props) => {
+}: Props) {
   const { group, headState } = item;
   const groupTypeLower = String(group.type ?? "").toLowerCase();
   const canConfigureGroupSubscriptions =
@@ -196,7 +196,7 @@ export const ProxyGroupHeader = ({
       </Box>
     </ListItemButton>
   );
-};
+});
 
 const StyledPrimary = styled("span")`
   font-size: 16px;

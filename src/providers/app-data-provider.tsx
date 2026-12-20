@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import {
   getBaseConfig,
@@ -52,7 +52,12 @@ import {
 } from "@/services/profile-global-update";
 import { useLoadingCache, useSetLoadingCache } from "@/services/states";
 
-import { AppDataContext, AppDataContextType } from "./app-data-context";
+import {
+  AppProxyDataContext,
+  AppStaticDataContext,
+  type AppProxyDataContextType,
+  type AppStaticDataContextType,
+} from "./app-data-context";
 
 // 全局数据提供者组件
 export const AppDataProvider = ({
@@ -116,17 +121,47 @@ export const AppDataProvider = ({
     SWR_MIHOMO,
   );
 
-  const { data: ruleProviders, mutate: refreshRuleProviders } = useSWR(
-    "getRuleProviders",
+  const [rulesEnabled, setRulesEnabled] = useState(false);
+  const [ruleProvidersEnabled, setRuleProvidersEnabled] = useState(false);
+  const rulesEnabledRef = useRef(false);
+  const ruleProvidersEnabledRef = useRef(false);
+  rulesEnabledRef.current = rulesEnabled;
+  ruleProvidersEnabledRef.current = ruleProvidersEnabled;
+
+  const enableRulesFetch = useCallback(() => {
+    setRulesEnabled(true);
+  }, []);
+  const enableRuleProvidersFetch = useCallback(() => {
+    setRuleProvidersEnabled(true);
+  }, []);
+
+  const { data: ruleProviders, mutate: mutateRuleProviders } = useSWR(
+    ruleProvidersEnabled ? "getRuleProviders" : null,
     getRuleProviders,
     SWR_MIHOMO,
   );
 
-  const { data: rulesData, mutate: refreshRules } = useSWR(
-    "getRules",
+  const { data: rulesData, mutate: mutateRules } = useSWR(
+    rulesEnabled ? "getRules" : null,
     getRules,
     SWR_MIHOMO,
   );
+
+  const refreshRuleProviders = useCallback(async () => {
+    if (!ruleProvidersEnabledRef.current) {
+      setRuleProvidersEnabled(true);
+      return getRuleProviders();
+    }
+    return mutateRuleProviders();
+  }, [mutateRuleProviders]);
+
+  const refreshRules = useCallback(async () => {
+    if (!rulesEnabledRef.current) {
+      setRulesEnabled(true);
+      return getRules();
+    }
+    return mutateRules();
+  }, [mutateRules]);
 
   const hasTriggeredStartupFallback = useRef(false);
   /** 首次加载后轮询时记录的「所有组」初始 now，用于判断核心是否已应用 profile selected 等 */
@@ -545,12 +580,16 @@ export const AppDataProvider = ({
         refreshProxyProviders().catch((error) =>
           console.warn("[DataProvider] Proxy providers refresh failed:", error),
         );
-        refreshRules().catch((error) =>
-          console.warn("[DataProvider] Rules refresh failed:", error),
-        );
-        refreshRuleProviders().catch((error) =>
-          console.warn("[DataProvider] Rule providers refresh failed:", error),
-        );
+        if (rulesEnabledRef.current) {
+          refreshRules().catch((error) =>
+            console.warn("[DataProvider] Rules refresh failed:", error),
+          );
+        }
+        if (ruleProvidersEnabledRef.current) {
+          refreshRuleProviders().catch((error) =>
+            console.warn("[DataProvider] Rule providers refresh failed:", error),
+          );
+        }
       }, 200);
     };
 
@@ -559,8 +598,7 @@ export const AppDataProvider = ({
       if (now - lastClashRefreshTime <= refreshThrottle) return;
 
       lastClashRefreshTime = now;
-      // 配置重载后需要重新触发 url-test/fallback 组的测速，以更新当前节点
-      hasTriggeredStartupFallback.current = false;
+      // 背景/白名单配置重载不重置 hasTriggeredStartupFallback，避免反复触发全组启动测速
       scheduleTimeout(async () => {
         await Promise.all([
           refreshProxy().catch((error) =>
@@ -594,9 +632,11 @@ export const AppDataProvider = ({
         refreshClashConfig().catch((error) =>
           console.warn("[DataProvider] Clash config refresh failed:", error),
         );
-        refreshRules().catch((error) =>
-          console.warn("[DataProvider] Rules refresh failed:", error),
-        );
+        if (rulesEnabledRef.current) {
+          refreshRules().catch((error) =>
+            console.warn("[DataProvider] Rules refresh failed:", error),
+          );
+        }
       }, 200);
     };
 
@@ -695,16 +735,17 @@ export const AppDataProvider = ({
     SWR_DEFAULTS,
   );
 
-  // 提供统一的刷新方法
+  // 提供统一的刷新方法（rules / ruleProviders 仅在已按需启用后随 refreshAll 刷新）
   const refreshAll = useCallback(async () => {
-    await Promise.all([
+    const tasks: Promise<unknown>[] = [
       refreshProxy(),
       refreshClashConfig(),
-      refreshRules(),
       refreshSysproxy(),
       refreshProxyProviders(),
-      refreshRuleProviders(),
-    ]);
+    ];
+    if (rulesEnabledRef.current) tasks.push(refreshRules());
+    if (ruleProvidersEnabledRef.current) tasks.push(refreshRuleProviders());
+    await Promise.all(tasks);
   }, [
     refreshProxy,
     refreshClashConfig,
@@ -714,8 +755,16 @@ export const AppDataProvider = ({
     refreshRuleProviders,
   ]);
 
-  // 聚合所有数据
-  const value = useMemo(() => {
+  const proxyValue = useMemo<AppProxyDataContextType>(
+    () => ({
+      proxies: proxiesData,
+      refreshProxy,
+    }),
+    [proxiesData, refreshProxy],
+  );
+
+  // 低频静态/配置上下文：与高频 proxiesData 解耦，避免代理更新触发跨页面重渲染
+  const staticValue = useMemo<AppStaticDataContextType>(() => {
     // 计算系统代理地址
     const calculateSystemProxyAddress = () => {
       if (!verge || !clashConfig) return "-";
@@ -749,16 +798,15 @@ export const AppDataProvider = ({
 
     return {
       // 数据
-      proxies: proxiesData,
-      clashConfig,
+      clashConfig: clashConfig as AppStaticDataContextType["clashConfig"],
       rules: rulesData?.rules || [],
       sysproxy,
       runningMode,
       uptime: 0,
 
       // 提供者数据
-      proxyProviders: proxyProviders || {},
-      ruleProviders: ruleProviders?.providers || {},
+      proxyProviders: (proxyProviders || {}) as AppStaticDataContextType["proxyProviders"],
+      ruleProviders: (ruleProviders?.providers || {}) as AppStaticDataContextType["ruleProviders"],
 
       systemProxyAddress: calculateSystemProxyAddress(),
 
@@ -770,9 +818,10 @@ export const AppDataProvider = ({
       refreshProxyProviders,
       refreshRuleProviders,
       refreshAll,
-    } as AppDataContextType;
+      enableRulesFetch,
+      enableRuleProvidersFetch,
+    };
   }, [
-    proxiesData,
     clashConfig,
     rulesData,
     sysproxy,
@@ -787,12 +836,16 @@ export const AppDataProvider = ({
     refreshProxyProviders,
     refreshRuleProviders,
     refreshAll,
+    enableRulesFetch,
+    enableRuleProvidersFetch,
   ]);
 
   return (
-    <AppDataContext value={value}>
-      <AutoDelayDetection />
-      {children}
-    </AppDataContext>
+    <AppStaticDataContext value={staticValue}>
+      <AppProxyDataContext value={proxyValue}>
+        <AutoDelayDetection />
+        {children}
+      </AppProxyDataContext>
+    </AppStaticDataContext>
   );
 };

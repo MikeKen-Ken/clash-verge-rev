@@ -19,13 +19,14 @@ fn merge_clash_for_android_mapping(config: &mut Mapping, patch_cfa: &Mapping) {
     config.insert("clash-for-android".into(), Value::from(cfa));
 }
 
-const PATCH_CONFIG_INNER: [&str; 6] = [
+const PATCH_CONFIG_INNER: [&str; 7] = [
     "allow-lan",
     "bind-address",
     "ipv6",
     "log-level",
     "unified-delay",
     "tunnels",
+    "find-process-mode",
 ];
 
 /// 与 [`PATCH_CONFIG_INNER`] 及 [`IRuntime::patch_config`] 中的 `tun` 分支一致；此类字段可走 Mihomo PATCH `/configs`，避免全量 reload。
@@ -36,6 +37,7 @@ const HOT_RELOAD_PATCH_KEYS: &[&str] = &[
     "log-level",
     "unified-delay",
     "tunnels",
+    "find-process-mode",
     "tun",
 ];
 
@@ -322,5 +324,37 @@ impl IRuntime {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_process_mode_is_hot_reload_and_persistent() {
+        let mut patch = Mapping::new();
+        patch.insert("find-process-mode".into(), Value::from("off"));
+        assert!(IRuntime::is_hot_reload_only_patch(&patch));
+
+        let mut rt = IRuntime {
+            config: Some(Mapping::new()),
+            ..Default::default()
+        };
+        rt.patch_config(&patch);
+        assert_eq!(
+            rt.config.as_ref().and_then(|c| c.get("find-process-mode")).and_then(Value::as_str),
+            Some("off")
+        );
+
+        let mut next = Mapping::new();
+        next.insert("find-process-mode".into(), Value::from("strict"));
+        IRuntime::merge_persistent_runtime_patch_from_prev(rt.config.as_ref(), &mut next);
+        assert_eq!(next.get("find-process-mode").and_then(Value::as_str), Some("off"));
+
+        let mut after_merge = Mapping::new();
+        after_merge.insert("find-process-mode".into(), Value::from("always"));
+        IRuntime::restore_runtime_patch_after_merge(rt.config.as_ref(), &mut after_merge);
+        assert_eq!(after_merge.get("find-process-mode").and_then(Value::as_str), Some("off"));
     }
 }

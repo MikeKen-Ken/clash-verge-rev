@@ -198,6 +198,28 @@ impl Mihomo {
     where
         F: Fn(serde_json::Value) -> bool + Send + 'static,
     {
+        self.connect_with_control_mapped(url, |msg| Some(serialize_ws_message(msg)), on_message)
+            .await
+    }
+
+    async fn connect_with_control_raw<F>(&self, url: String, on_message: F) -> Result<ConnectionId>
+    where
+        F: Fn(String) -> bool + Send + 'static,
+    {
+        self.connect_with_control_mapped(url, encode_ws_frame_raw, on_message)
+            .await
+    }
+
+    async fn connect_with_control_mapped<T, M, F>(
+        &self,
+        url: String,
+        map_message: M,
+        on_message: F,
+    ) -> Result<ConnectionId>
+    where
+        M: Fn(std::result::Result<Message, tokio_tungstenite::tungstenite::Error>) -> Option<T> + Send + 'static,
+        F: Fn(T) -> bool + Send + 'static,
+    {
         let id = rand::random();
         log::info!("connecting to websocket: {url}, id: {id}");
         let manager = Arc::clone(&self.connection_manager);
@@ -215,7 +237,14 @@ impl Mihomo {
                     ManagedWebSocket::new(WebSocketWriter::TcpStreamWriter(writer), cancel_tx),
                 );
 
-                tokio::spawn(drive_ws_reader(id, manager, reader, cancel_rx, on_message));
+                tokio::spawn(drive_ws_reader_with_mapper(
+                    id,
+                    manager,
+                    reader,
+                    cancel_rx,
+                    map_message,
+                    on_message,
+                ));
 
                 Ok(id)
             }
@@ -241,7 +270,14 @@ impl Mihomo {
                         ManagedWebSocket::new(WebSocketWriter::SocketStreamWriter(writer), cancel_tx),
                     );
 
-                    tokio::spawn(drive_ws_reader(id, manager, reader, cancel_rx, on_message));
+                    tokio::spawn(drive_ws_reader_with_mapper(
+                        id,
+                        manager,
+                        reader,
+                        cancel_rx,
+                        map_message,
+                        on_message,
+                    ));
                     Ok(id)
                 } else {
                     log::error!("missing socket path parameter");
@@ -333,10 +369,10 @@ impl Mihomo {
 
     pub(crate) async fn ws_traffic_until_closed<F>(&self, on_message: F) -> Result<ConnectionId>
     where
-        F: Fn(serde_json::Value) -> bool + Send + 'static,
+        F: Fn(String) -> bool + Send + 'static,
     {
         let ws_url = self.get_websocket_url("/traffic")?;
-        self.connect_with_control(ws_url, on_message).await
+        self.connect_with_control_raw(ws_url, on_message).await
     }
 
     /// WebSocket: Mihomo 内存使用数据
@@ -351,10 +387,10 @@ impl Mihomo {
 
     pub(crate) async fn ws_memory_until_closed<F>(&self, on_message: F) -> Result<ConnectionId>
     where
-        F: Fn(serde_json::Value) -> bool + Send + 'static,
+        F: Fn(String) -> bool + Send + 'static,
     {
         let ws_url = self.get_websocket_url("/memory")?;
-        self.connect_with_control(ws_url, on_message).await
+        self.connect_with_control_raw(ws_url, on_message).await
     }
 
     /// WebSocket: Mihomo 连接信息数据
@@ -369,10 +405,10 @@ impl Mihomo {
 
     pub(crate) async fn ws_connections_until_closed<F>(&self, on_message: F) -> Result<ConnectionId>
     where
-        F: Fn(serde_json::Value) -> bool + Send + 'static,
+        F: Fn(String) -> bool + Send + 'static,
     {
         let ws_url = self.get_websocket_url("/connections")?;
-        self.connect_with_control(ws_url, on_message).await
+        self.connect_with_control_raw(ws_url, on_message).await
     }
 
     /// WebSocket: Mihomo 日志数据
@@ -387,10 +423,10 @@ impl Mihomo {
 
     pub(crate) async fn ws_logs_until_closed<F>(&self, level: LogLevel, on_message: F) -> Result<ConnectionId>
     where
-        F: Fn(serde_json::Value) -> bool + Send + 'static,
+        F: Fn(String) -> bool + Send + 'static,
     {
         let ws_url = self.get_logs_ws_url(level)?;
-        self.connect_with_control(ws_url, on_message).await
+        self.connect_with_control_raw(ws_url, on_message).await
     }
 
     fn get_logs_ws_url(&self, level: LogLevel) -> Result<String> {
@@ -947,16 +983,80 @@ fn serialize_ws_message<E: Into<Error>>(message: std::result::Result<Message, E>
     }
 }
 
+/// 避免 `serde_json::to_value(WebSocketMessage::Text(...))` 二次 DOM 构造与双重转义：
+/// 文本帧直接以原始 `String` 传输（仅在首字节为 `\0` 时加 `\0T` 转义），控制帧以 `\0` 前缀区分。
+fn encode_ws_frame_raw<E: Into<Error>>(message: std::result::Result<Message, E>) -> Option<String> {
+    match message {
+        Ok(Message::Text(t)) => {
+            if t.as_str().starts_with('\0') {
+                Some(format!("\0T{t}"))
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Ok(Message::Binary(t)) => serde_json::to_string(&t.to_vec()).ok().map(|s| format!("\0B{s}")),
+        Ok(Message::Ping(t)) => serde_json::to_string(&t.to_vec()).ok().map(|s| format!("\0P{s}")),
+        Ok(Message::Pong(t)) => serde_json::to_string(&t.to_vec()).ok().map(|s| format!("\0O{s}")),
+        Ok(Message::Close(t)) => {
+            let payload = t.map(|v| CloseFrame {
+                code: v.code.into(),
+                reason: v.reason.to_string(),
+            });
+            Some(match payload {
+                Some(frame) => serde_json::to_string(&frame)
+                    .map(|s| format!("\0C{s}"))
+                    .unwrap_or_else(|_| "\0C".to_string()),
+                None => "\0C".to_string(),
+            })
+        }
+        Ok(Message::Frame(_)) => None,
+        Err(e) => {
+            let err = e.into();
+            log::error!("websocket error: {err}");
+            let s = err.to_string();
+            Some(if s.starts_with('\0') {
+                format!("\0T{s}")
+            } else {
+                s
+            })
+        }
+    }
+}
+
 pub(crate) async fn drive_ws_reader<S, E, F>(
     id: ConnectionId,
     manager: Arc<ConnectionManager>,
-    mut reader: S,
-    mut cancel_rx: oneshot::Receiver<()>,
+    reader: S,
+    cancel_rx: oneshot::Receiver<()>,
     on_message: F,
 ) where
     S: futures_util::Stream<Item = std::result::Result<Message, E>> + Unpin,
     E: Into<Error>,
     F: Fn(serde_json::Value) -> bool,
+{
+    drive_ws_reader_with_mapper(
+        id,
+        manager,
+        reader,
+        cancel_rx,
+        |message| Some(serialize_ws_message(message)),
+        on_message,
+    )
+    .await;
+}
+
+pub(crate) async fn drive_ws_reader_with_mapper<S, E, T, M, F>(
+    id: ConnectionId,
+    manager: Arc<ConnectionManager>,
+    mut reader: S,
+    mut cancel_rx: oneshot::Receiver<()>,
+    map_message: M,
+    on_message: F,
+) where
+    S: futures_util::Stream<Item = std::result::Result<Message, E>> + Unpin,
+    E: Into<Error>,
+    M: Fn(std::result::Result<Message, E>) -> Option<T>,
+    F: Fn(T) -> bool,
 {
     loop {
         let next_item = tokio::select! {
@@ -978,8 +1078,9 @@ pub(crate) async fn drive_ws_reader<S, E, F>(
             log::debug!("connection [{id}] closed or errored");
             manager.0.write().await.remove(&id);
         }
-        let response = serialize_ws_message(message);
-        if !on_message(response) {
+        if let Some(response) = map_message(message)
+            && !on_message(response)
+        {
             manager.0.write().await.remove(&id);
             break;
         }

@@ -56,13 +56,18 @@ const processNameToPathCache = new Map<string, string>();
  */
 export const registerProcessPath = (processName: string, processPath: string) => {
   if (processName && processPath) {
+    const key = processName.toLowerCase();
     // 使用进程名（不区分大小写）作为 key，并以 LRU 限制总条目数
     lruSet(
       processNameToPathCache,
-      processName.toLowerCase(),
+      key,
       processPath,
       MAX_PROCESS_PATH_CACHE_ENTRIES,
     );
+    // 若先前在日志页早于连接页查询导致负缓存为 null，路径补齐后立即清除以便重试命中真实图标
+    if (iconByNameCache.has(key) && iconByNameCache.get(key) === null) {
+      iconByNameCache.delete(key);
+    }
   }
 };
 
@@ -79,14 +84,12 @@ export const getProcessPathByName = (processName: string): string | undefined =>
  * Uses caching to avoid repeated requests
  */
 export const useProcessIcon = () => {
-  const [, forceUpdate] = useState({});
-
   const getIcon = useCallback(async (processPath: string | undefined): Promise<string | null> => {
     if (!processPath) return null;
 
-    // 检查缓存
+    // 检查缓存（刷新 LRU 热序）
     if (iconCache.has(processPath)) {
-      return iconCache.get(processPath) ?? null;
+      return lruGet(iconCache, processPath) ?? null;
     }
 
     // 检查是否已有请求在进行中
@@ -120,7 +123,7 @@ const cachedIcon = (
   key: string | undefined,
 ): string | null => {
   if (!key || !cache.has(key)) return null;
-  return cache.get(key) ?? null;
+  return lruGet(cache, key) ?? null;
 };
 
 /**
@@ -143,7 +146,7 @@ const useTrackedIcon = (
   useEffect(() => {
     if (!cacheKey || !requestKey) return;
     if (cache.has(cacheKey)) {
-      setIcon(cache.get(cacheKey) ?? null);
+      setIcon(lruGet(cache, cacheKey) ?? null);
       return;
     }
 
@@ -196,18 +199,19 @@ export const useProcessIconSync = (processPath: string | undefined) => {
  */
 export const useProcessIconByNameSync = (processName: string | undefined) => {
   const key = processName?.toLowerCase();
-  const load = useCallback(() => {
-    const knownPath = key ? processNameToPathCache.get(key) : undefined;
-    return knownPath
-      ? invoke<string | null>("get_process_icon", { processPath: knownPath })
-      : invoke<string | null>("get_process_icon_by_name", { processName });
-  }, [key, processName]);
-  return useTrackedIcon(
-    iconByNameCache,
-    key,
-    key ? `name:${key}` : undefined,
-    load,
+  const knownPath = key ? lruGet(processNameToPathCache, key) : undefined;
+  // 已知可执行路径时复用 iconCache 与 pendingRequests，避免双份 base64 存储和双发 IPC
+  const activeCache = knownPath ? iconCache : iconByNameCache;
+  const activeKey = knownPath ?? key;
+  const activeRequestKey = knownPath ?? (key ? `name:${key}` : undefined);
+  const load = useCallback(
+    () =>
+      knownPath
+        ? invoke<string | null>("get_process_icon", { processPath: knownPath })
+        : invoke<string | null>("get_process_icon_by_name", { processName }),
+    [knownPath, processName],
   );
+  return useTrackedIcon(activeCache, activeKey, activeRequestKey, load);
 };
 
 /**

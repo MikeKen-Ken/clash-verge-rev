@@ -15,6 +15,7 @@ import {
   buildGoogleNodeAllowlistFromNodes,
   buildGoogleNodeFingerprint,
   loadGoogleNodeAllowlist,
+  GoogleNodeAllowlist,
   normalizeGoogleNodeAllowlist,
   saveGoogleNodeAllowlist,
   setGoogleNodeAllowlistChangeListener,
@@ -1088,6 +1089,28 @@ function isRateLimitResult(result: ProxyGoogleCheckResult): boolean {
   );
 }
 
+function sameStringSet(a: string[], b: string[]): boolean {
+  const setA = new Set(a.map((s) => s.trim()).filter(Boolean));
+  const setB = new Set(b.map((s) => s.trim()).filter(Boolean));
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
+}
+
+function isSameGoogleNodeAllowlist(
+  prev: GoogleNodeAllowlist | null,
+  next: GoogleNodeAllowlist,
+): boolean {
+  if (!prev) return false;
+  return (
+    prev.enabled === next.enabled &&
+    sameStringSet(prev.fingerprints, next.fingerprints) &&
+    sameStringSet(prev.names, next.names)
+  );
+}
+
 export async function runGoogleRegionCheck(
   options: RunGoogleRegionCheckOptions = {},
 ): Promise<GoogleCheckReport> {
@@ -1636,10 +1659,14 @@ export async function runGoogleRegionCheck(
       if (options.autoApply) {
         const okNodes = report.nodes.filter((n) => n.status === "ok");
         if (okNodes.length > 0) {
-          saveGoogleNodeAllowlist(buildGoogleNodeAllowlistFromNodes(okNodes));
-          await (options.applyMergedProfileFn ?? generateMergedProfile)();
-          if (activeAbortController === controller) {
-            report.autoApplied = true;
+          const prevAllowlist = loadGoogleNodeAllowlist();
+          const nextAllowlist = buildGoogleNodeAllowlistFromNodes(okNodes);
+          if (!isSameGoogleNodeAllowlist(prevAllowlist, nextAllowlist)) {
+            saveGoogleNodeAllowlist(nextAllowlist);
+            await (options.applyMergedProfileFn ?? generateMergedProfile)();
+            if (activeAbortController === controller) {
+              report.autoApplied = true;
+            }
           }
         } else if (triggeredBy === "manual") {
           showNotice.error("本次未检测到通过的节点，已保留原有 Google 组白名单");

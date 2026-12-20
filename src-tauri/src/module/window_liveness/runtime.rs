@@ -18,6 +18,7 @@ use crate::{
 
 const HARD_RESTART_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const HIDDEN_UI_PROBE_INTERVAL_MS: u64 = 15 * 1000;
 #[cfg(windows)]
 const UI_PROBE_TIMEOUT_MS: u32 = 2_000;
 
@@ -46,9 +47,24 @@ static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_WALL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SUPPRESS_LOG_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_HIDDEN_STUCK_LOG_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_UI_PROBE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static RELAUNCH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static WAKE_SEQ: Mutex<u64> = Mutex::new(0);
+static WAKE_CV: parking_lot::Condvar = parking_lot::Condvar::new();
 #[cfg(windows)]
 static MAIN_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn notify_watcher() {
+    let mut seq = WAKE_SEQ.lock();
+    *seq = seq.wrapping_add(1);
+    WAKE_CV.notify_all();
+}
+
+fn watcher_is_idle() -> bool {
+    handle::Handle::global().is_exiting()
+        || (!RESUME_PENDING.load(Ordering::Acquire)
+            && (lightweight::is_in_lightweight_mode() || !window_exists()))
+}
 
 fn should_log_throttled(last: &AtomicU64, now_ms: u64) -> bool {
     let prev = last.load(Ordering::Acquire);
@@ -67,8 +83,33 @@ pub fn start() {
     std::thread::Builder::new()
         .name("window-liveness".into())
         .spawn(|| {
+            let mut seen_seq = *WAKE_SEQ.lock();
             loop {
-                std::thread::sleep(WATCH_INTERVAL);
+                if watcher_is_idle() {
+                    let mut seq = WAKE_SEQ.lock();
+                    while *seq == seen_seq && watcher_is_idle() {
+                        WAKE_CV.wait(&mut seq);
+                    }
+                    seen_seq = *seq;
+                    drop(seq);
+                    // Avoid treating long lightweight/idle sleep as a system suspend gap.
+                    LAST_TICK_MS.store(monotonic_ms(), Ordering::Release);
+                    LAST_WALL_MS.store(wall_ms(), Ordering::Release);
+                    if handle::Handle::global().is_exiting() {
+                        continue;
+                    }
+                    if RESUME_PENDING.load(Ordering::Acquire) {
+                        tick();
+                    }
+                    continue;
+                }
+                {
+                    let mut seq = WAKE_SEQ.lock();
+                    if *seq == seen_seq {
+                        WAKE_CV.wait_for(&mut seq, WATCH_INTERVAL);
+                    }
+                    seen_seq = *seq;
+                }
                 tick();
             }
         })
@@ -100,7 +141,9 @@ fn note_system_resume(now_ms: u64) {
 }
 
 pub fn note_window_shown() {
+    LAST_UI_PROBE_MS.store(u64::MAX, Ordering::Release);
     STATE.lock().note_show(monotonic_ms());
+    notify_watcher();
 }
 
 #[cfg(windows)]
@@ -108,15 +151,22 @@ pub fn note_window_created(window: &tauri::WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
         MAIN_WINDOW_HWND.store(hwnd.0 as isize, Ordering::Release);
     }
+    LAST_UI_PROBE_MS.store(u64::MAX, Ordering::Release);
+    notify_watcher();
 }
 
 #[cfg(not(windows))]
-pub const fn note_window_created(_window: &tauri::WebviewWindow) {}
+pub fn note_window_created(_window: &tauri::WebviewWindow) {
+    LAST_UI_PROBE_MS.store(u64::MAX, Ordering::Release);
+    notify_watcher();
+}
 
 pub fn note_window_destroyed() {
     #[cfg(windows)]
     MAIN_WINDOW_HWND.store(0, Ordering::Release);
+    LAST_UI_PROBE_MS.store(u64::MAX, Ordering::Release);
     STATE.lock().note_window_destroyed();
+    notify_watcher();
 }
 
 pub fn should_yield_to_next_instance() -> bool {
@@ -174,11 +224,19 @@ fn tick() {
         exiting: false,
     };
     let skip_ui_probe = STATE.lock().ui_probe_paused();
+    let probe_due = if gate.window_on_screen {
+        true
+    } else {
+        let last_probe = LAST_UI_PROBE_MS.load(Ordering::Acquire);
+        last_probe == u64::MAX || now_ms.saturating_sub(last_probe) >= HIDDEN_UI_PROBE_INTERVAL_MS
+    };
     if gate.window_exists
         && !gate.lightweight
         && !skip_ui_probe
+        && probe_due
         && let Some(responsive) = ui_thread_responsive()
     {
+        LAST_UI_PROBE_MS.store(now_ms, Ordering::Release);
         if handle::Handle::global().is_exiting() {
             return;
         }
@@ -576,6 +634,7 @@ fn register_resume_notifications() {
         const PBT_APMRESUMEAUTOMATIC: u32 = 18;
         if kind == PBT_APMRESUMESUSPEND || kind == PBT_APMRESUMEAUTOMATIC {
             RESUME_PENDING.store(true, Ordering::Release);
+            notify_watcher();
         }
         0
     }
@@ -645,7 +704,13 @@ fn session_interactive() -> bool {
             return false;
         }
         let end = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
-        String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("Default")
+        const DEFAULT_DESKTOP: &[u8] = b"Default";
+        let slice = &name[..end];
+        slice.len() == DEFAULT_DESKTOP.len()
+            && slice
+                .iter()
+                .zip(DEFAULT_DESKTOP.iter())
+                .all(|(&unit, &expected)| unit <= 0x7f && (unit as u8).eq_ignore_ascii_case(&expected))
     }
 }
 

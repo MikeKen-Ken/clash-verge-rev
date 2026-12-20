@@ -184,6 +184,7 @@ impl WebDavClient {
         self.config.store(None);
         self.clients.store(Arc::new(HashMap::new()));
         self.strict_clients.store(Arc::new(HashMap::new()));
+        crate::cmd::runtime_yaml_publish::clear_webdav_upload_cache();
     }
 
     pub async fn upload(&self, file_path: PathBuf, file_name: String) -> Result<(), Error> {

@@ -30,7 +30,10 @@ import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
 import { useUpdate } from "@/hooks/use-update";
 import { useVerge } from "@/hooks/use-verge";
 import { useVisibility } from "@/hooks/use-visibility";
-import { useAppData } from "@/providers/app-data-context";
+import {
+  useAppProxies,
+  useAppStaticData,
+} from "@/providers/app-data-context";
 import { dispatchOpenUpdateDialog } from "@/services/auto-update-policy";
 import {
   patchClashMode,
@@ -90,8 +93,11 @@ const ProxyPage = () => {
 
   const location = useLocation();
 
-  const { clashConfig, refreshClashConfig, refreshProxy, proxies: proxiesData } =
-    useAppData();
+  const { proxies: proxiesData, refreshProxy } = useAppProxies();
+  const { clashConfig, refreshClashConfig, enableRuleProvidersFetch } =
+    useAppStaticData();
+  const isProxiesRoute = location.pathname === "/proxies";
+  const isDelayCheckingRef = useRef(false);
   const { verge, patchVerge, mutateVerge } = useVerge();
   const { clash, mutateClash } = useClash();
   const {
@@ -205,16 +211,19 @@ const ProxyPage = () => {
     }
   }, [clashConfig?.mode, refreshClashConfig]);
 
-  // 默认开启自动刷新，并固定 5 秒刷新一次（不再支持动态配置）
+  // 默认开启自动刷新，仅在窗口可见且处于 /proxies 路由时每 5 秒刷新一次；批量测速期间暂停轮询
   useEffect(() => {
-    if (!visible) {
+    const isActive = visible && isProxiesRoute;
+    if (!isActive) {
       wasVisibleRef.current = false;
       return;
     }
 
+    enableRuleProvidersFetch();
+
     let inFlight = false;
     const runRefresh = () => {
-      if (inFlight) return;
+      if (inFlight || isDelayCheckingRef.current) return;
       inFlight = true;
       void refreshProxy()
         .catch(() => {})
@@ -237,7 +246,7 @@ const ProxyPage = () => {
         autoRefreshTimerRef.current = null;
       }
     };
-  }, [refreshProxy, visible]);
+  }, [enableRuleProvidersFetch, isProxiesRoute, refreshProxy, visible]);
 
   const strictRoute = clash?.tun?.["strict-route"] ?? true;
   const proxyAdsBlockEnabled = clash?.["proxy-ads-block"] ?? true;
@@ -245,12 +254,6 @@ const ProxyPage = () => {
   const handleRefreshProxy = useLockFn(async () => {
     await refreshProxy();
   });
-
-  // 每次切回/打开该页面时，立即刷新一次，避免进入界面未及时更新数据
-  useEffect(() => {
-    if (location.pathname !== "/proxies") return;
-    void handleRefreshProxy();
-  }, [location.pathname, handleRefreshProxy]);
 
   const handleFlushFakeIp = useLockFn(async () => {
     // flushFakeIp：整表清空 Fake-IP，并清 DNS 应答缓存；flushDNS：再清 DNS 并重置 DoH/DoT 连接
@@ -565,6 +568,9 @@ const ProxyPage = () => {
         showProxyDetail={showProxyDetail}
         onRegisterCheckAll={(runner) => {
           checkAllDelayRunnerRef.current = runner;
+        }}
+        onDelayCheckingChange={(checking) => {
+          isDelayCheckingRef.current = checking;
         }}
         onActiveSelectionChange={setSiteTestSelection}
       />

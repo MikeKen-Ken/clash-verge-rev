@@ -28,7 +28,7 @@ import {
   useRuleProviderUrls,
   useRulesetOrderFromRules,
 } from "@/hooks/use-rule-provider-urls";
-import { useAppData } from "@/providers/app-data-context";
+import { useAppStaticData } from "@/providers/app-data-context";
 import { openWebUrl } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 
@@ -74,8 +74,17 @@ const TypeBox = styled(Box)<{ component?: React.ElementType }>(({ theme }) => ({
 export const ProviderButton = () => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const { ruleProviders, refreshRules, refreshRuleProviders } = useAppData();
+  const {
+    ruleProviders,
+    refreshRules,
+    refreshRuleProviders,
+    enableRuleProvidersFetch,
+  } = useAppStaticData();
   const [updating, setUpdating] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    enableRuleProvidersFetch();
+  }, [enableRuleProvidersFetch]);
 
   // 检查是否有提供者
   const hasProviders = Object.keys(ruleProviders || {}).length > 0;

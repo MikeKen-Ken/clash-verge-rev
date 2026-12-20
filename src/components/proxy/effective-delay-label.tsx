@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -24,7 +24,11 @@ function formatCostFactorText(costFactor: number): string {
   return `${rounded}x`;
 }
 
-export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
+export const EffectiveDelayLabel = memo(function EffectiveDelayLabel({
+  proxyName,
+  groupName,
+  selected,
+}: Props) {
   const { t } = useTranslation();
   const [badgeMode, setBadgeMode] = useState<ProxyBadgeDisplayMode>(() =>
     getProxyBadgeMode(),
@@ -32,13 +36,20 @@ export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
   const [scoreInfo, setScoreInfo] = useState(() =>
     effectiveScoreFor(proxyName, groupName),
   );
+  const prevKeyRef = useRef({ proxyName, groupName });
 
   useEffect(() => {
     const refreshStats = () => {
       setScoreInfo(effectiveScoreFor(proxyName, groupName));
     };
     const refreshMode = () => setBadgeMode(getProxyBadgeMode());
-    refreshStats();
+    if (
+      prevKeyRef.current.proxyName !== proxyName ||
+      prevKeyRef.current.groupName !== groupName
+    ) {
+      prevKeyRef.current = { proxyName, groupName };
+      refreshStats();
+    }
     const unsubStats = subscribeConnectivityStats(refreshStats);
     const unsubPricing = subscribeProxyPricing(refreshStats);
     const unsubMode = subscribeProxyBadgeMode(refreshMode);
@@ -114,4 +125,4 @@ export function EffectiveDelayLabel({ proxyName, groupName, selected }: Props) {
       })}
     </Box>
   );
-}
+});

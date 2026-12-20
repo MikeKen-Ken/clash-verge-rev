@@ -403,17 +403,51 @@ export type Message =
 export class MihomoWebSocket {
   id: number;
   private readonly listeners: Set<(arg: Message) => void>;
-  private readonly channel?: Channel<Message>;
+  private readonly channel?: Channel<string | Message>;
   private static instances = new Set<MihomoWebSocket>();
 
   constructor(
     id: number,
     listeners: Set<(arg: Message) => void>,
-    channel?: Channel<Message>,
+    channel?: Channel<string | Message>,
   ) {
     this.id = id;
     this.listeners = listeners;
     this.channel = channel;
+  }
+
+  private static decodeRawMessage(raw: string | Message): Message | null {
+    if (typeof raw !== "string") {
+      return raw;
+    }
+    if (raw.charCodeAt(0) !== 0) {
+      return { type: "Text", data: raw };
+    }
+    const kind = raw.charAt(1);
+    const body = raw.slice(2);
+    if (kind === "T") {
+      return { type: "Text", data: body };
+    }
+    try {
+      if (kind === "C") {
+        return {
+          type: "Close",
+          data: body ? (JSON.parse(body) as CloseFrame) : null,
+        };
+      }
+      if (kind === "B") {
+        return { type: "Binary", data: JSON.parse(body) as number[] };
+      }
+      if (kind === "P") {
+        return { type: "Ping", data: JSON.parse(body) as number[] };
+      }
+      if (kind === "O") {
+        return { type: "Pong", data: JSON.parse(body) as number[] };
+      }
+    } catch {
+      return kind === "C" ? { type: "Close", data: null } : null;
+    }
+    return null;
   }
 
   private static async connectChannel(
@@ -421,8 +455,10 @@ export class MihomoWebSocket {
     args: Record<string, unknown> = {},
   ): Promise<MihomoWebSocket> {
     const listeners: Set<(arg: Message) => void> = new Set();
-    const onMessage = new Channel<Message>();
-    onMessage.onmessage = (message: Message): void => {
+    const onMessage = new Channel<string | Message>();
+    onMessage.onmessage = (raw: string | Message): void => {
+      const message = MihomoWebSocket.decodeRawMessage(raw);
+      if (!message) return;
       listeners.forEach((l) => {
         l(message);
       });

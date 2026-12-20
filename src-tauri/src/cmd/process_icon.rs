@@ -1,14 +1,151 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use smartstring::alias::String as SmartString;
+use tokio::sync::watch;
 
 use super::{CmdResult, StringifyErr as _};
 use crate::utils::dirs;
 
 const ICON_PX: u32 = 20;
+const MAX_MEM_CACHE_ENTRIES: usize = 512;
+const ICON_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+const PROC_PATH_POSITIVE_TTL: Duration = Duration::from_secs(60);
+const PROC_PATH_NEGATIVE_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+struct CachedIconEntry {
+    icon: Option<SmartString>,
+    expires_at: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct CachedProcPathEntry {
+    path: Option<std::string::String>,
+    expires_at: Instant,
+}
+
+static ICON_MEM_CACHE: LazyLock<Mutex<HashMap<std::string::String, CachedIconEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROC_NAME_PATH_CACHE: LazyLock<Mutex<HashMap<std::string::String, CachedProcPathEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ICON_INFLIGHT: LazyLock<Mutex<HashMap<std::string::String, watch::Receiver<Option<Option<SmartString>>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROC_INFLIGHT: LazyLock<
+    Mutex<HashMap<std::string::String, watch::Receiver<Option<Option<std::string::String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct InflightGuard<'a, T> {
+    map: &'a Mutex<HashMap<std::string::String, watch::Receiver<Option<Option<T>>>>>,
+    key: std::string::String,
+    tx: Option<watch::Sender<Option<Option<T>>>>,
+}
+
+impl<T: Clone> InflightGuard<'_, T> {
+    fn finish(&mut self, value: Option<T>) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(value));
+        }
+    }
+}
+
+impl<T> Drop for InflightGuard<'_, T> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(None);
+        }
+        if let Ok(mut inflight) = self.map.lock() {
+            inflight.remove(&self.key);
+        }
+    }
+}
+
+fn normalize_path_key(path: &str) -> std::string::String {
+    if cfg!(target_os = "windows") {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
+/// 跨 Rust 版本稳定的 64 位 FNV-1a 哈希，避免 DefaultHasher 升级导致磁盘缓存键漂移。
+fn path_cache_key(path: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in normalize_path_key(path).as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn get_mem_icon(key: &str) -> Option<Option<SmartString>> {
+    let now = Instant::now();
+    let mut cache = ICON_MEM_CACHE.lock().ok()?;
+    let entry = cache.get(key)?;
+    if entry.expires_at.is_some_and(|exp| now >= exp) {
+        cache.remove(key);
+        return None;
+    }
+    Some(entry.icon.clone())
+}
+
+fn put_mem_icon(key: std::string::String, icon: Option<SmartString>) {
+    let expires_at = if icon.is_none() {
+        Some(Instant::now() + ICON_NEGATIVE_TTL)
+    } else {
+        None
+    };
+    if let Ok(mut cache) = ICON_MEM_CACHE.lock() {
+        if cache.len() >= MAX_MEM_CACHE_ENTRIES {
+            let now = Instant::now();
+            cache.retain(|_, v| v.expires_at.is_none_or(|exp| now < exp));
+            if cache.len() >= MAX_MEM_CACHE_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(key, CachedIconEntry { icon, expires_at });
+    }
+}
+
+fn get_mem_proc_path(key: &str) -> Option<Option<std::string::String>> {
+    let now = Instant::now();
+    let mut cache = PROC_NAME_PATH_CACHE.lock().ok()?;
+    let entry = cache.get(key)?;
+    if now >= entry.expires_at {
+        cache.remove(key);
+        return None;
+    }
+    Some(entry.path.clone())
+}
+
+fn put_mem_proc_path(key: std::string::String, path: Option<std::string::String>) {
+    let ttl = if path.is_some() {
+        PROC_PATH_POSITIVE_TTL
+    } else {
+        PROC_PATH_NEGATIVE_TTL
+    };
+    if let Ok(mut cache) = PROC_NAME_PATH_CACHE.lock() {
+        if cache.len() >= MAX_MEM_CACHE_ENTRIES {
+            let now = Instant::now();
+            cache.retain(|_, v| now < v.expires_at);
+            if cache.len() >= MAX_MEM_CACHE_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(
+            key,
+            CachedProcPathEntry {
+                path,
+                expires_at: Instant::now() + ttl,
+            },
+        );
+    }
+}
 
 /// Temp、安装器和更新目录里的同名 exe 通常不是用户看到的那个程序。
 #[cfg(any(windows, test))]
@@ -35,19 +172,62 @@ fn choose_best_path(paths: impl IntoIterator<Item = (std::string::String, usize)
     best_stable.or(best_any).map(|(path, _)| path)
 }
 
-fn path_cache_key(path: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn encode_png(png: &[u8]) -> SmartString {
     let encoded = base64::engine::general_purpose::STANDARD.encode(png);
     format!("data:image/png;base64,{encoded}").into()
 }
 
 pub async fn load_process_icon(process_path: &str) -> CmdResult<Option<SmartString>> {
-    if process_path.is_empty() || !Path::new(process_path).exists() {
+    if process_path.is_empty() {
+        return Ok(None);
+    }
+    let key = normalize_path_key(process_path);
+    if let Some(hit) = get_mem_icon(&key) {
+        return Ok(hit);
+    }
+
+    let (mut rx, tx_opt) = {
+        let mut inflight = ICON_INFLIGHT
+            .lock()
+            .map_err(|_| SmartString::from("icon inflight lock poisoned"))?;
+        if let Some(existing) = inflight.get(&key) {
+            (existing.clone(), None)
+        } else {
+            let (tx, rx) = watch::channel(None);
+            inflight.insert(key.clone(), rx.clone());
+            (rx, Some(tx))
+        }
+    };
+
+    if let Some(tx) = tx_opt {
+        let mut guard = InflightGuard {
+            map: &ICON_INFLIGHT,
+            key: key.clone(),
+            tx: Some(tx),
+        };
+        let owned_path = process_path.to_owned();
+        let result = fetch_process_icon_uncached(&owned_path).await;
+        if let Ok(ref icon) = result {
+            put_mem_icon(key.clone(), icon.clone());
+            guard.finish(icon.clone());
+        } else {
+            guard.finish(None);
+        }
+        return result;
+    }
+
+    loop {
+        if let Some(done) = rx.borrow().clone() {
+            return Ok(done);
+        }
+        if rx.changed().await.is_err() {
+            return Ok(get_mem_icon(&key).flatten());
+        }
+    }
+}
+
+async fn fetch_process_icon_uncached(process_path: &str) -> CmdResult<Option<SmartString>> {
+    if !tokio::fs::try_exists(process_path).await.unwrap_or(false) {
         return Ok(None);
     }
     let cache_path = icon_cache_file(process_path).await?;
@@ -61,7 +241,7 @@ pub async fn load_process_icon(process_path: &str) -> CmdResult<Option<SmartStri
         .stringify_err()?;
     match png {
         Some(bytes) => {
-            let _ = tokio::fs::write(&cache_path, &bytes).await;
+            write_cache_atomic(&cache_path, &bytes).await;
             Ok(Some(encode_png(&bytes)))
         }
         None => Ok(None),
@@ -72,13 +252,57 @@ pub async fn load_process_icon_by_name(process_name: &str) -> CmdResult<Option<S
     if process_name.is_empty() {
         return Ok(None);
     }
-    let owned = process_name.to_owned();
-    let resolved = tokio::task::spawn_blocking(move || resolve_process_path(&owned))
-        .await
-        .stringify_err()?;
+    let key = process_name.to_ascii_lowercase();
+    let resolved = if let Some(hit) = get_mem_proc_path(&key) {
+        hit
+    } else {
+        resolve_process_path_singleflight(&key, process_name).await?
+    };
     match resolved {
         Some(path) => load_process_icon(&path).await,
         None => Ok(None),
+    }
+}
+
+async fn resolve_process_path_singleflight(
+    key: &str,
+    process_name: &str,
+) -> CmdResult<Option<std::string::String>> {
+    let (mut rx, tx_opt) = {
+        let mut inflight = PROC_INFLIGHT
+            .lock()
+            .map_err(|_| SmartString::from("process inflight lock poisoned"))?;
+        if let Some(existing) = inflight.get(key) {
+            (existing.clone(), None)
+        } else {
+            let (tx, rx) = watch::channel(None);
+            inflight.insert(key.to_owned(), rx.clone());
+            (rx, Some(tx))
+        }
+    };
+
+    if let Some(tx) = tx_opt {
+        let mut guard = InflightGuard {
+            map: &PROC_INFLIGHT,
+            key: key.to_owned(),
+            tx: Some(tx),
+        };
+        let owned = process_name.to_owned();
+        let res = tokio::task::spawn_blocking(move || resolve_process_path(&owned))
+            .await
+            .stringify_err()?;
+        put_mem_proc_path(key.to_owned(), res.clone());
+        guard.finish(res.clone());
+        return Ok(res);
+    }
+
+    loop {
+        if let Some(done) = rx.borrow().clone() {
+            return Ok(done);
+        }
+        if rx.changed().await.is_err() {
+            return Ok(get_mem_proc_path(key).flatten());
+        }
     }
 }
 
@@ -87,10 +311,26 @@ async fn icon_cache_file(process_path: &str) -> CmdResult<std::path::PathBuf> {
         .stringify_err()?
         .join("icons")
         .join("process_cache_v2");
-    if !dir.exists() {
-        let _ = tokio::fs::create_dir_all(&dir).await;
-    }
+    let _ = tokio::fs::create_dir_all(&dir).await;
     Ok(dir.join(format!("{:x}.png", path_cache_key(process_path))))
+}
+
+async fn write_cache_atomic(cache_path: &Path, bytes: &[u8]) {
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        cache_path.file_name().and_then(|n| n.to_str()).unwrap_or("icon"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = cache_path.with_file_name(tmp_name);
+    if tokio::fs::write(&tmp_path, bytes).await.is_ok() {
+        if tokio::fs::rename(&tmp_path, cache_path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+        }
+    } else {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+    }
 }
 
 async fn read_cached_icon(cache_path: &Path) -> Option<SmartString> {
@@ -122,9 +362,9 @@ fn resolve_process_path(process_name: &str) -> Option<std::string::String> {
             let _ = CloseHandle(snapshot);
             return None;
         }
+        let target_u16: Vec<u16> = target.encode_utf16().collect();
         loop {
-            let exe_name = wide_cstr(&entry.szExeFile);
-            if exe_name.to_lowercase() == target
+            if wide_cstr_eq_ignore_ascii_case(&entry.szExeFile, &target_u16)
                 && let Some(path) = process_image_path(entry.th32ProcessID)
             {
                 *counts.entry(path).or_insert(0) += 1;
@@ -263,7 +503,7 @@ fn render_icon(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<V
         let _ = SelectObject(hdc, old);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(hdc);
-        png_from_rgba(&rgba, width as u32, height as u32)
+        png_from_rgba(rgba, width as u32, height as u32)
     }
 }
 
@@ -375,14 +615,26 @@ fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(target_os = "windows")]
-fn png_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+fn png_from_rgba(rgba: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> {
     use std::io::Cursor;
 
-    let image = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
     let resized = image::imageops::resize(&image, ICON_PX, ICON_PX, image::imageops::FilterType::Lanczos3);
     let mut png = Cursor::new(Vec::new());
     resized.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(png.into_inner())
+}
+
+#[cfg(target_os = "windows")]
+fn wide_cstr_eq_ignore_ascii_case(buf: &[u16], target_lower: &[u16]) -> bool {
+    let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+    if end != target_lower.len() {
+        return false;
+    }
+    buf[..end].iter().zip(target_lower.iter()).all(|(&a, &b)| {
+        let al = if a < 128 { (a as u8).to_ascii_lowercase() as u16 } else { a };
+        al == b
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -400,6 +652,7 @@ fn release_icon_bitmaps(icon_info: &windows::Win32::UI::WindowsAndMessaging::ICO
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 fn wide_cstr(buf: &[u16]) -> std::string::String {
     let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
     std::string::String::from_utf16_lossy(&buf[..end])
@@ -436,5 +689,26 @@ mod tests {
             (r"C:\Program Files\B\Weixin.exe".to_owned(), 4),
         ]);
         assert_eq!(chosen.as_deref(), Some(r"C:\Program Files\B\Weixin.exe"));
+    }
+
+    #[test]
+    fn path_cache_key_is_deterministic_fnv1a() {
+        let k1 = super::path_cache_key(r"C:\Program Files\App\App.exe");
+        let k2 = super::path_cache_key(r"C:\Program Files\App\App.exe");
+        assert_eq!(k1, k2);
+        if cfg!(target_os = "windows") {
+            assert_eq!(k1, super::path_cache_key(r"c:\program files\app\app.exe"));
+        }
+    }
+
+    #[test]
+    fn mem_caches_support_negative_entries() {
+        let icon_key = "__test_missing_icon_path__".to_owned();
+        super::put_mem_icon(icon_key.clone(), None);
+        assert_eq!(super::get_mem_icon(&icon_key), Some(None));
+
+        let proc_key = "__test_missing_proc__.exe".to_owned();
+        super::put_mem_proc_path(proc_key.clone(), None);
+        assert_eq!(super::get_mem_proc_path(&proc_key), Some(None));
     }
 }

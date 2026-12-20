@@ -16,7 +16,7 @@ import {
   useTheme,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
-import { useCallback, useEffect, useReducer } from "react";
+import { memo, useCallback, useEffect, useReducer } from "react";
 
 import { BaseLoading } from "@/components/base";
 import { EffectiveDelayLabel } from "@/components/proxy/effective-delay-label";
@@ -66,7 +66,7 @@ const TypeBox = styled("span")(() => ({
   lineHeight: 1.25,
 }));
 
-export const ProxyItem = (props: Props) => {
+export const ProxyItem = memo(function ProxyItem(props: Props) {
   const {
     group,
     proxy,
@@ -343,4 +343,4 @@ export const ProxyItem = (props: Props) => {
       </ListItemButton>
     </ListItem>
   );
-};
+});

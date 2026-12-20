@@ -1,4 +1,4 @@
-import { createContext, use } from "react";
+import { createContext, use, useMemo } from "react";
 import {
   BaseConfig,
   ProxyProvider,
@@ -6,8 +6,12 @@ import {
   RuleProvider,
 } from "tauri-plugin-mihomo-api";
 
-export interface AppDataContextType {
+export interface AppProxyDataContextType {
   proxies: any;
+  refreshProxy: () => Promise<any>;
+}
+
+export interface AppStaticDataContextType {
   clashConfig: BaseConfig;
   rules: Rule[];
   sysproxy: any;
@@ -24,6 +28,12 @@ export interface AppDataContextType {
   refreshProxyProviders: () => Promise<any>;
   refreshRuleProviders: () => Promise<any>;
   refreshAll: () => Promise<any>;
+  enableRulesFetch: () => void;
+  enableRuleProvidersFetch: () => void;
+}
+
+export interface AppDataContextType extends AppStaticDataContextType {
+  proxies: any;
 }
 
 export interface ConnectionWithSpeed extends IConnectionsItem {
@@ -38,14 +48,42 @@ export interface ConnectionSpeedData {
   timestamp: number;
 }
 
+export const AppProxyDataContext =
+  createContext<AppProxyDataContextType | null>(null);
+export const AppStaticDataContext =
+  createContext<AppStaticDataContextType | null>(null);
 export const AppDataContext = createContext<AppDataContextType | null>(null);
 
-export const useAppData = () => {
-  const context = use(AppDataContext);
-
+export const useAppProxies = () => {
+  const context = use(AppProxyDataContext);
   if (!context) {
+    throw new Error("useAppProxies must be used within AppDataProvider");
+  }
+  return context;
+};
+
+export const useAppStaticData = () => {
+  const context = use(AppStaticDataContext);
+  if (!context) {
+    throw new Error("useAppStaticData must be used within AppDataProvider");
+  }
+  return context;
+};
+
+export const useAppData = (): AppDataContextType => {
+  const proxyCtx = use(AppProxyDataContext);
+  const staticCtx = use(AppStaticDataContext);
+
+  if (!proxyCtx || !staticCtx) {
     throw new Error("useAppData must be used within AppDataProvider");
   }
 
-  return context;
+  return useMemo(
+    () => ({
+      ...staticCtx,
+      proxies: proxyCtx.proxies,
+      refreshProxy: proxyCtx.refreshProxy,
+    }),
+    [proxyCtx.proxies, proxyCtx.refreshProxy, staticCtx],
+  );
 };

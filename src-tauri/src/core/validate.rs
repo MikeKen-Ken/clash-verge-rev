@@ -131,15 +131,30 @@ impl CoreConfigValidator {
 
         logging!(debug, Type::Validate, "验证脚本文件: {}", path);
 
-        // 使用boa引擎进行基本语法检查
-        use boa_engine::{Context, Source};
+        // 使用boa引擎进行基本语法检查（置于 spawn_blocking 避免阻塞 Tokio worker）
+        let content_for_check = content;
+        let path_owned = path.to_owned();
+        let eval_result = tokio::task::spawn_blocking(move || {
+            use boa_engine::{Context, Source};
 
-        let mut context = Context::default();
-        let result = context.eval(Source::from_bytes(&content));
+            let mut context = Context::default();
+            let result = context.eval(Source::from_bytes(&content_for_check));
+            (result.map(|_| ()).map_err(|e| e.to_string()), content_for_check)
+        })
+        .await;
+
+        let (result, content) = match eval_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                let error_msg = format!("Script validation task failed: {err}").into();
+                logging!(warn, Type::Validate, "脚本验证任务异常 ({}): {}", path_owned, err);
+                return Ok((false, error_msg));
+            }
+        };
 
         match result {
-            Ok(_) => {
-                logging!(debug, Type::Validate, "脚本语法验证通过: {}", path);
+            Ok(()) => {
+                logging!(debug, Type::Validate, "脚本语法验证通过: {}", path_owned);
 
                 // 检查脚本是否包含main函数
                 if !content.contains("function main")
@@ -147,7 +162,7 @@ impl CoreConfigValidator {
                     && !content.contains("let main")
                 {
                     let error_msg = "Script must contain a main function";
-                    logging!(warn, Type::Validate, "脚本缺少main函数: {}", path);
+                    logging!(warn, Type::Validate, "脚本缺少main函数: {}", path_owned);
                     //handle::Handle::notice_message("config_validate::script_missing_main", error_msg);
                     return Ok((false, error_msg.into()));
                 }
@@ -274,14 +289,20 @@ impl CoreConfigValidator {
         }
     }
 
-    /// 验证运行时配置
-    pub async fn validate_config(&self) -> Result<(bool, String)> {
+    /// 验证已序列化的运行时配置（与 Run 写盘复用同一份 YAML 字节）
+    pub async fn validate_config_with_bytes(&self, bytes: &[u8]) -> Result<(bool, String)> {
         let _guard = self.lock.lock().await;
         logging!(info, Type::Validate, "生成临时配置文件用于验证");
 
-        let config_path = Config::generate_file(ConfigType::Check).await?;
+        let config_path = Config::write_config_bytes(ConfigType::Check, bytes).await?;
         let config_path = dirs::path_to_str(&config_path)?;
         Self::validate_config_internal(config_path).await
+    }
+
+    /// 验证运行时配置
+    pub async fn validate_config(&self) -> Result<(bool, String)> {
+        let yaml = Config::serialize_runtime_yaml().await?;
+        self.validate_config_with_bytes(yaml.as_bytes()).await
     }
 }
 

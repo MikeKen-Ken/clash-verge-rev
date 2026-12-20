@@ -27,6 +27,8 @@
             "closeConnection": "Close Connection",
             "closeNonDirect": "Close non-DIRECT connections",
             "temporaryRules": "Temporary rules {{count}}",
+            "processLookupOn": "Process lookup: On",
+            "processLookupOff": "Process lookup: Off",
             "deviceView": "Device view {{count}}",
             "mergeByDomain": "Merge by domain",
             "cancelMergeByDomain": "Cancel merge"
