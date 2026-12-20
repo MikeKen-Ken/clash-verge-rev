@@ -202,7 +202,7 @@ export declare class MihomoWebSocket {
     private readonly listeners;
     private readonly channel?;
     private static instances;
-    constructor(id: number, listeners: Set<(arg: Message) => void>, channel?: Channel<string | Message>);
+    constructor(id: number, listeners: Set<(arg: Message) => void>, channel?: Channel<Message> | Channel<string | Message>);
     /**
      * 创建一个新的 WebSocket 连接，用于 Mihomo 的流量监控
      * @returns WebSocket 实例

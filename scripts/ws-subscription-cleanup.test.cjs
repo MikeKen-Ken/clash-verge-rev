@@ -269,6 +269,7 @@ test("useConnectionData cleanup releases pendingRaw even while handler closure i
         flushConnectionPersist: async () => {},
         getClosedConnectionsFromStorage: async () => [],
         getConnectionSnapshot: async () => null,
+        readConnectionStorageState: async () => ({ snapshot: null, closedConnections: [] }),
         setClosedConnectionsInStorage: async () => {},
         setConnectionSnapshot: () => {},
       },

@@ -403,13 +403,13 @@ export type Message =
 export class MihomoWebSocket {
   id: number;
   private readonly listeners: Set<(arg: Message) => void>;
-  private readonly channel?: Channel<string | Message>;
+  private readonly channel?: Channel<Message> | Channel<string | Message>;
   private static instances = new Set<MihomoWebSocket>();
 
   constructor(
     id: number,
     listeners: Set<(arg: Message) => void>,
-    channel?: Channel<string | Message>,
+    channel?: Channel<Message> | Channel<string | Message>,
   ) {
     this.id = id;
     this.listeners = listeners;
