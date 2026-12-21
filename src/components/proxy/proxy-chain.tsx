@@ -40,6 +40,10 @@ import { selectNodeForGroup } from "@/services/proxy-select-node";
 import { markManualProxySelectionStarted } from "@/hooks/use-fallback-switch-notify";
 import { useAppData } from "@/providers/app-data-context";
 import { updateProxyChainConfigInRuntime } from "@/services/cmds";
+import {
+  closeConnectionsByChainTargets,
+  closeConnectionsExcludingDirectWithFallback,
+} from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
 
 interface ProxyChainItem {
@@ -305,7 +309,31 @@ export const ProxyChain = ({
         localStorage.removeItem("proxy-chain-exit-node");
         localStorage.removeItem("proxy-chain-items");
 
-        await closeAllConnections();
+        const chainTargets = [
+          targetGroup,
+          ...proxyChain.map((item) => item.name),
+        ].filter(
+          (name): name is string =>
+            typeof name === "string" && name.trim().length > 0,
+        );
+
+        if (chainTargets.length > 0) {
+          try {
+            await closeConnectionsByChainTargets(chainTargets);
+          } catch (error) {
+            console.warn(
+              "[ProxyChain] Failed to close chain connections by ID, falling back:",
+              error,
+            );
+            await closeConnectionsExcludingDirectWithFallback(
+              closeAllConnections,
+            );
+          }
+        } else {
+          await closeConnectionsExcludingDirectWithFallback(
+            closeAllConnections,
+          );
+        }
         await refreshProxy();
 
         onUpdateChain([]);

@@ -6,6 +6,7 @@ import { useVerge } from "@/hooks/use-verge";
 import { useAppStaticData } from "@/providers/app-data-context";
 import { getAutotemProxy } from "@/services/cmds";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
+import { closeConnectionsExcludingDirectWithFallback } from "@/utils/close-connections";
 
 // 系统代理状态检测统一逻辑
 export const useSystemProxyState = () => {
@@ -60,7 +61,7 @@ export const useSystemProxyState = () => {
         markProxyModeChanged();
       }
       if (!enabled && verge?.auto_close_connection) {
-        await closeAllConnections();
+        await closeConnectionsExcludingDirectWithFallback(closeAllConnections);
       }
       await patchVerge({ enable_system_proxy: enabled });
       await updateProxyStatus(enabled);

@@ -124,7 +124,8 @@ export const GOOGLE_AUTO_CHECK_POLL_INTERVAL_MS = 5 * 60 * 1000;
 export const GOOGLE_AUTO_CHECK_FAILURE_BACKOFF_MS = 30 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_PACING_MS = 250;
+export const DEFAULT_PACING_MS = 250;
+export const ANTI_IP_HOP_PACING_MS = 1200;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 3000;
 const PUBLISH_THROTTLE_MS = 150;
 
@@ -155,6 +156,132 @@ export const DEFAULT_GOOGLE_CHECK_CONFIG: GoogleCheckConfig = {
   targetCleanCount: 0,
   minCleanNodes: 10,
 };
+
+export type GoogleCheckPresetId =
+  | "google_default"
+  | "google_anti_hk"
+  | "ai_lightweight";
+
+export interface GoogleCheckPreset {
+  id: GoogleCheckPresetId;
+  label: string;
+  description: string;
+  patch: Pick<
+    GoogleCheckConfig,
+    "url" | "fallbackUrl" | "crosscheckUrl" | "regionRegex" | "blockKeywords"
+  >;
+}
+
+/**
+ * 纯净探测预设（仅写入现有 GoogleCheckConfig 13 个持久化字段，严格兼容 Rust serde 结构）。
+ *
+ * 与 Go `/google-check` 路由判定逻辑兼容性核验：
+ * - `google_default`: Gemini 主测 + Play 回退 + YouTube 交叉校验（内核原生支持）。
+ * - `google_anti_hk`: Google Search 反 HK/CN 主测，配合 `regionRegex` 让 `classifyFallbackResponse`
+ *   能解析 Gemini 回退页的 ISO-3 地区码（避免回退落入 Play 解析器导致误判 `inconclusive`），
+ *   并用 `blockKeywords` 拦截 `www.google.cn` / `www.google.com.hk` 重定向。
+ *   注：Go `classifyFallbackResponse` 命中自定义 `regionRegex` 时会提前返回，不会额外校验 Gemini 的
+ *   `45631641=false` 标记。
+ * - `ai_lightweight`: 选用 `https://chatgpt.com/cdn-cgi/trace` + `(?:^|\n)loc=([A-Z]{2})`（Go RE2 与
+ *   JS RegExp 双端兼容），返回 HTTP 200 与 `loc=XX` 地区码，避免普通 OpenAI 200/401 页因缺少地区标记被误判
+ *   `inconclusive`；回退 Play 防偶发波动；交叉校验指向 `https://gemini.google.com/?hl=en`（内核交叉校验
+ *   阶段仅拦截 `www.google.cn` 与 YT 地区字段，不误报 `inconclusive`/`geo_blocked`，亦不替代 Gemini 地区解析）。
+ */
+export const GOOGLE_CHECK_PRESETS: readonly GoogleCheckPreset[] = [
+  {
+    id: "google_default",
+    label: "Google 全家桶",
+    description: "Gemini + Play + YouTube（默认）",
+    patch: {
+      url: "https://gemini.google.com/?hl=en",
+      fallbackUrl: "https://play.google.com/store/games",
+      crosscheckUrl: "https://www.youtube.com/premium",
+      regionRegex: "",
+      blockKeywords: "",
+    },
+  },
+  {
+    id: "google_anti_hk",
+    label: "反送中增强",
+    description: "Google Search 反 HK + Gemini + YouTube",
+    patch: {
+      url: "https://www.google.com/search?q=test&hl=en&gl=us",
+      fallbackUrl: "https://gemini.google.com/?hl=en",
+      crosscheckUrl: "https://www.youtube.com/premium",
+      regionRegex: ',2,1,200,"([A-Z]{3})"',
+      blockKeywords: "www.google.cn,www.google.com.hk",
+    },
+  },
+  {
+    id: "ai_lightweight",
+    label: "AI 轻量守护",
+    description: "OpenAI 200 轻量探测（trace）+ Gemini 交叉核验",
+    patch: {
+      url: "https://chatgpt.com/cdn-cgi/trace",
+      fallbackUrl: "https://play.google.com/store/games",
+      crosscheckUrl: "https://gemini.google.com/?hl=en",
+      regionRegex: "(?:^|\\n)loc=([A-Z]{2})",
+      blockKeywords: "",
+    },
+  },
+] as const;
+
+export const ANTI_IP_HOP_GUARD_PROFILE = {
+  concurrency: 2,
+  probesPerNode: 2,
+  autoCheckIntervalHours: 12,
+} as const satisfies Pick<
+  GoogleCheckConfig,
+  "concurrency" | "probesPerNode" | "autoCheckIntervalHours"
+>;
+
+export function detectGoogleCheckPresetId(
+  config: Partial<GoogleCheckConfig> | null | undefined,
+): GoogleCheckPresetId | null {
+  const normalized = normalizeGoogleCheckConfig(config);
+  for (const preset of GOOGLE_CHECK_PRESETS) {
+    const p = preset.patch;
+    if (
+      normalized.url === p.url &&
+      normalized.fallbackUrl === p.fallbackUrl &&
+      normalized.crosscheckUrl === p.crosscheckUrl &&
+      normalized.regionRegex === p.regionRegex &&
+      normalized.blockKeywords === p.blockKeywords
+    ) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
+export function applyAntiIpHopPacing(
+  config: GoogleCheckConfig,
+): GoogleCheckConfig {
+  return normalizeGoogleCheckConfig({
+    ...config,
+    ...ANTI_IP_HOP_GUARD_PROFILE,
+  });
+}
+
+export function isAntiIpHopPacingActive(
+  config: Partial<GoogleCheckConfig> | null | undefined,
+): boolean {
+  const normalized = normalizeGoogleCheckConfig(config);
+  return (
+    normalized.concurrency <= ANTI_IP_HOP_GUARD_PROFILE.concurrency &&
+    normalized.probesPerNode <= ANTI_IP_HOP_GUARD_PROFILE.probesPerNode &&
+    normalized.autoCheckIntervalHours >=
+      ANTI_IP_HOP_GUARD_PROFILE.autoCheckIntervalHours
+  );
+}
+
+export function computeEffectivePacingMs(
+  config: Partial<GoogleCheckConfig> | null | undefined,
+): number {
+  return isAntiIpHopPacingActive(config)
+    ? ANTI_IP_HOP_PACING_MS
+    : DEFAULT_PACING_MS;
+}
 
 const INFO_NODE_RE =
   /剩余流量|套餐到期|到期时间|过期时间|距离下次重置|重置流量|更新订阅|最新官网|官方网站|防失联|网址发布|traffic|expire/i;
@@ -1135,7 +1262,10 @@ export async function runGoogleRegionCheck(
   const quarantineDays = effectiveConfig.quarantineDays;
   const targetCleanCount = effectiveConfig.targetCleanCount;
   const minCleanNodes = effectiveConfig.minCleanNodes;
-  const pacingMs = Math.max(0, options.pacingMs ?? DEFAULT_PACING_MS);
+  const pacingMs = Math.max(
+    0,
+    options.pacingMs ?? computeEffectivePacingMs(effectiveConfig),
+  );
   const rateLimitBackoffMs = Math.max(
     0,
     options.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS,

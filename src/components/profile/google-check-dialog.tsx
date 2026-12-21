@@ -43,13 +43,22 @@ import {
   saveGoogleNodeAllowlist,
 } from "@/services/google-node-allowlist";
 import {
+  ANTI_IP_HOP_GUARD_PROFILE,
+  ANTI_IP_HOP_PACING_MS,
+  applyAntiIpHopPacing,
   buildNodeKey,
   cancelGoogleRegionCheck,
   clearGoogleNodeQuarantine,
+  computeEffectivePacingMs,
   DEFAULT_GOOGLE_CHECK_CONFIG,
+  DEFAULT_PACING_MS,
+  detectGoogleCheckPresetId,
   getGoogleCheckReport,
   getRecommendedSelectedNodeKeys,
+  GOOGLE_CHECK_PRESETS,
   type GoogleCheckConfig,
+  type GoogleCheckPreset,
+  isAntiIpHopPacingActive,
   loadGoogleCheckConfig,
   loadGoogleCheckLastRunAt,
   MAX_GLOBAL_CONCURRENCY,
@@ -543,6 +552,46 @@ const GoogleCheckDialogBody = ({
     return true;
   };
 
+  const activePresetId = useMemo(
+    () => detectGoogleCheckPresetId(configDraft),
+    [configDraft],
+  );
+  const activePreset = useMemo(
+    () => GOOGLE_CHECK_PRESETS.find((p) => p.id === activePresetId) ?? null,
+    [activePresetId],
+  );
+  const antiIpHopActive = useMemo(
+    () => isAntiIpHopPacingActive(configDraft),
+    [configDraft],
+  );
+  const effectivePacingMs = useMemo(
+    () => computeEffectivePacingMs(configDraft),
+    [configDraft],
+  );
+
+  const handleApplyPreset = (preset: GoogleCheckPreset) => {
+    setConfigDraft((prev) => ({
+      ...prev,
+      ...preset.patch,
+    }));
+    setConfigError(null);
+  };
+
+  const handleToggleAntiIpHopPacing = () => {
+    setConfigDraft((prev) =>
+      antiIpHopActive
+        ? {
+            ...prev,
+            concurrency: DEFAULT_GOOGLE_CHECK_CONFIG.concurrency,
+            probesPerNode: DEFAULT_GOOGLE_CHECK_CONFIG.probesPerNode,
+            autoCheckIntervalHours:
+              DEFAULT_GOOGLE_CHECK_CONFIG.autoCheckIntervalHours,
+          }
+        : applyAntiIpHopPacing(prev),
+    );
+    setConfigError(null);
+  };
+
   const handleResetConfig = () => {
     const defaults = resetGoogleCheckConfig();
     setConfigDraft(defaults);
@@ -690,6 +739,107 @@ const GoogleCheckDialogBody = ({
             )}
 
             <Stack spacing={1.25}>
+              <Box>
+                <Stack
+                  direction="row"
+                  spacing={0.75}
+                  alignItems="center"
+                  flexWrap="wrap"
+                  useFlexGap
+                  sx={{ mb: 0.5 }}
+                >
+                  <Typography variant="caption" color="text.secondary">
+                    探测预设：
+                  </Typography>
+                  {GOOGLE_CHECK_PRESETS.map((preset) => {
+                    const selected = activePresetId === preset.id;
+                    return (
+                      <Chip
+                        key={preset.id}
+                        size="small"
+                        clickable
+                        label={preset.label}
+                        color={selected ? "primary" : "default"}
+                        variant={selected ? "filled" : "outlined"}
+                        onClick={() => handleApplyPreset(preset)}
+                      />
+                    );
+                  })}
+                  {activePresetId === null && (
+                    <Chip
+                      size="small"
+                      label="自定义"
+                      color="default"
+                      variant="outlined"
+                    />
+                  )}
+                </Stack>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  display="block"
+                >
+                  {activePreset
+                    ? activePreset.description
+                    : "当前为自定义探测 URL 或匹配规则"}
+                </Typography>
+              </Box>
+
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1}
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                justifyContent="space-between"
+                sx={{
+                  px: 1.25,
+                  py: 0.75,
+                  border: 1,
+                  borderColor: antiIpHopActive ? "success.main" : "divider",
+                  borderRadius: 1,
+                  bgcolor: "background.paper",
+                }}
+              >
+                <Box>
+                  <Stack
+                    direction="row"
+                    spacing={0.75}
+                    alignItems="center"
+                    flexWrap="wrap"
+                    useFlexGap
+                  >
+                    <Typography variant="body2" fontWeight={500}>
+                      防跳 IP 降频保护
+                    </Typography>
+                    <Chip
+                      size="small"
+                      color={antiIpHopActive ? "success" : "default"}
+                      variant={antiIpHopActive ? "filled" : "outlined"}
+                      label={antiIpHopActive ? "已启用" : "未启用"}
+                    />
+                  </Stack>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                  >
+                    {antiIpHopActive
+                      ? `低频保守模式：并发 ≤${ANTI_IP_HOP_GUARD_PROFILE.concurrency}、每节点 ≤${ANTI_IP_HOP_GUARD_PROFILE.probesPerNode} 轮、间隔 ≥${ANTI_IP_HOP_GUARD_PROFILE.autoCheckIntervalHours}h、探测间距 ${effectivePacingMs}ms（适合合租 / 随身 Wi-Fi / 高风控 IP）`
+                      : `标准节奏（探测间距 ${DEFAULT_PACING_MS}ms）；启用后切换为并发 ${ANTI_IP_HOP_GUARD_PROFILE.concurrency}、${ANTI_IP_HOP_GUARD_PROFILE.probesPerNode} 轮、${ANTI_IP_HOP_GUARD_PROFILE.autoCheckIntervalHours}h 间隔、${ANTI_IP_HOP_PACING_MS}ms 间距`}
+                  </Typography>
+                </Box>
+                <Button
+                  size="small"
+                  variant={antiIpHopActive ? "outlined" : "contained"}
+                  color={antiIpHopActive ? "inherit" : "success"}
+                  onClick={handleToggleAntiIpHopPacing}
+                  sx={{ flexShrink: 0 }}
+                >
+                  {antiIpHopActive ? "恢复标准节奏" : "一键降频保护"}
+                </Button>
+              </Stack>
+
+              <Divider />
+
               <Stack
                 direction={{ xs: "column", sm: "row" }}
                 spacing={1.25}

@@ -1353,3 +1353,222 @@ test("onlyRetestFailedOrUntested re-probes previous ok nodes when probesPerNode 
   assert.equal(retestReport.nodes[0].roundsPassed, 5);
   assert.equal(retestReport.nodes[0].roundsRequired, 5);
 });
+
+function snakeToCamel(name) {
+  return name.replace(/_([a-z])/g, (_, ch) => ch.toUpperCase());
+}
+
+test("GOOGLE_CHECK_PRESETS round-trip through detectGoogleCheckPresetId and pass URL/regex constraints", () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const ids = Array.from(checkMod.GOOGLE_CHECK_PRESETS, (p) => p.id);
+  assert.deepEqual(ids, ["google_default", "google_anti_hk", "ai_lightweight"]);
+
+  for (const preset of checkMod.GOOGLE_CHECK_PRESETS) {
+    const saved = checkMod.saveGoogleCheckConfig(preset.patch);
+    assert.equal(checkMod.detectGoogleCheckPresetId(saved), preset.id);
+    assert.equal(
+      checkMod.detectGoogleCheckPresetId({
+        ...saved,
+        url: `  ${saved.url}  `,
+        fallbackUrl: `  ${saved.fallbackUrl}  `,
+        crosscheckUrl: `  ${saved.crosscheckUrl}  `,
+        regionRegex: `  ${saved.regionRegex}  `,
+        blockKeywords: `  ${saved.blockKeywords}  `,
+      }),
+      preset.id,
+    );
+
+    for (const urlField of ["url", "fallbackUrl", "crosscheckUrl"]) {
+      const value = preset.patch[urlField];
+      if (!value) continue;
+      const parsed = new URL(value);
+      assert.ok(parsed.protocol === "http:" || parsed.protocol === "https:");
+      assert.ok(parsed.host.length > 0);
+    }
+
+    if (preset.patch.regionRegex) {
+      assert.ok(preset.patch.regionRegex.length <= 256);
+      const re = new RegExp(preset.patch.regionRegex);
+      // Verify at least 1 capture group exists for Go /google-check parseGoogleProbeSpec.
+      const captureProbe = new RegExp(`${re.source}|`);
+      assert.ok(captureProbe.exec("").length >= 2);
+    }
+  }
+
+  const antiHk = checkMod.GOOGLE_CHECK_PRESETS.find(
+    (p) => p.id === "google_anti_hk",
+  );
+  assert.equal(
+    antiHk.patch.url,
+    "https://www.google.com/search?q=test&hl=en&gl=us",
+  );
+  assert.equal(antiHk.patch.fallbackUrl, "https://gemini.google.com/?hl=en");
+  assert.equal(antiHk.patch.crosscheckUrl, "https://www.youtube.com/premium");
+  const geminiMatch = new RegExp(antiHk.patch.regionRegex).exec(
+    '[null,2,1,200,"USA"]',
+  );
+  assert.equal(geminiMatch?.[1], "USA");
+
+  const aiLight = checkMod.GOOGLE_CHECK_PRESETS.find(
+    (p) => p.id === "ai_lightweight",
+  );
+  const traceMatchStart = new RegExp(aiLight.patch.regionRegex).exec(
+    "loc=JP\ntls=TLSv1.3",
+  );
+  const traceMatchMid = new RegExp(aiLight.patch.regionRegex).exec(
+    "fl=123\nh=chatgpt.com\nloc=US\r\ntls=TLSv1.3",
+  );
+  assert.equal(traceMatchStart?.[1], "JP");
+  assert.equal(traceMatchMid?.[1], "US");
+
+  assert.equal(
+    checkMod.detectGoogleCheckPresetId({
+      ...checkMod.DEFAULT_GOOGLE_CHECK_CONFIG,
+      url: "https://custom.example.com/check",
+    }),
+    null,
+  );
+});
+
+test("anti-IP-hop pacing profile switches cleanly, handles boundary normalization, and drives runtime pacingMs", async () => {
+  const { checkMod } = loadGoogleRegionModules();
+  const def = checkMod.DEFAULT_GOOGLE_CHECK_CONFIG;
+
+  assert.equal(checkMod.isAntiIpHopPacingActive(def), false);
+  assert.equal(
+    checkMod.computeEffectivePacingMs(def),
+    checkMod.DEFAULT_PACING_MS,
+  );
+
+  const guarded = checkMod.applyAntiIpHopPacing(def);
+  assert.equal(guarded.concurrency, 2);
+  assert.equal(guarded.probesPerNode, 2);
+  assert.equal(guarded.autoCheckIntervalHours, 12);
+  assert.equal(guarded.url, def.url);
+  assert.equal(guarded.fallbackUrl, def.fallbackUrl);
+  assert.equal(guarded.crosscheckUrl, def.crosscheckUrl);
+  assert.equal(checkMod.isAntiIpHopPacingActive(guarded), true);
+  assert.ok(checkMod.computeEffectivePacingMs(guarded) >= 1000);
+  assert.equal(
+    checkMod.computeEffectivePacingMs(guarded),
+    checkMod.ANTI_IP_HOP_PACING_MS,
+  );
+
+  // Stricter boundary values remain active; loosening any single field deactivates.
+  assert.equal(
+    checkMod.isAntiIpHopPacingActive({
+      concurrency: 0,
+      probesPerNode: 0,
+      autoCheckIntervalHours: 500,
+    }),
+    true,
+  );
+  assert.equal(
+    checkMod.isAntiIpHopPacingActive({ ...guarded, concurrency: 3 }),
+    false,
+  );
+  assert.equal(
+    checkMod.isAntiIpHopPacingActive({ ...guarded, probesPerNode: 3 }),
+    false,
+  );
+  assert.equal(
+    checkMod.isAntiIpHopPacingActive({
+      ...guarded,
+      autoCheckIntervalHours: 11,
+    }),
+    false,
+  );
+  assert.equal(
+    checkMod.computeEffectivePacingMs({ ...guarded, concurrency: 3 }),
+    checkMod.DEFAULT_PACING_MS,
+  );
+
+  // Verify runGoogleRegionCheck applies computeEffectivePacingMs when pacingMs is omitted.
+  const timestamps = [];
+  const runtimeCfg = {
+    ...guarded,
+    concurrency: 1,
+    probesPerNode: 1,
+    targetCleanCount: 0,
+    minCleanNodes: 1,
+  };
+  await checkMod.runGoogleRegionCheck({
+    config: runtimeCfg,
+    candidates: [
+      {
+        proxyName: "🇯🇵 SubA 01",
+        fingerprint: "ss|192.0.2.71:443",
+        flag: "🇯🇵",
+        subscriptionUid: "sub_a",
+        subscriptionName: "SubA",
+      },
+      {
+        proxyName: "🇺🇸 SubA 02",
+        fingerprint: "ss|192.0.2.72:443",
+        flag: "🇺🇸",
+        subscriptionUid: "sub_a",
+        subscriptionName: "SubA",
+      },
+    ],
+    probeFn: async () => {
+      timestamps.push(Date.now());
+      return { status: "ok", supported: true, region: "US", latencyMs: 10 };
+    },
+  });
+  assert.equal(timestamps.length, 2);
+  assert.ok(
+    timestamps[1] - timestamps[0] >= 1000,
+    `expected anti-IP-hop pacing >= 1000ms, got ${timestamps[1] - timestamps[0]}ms`,
+  );
+});
+
+test("GoogleCheckConfig keys and preset patches strictly match Rust serde GoogleCheckConfig", () => {
+  const fs = require("node:fs");
+  const { checkMod } = loadGoogleRegionModules();
+  const rustPath = path.join(
+    repoRoot,
+    "clash-verge-rev/src-tauri/src/enhance/google_allowlist.rs",
+  );
+  const rustSource = fs.readFileSync(rustPath, "utf8");
+  const structMatch = rustSource.match(
+    /pub struct GoogleCheckConfig\s*\{([\s\S]*?)\n\}/,
+  );
+  assert.ok(structMatch, "expected pub struct GoogleCheckConfig in Rust file");
+
+  const rustKeys = Array.from(
+    structMatch[1].matchAll(/^\s*pub\s+([a-z0-9_]+)\s*:/gm),
+    (m) => snakeToCamel(m[1]),
+  ).sort();
+  assert.equal(rustKeys.length, 13);
+
+  assert.deepEqual(
+    Object.keys(checkMod.DEFAULT_GOOGLE_CHECK_CONFIG).sort(),
+    rustKeys,
+  );
+  assert.deepEqual(
+    Object.keys(checkMod.loadGoogleCheckConfig()).sort(),
+    rustKeys,
+  );
+  assert.deepEqual(
+    Object.keys(
+      checkMod.applyAntiIpHopPacing(checkMod.DEFAULT_GOOGLE_CHECK_CONFIG),
+    ).sort(),
+    rustKeys,
+  );
+
+  const rustKeySet = new Set(rustKeys);
+  for (const preset of checkMod.GOOGLE_CHECK_PRESETS) {
+    for (const key of Object.keys(preset.patch)) {
+      assert.ok(
+        rustKeySet.has(key),
+        `preset ${preset.id} writes unknown Rust field: ${key}`,
+      );
+    }
+  }
+  for (const key of Object.keys(checkMod.ANTI_IP_HOP_GUARD_PROFILE)) {
+    assert.ok(
+      rustKeySet.has(key),
+      `ANTI_IP_HOP_GUARD_PROFILE writes unknown Rust field: ${key}`,
+    );
+  }
+});

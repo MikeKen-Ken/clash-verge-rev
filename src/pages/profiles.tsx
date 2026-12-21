@@ -20,6 +20,7 @@ import {
   FactCheckRounded,
   FolderOpenRounded,
   RefreshRounded,
+  RuleRounded,
   TextSnippetOutlined,
   TravelExploreRounded,
   TuneRounded,
@@ -46,7 +47,7 @@ import { listen, TauriEvent } from "@tauri-apps/api/event";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { readTextFile } from "@tauri-apps/plugin-fs";
 import { useLockFn } from "ahooks";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router";
 import useSWR, { mutate } from "swr";
@@ -107,7 +108,14 @@ import {
   switchUdpFilterMode,
 } from "@/services/profile-merge";
 import { useThemeMode } from "@/services/states";
+import { closeConnectionsExcludingDirect } from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
+
+const ConfigToolsDialog = lazy(() =>
+  import("@/components/profile/config-tools-dialog").then((m) => ({
+    default: m.ConfigToolsDialog,
+  })),
+);
 
 // 记录profile切换状态
 const debugProfileSwitch = (action: string, profile: string, extra?: any) => {
@@ -348,6 +356,7 @@ const ProfilePage = () => {
   const configRef = useRef<DialogRef>(null);
   const [groupSubDialogOpen, setGroupSubDialogOpen] = useState(false);
   const [googleCheckDialogOpen, setGoogleCheckDialogOpen] = useState(false);
+  const [configToolsDialogOpen, setConfigToolsDialogOpen] = useState(false);
 
   const googleCheckRunning = Boolean(googleCheckReport?.running);
   const googleBlockedCount =
@@ -700,7 +709,9 @@ const ProfilePage = () => {
 
         // 完成切换
         await mutateLogs();
-        closeAllConnections();
+        void closeConnectionsExcludingDirect().catch(() =>
+          closeAllConnections(),
+        );
 
         if (notifySuccess && success) {
           showNotice.success(
@@ -1000,6 +1011,17 @@ const ProfilePage = () => {
           >
             <TextSnippetOutlined />
           </IconButton>
+
+          <Tooltip title="规则测试 / 脱敏导出">
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label="规则测试 / 脱敏导出"
+              onClick={() => setConfigToolsDialogOpen(true)}
+            >
+              <RuleRounded />
+            </IconButton>
+          </Tooltip>
 
           <RuntimeYamlTransferActions
             onImported={async () => {
@@ -1346,6 +1368,14 @@ const ProfilePage = () => {
         onClose={() => setGoogleCheckDialogOpen(false)}
         onStartCheck={handleStartGoogleCheck}
       />
+      {configToolsDialogOpen && (
+        <Suspense fallback={null}>
+          <ConfigToolsDialog
+            open={configToolsDialogOpen}
+            onClose={() => setConfigToolsDialogOpen(false)}
+          />
+        </Suspense>
+      )}
     </BasePage>
   );
 };
