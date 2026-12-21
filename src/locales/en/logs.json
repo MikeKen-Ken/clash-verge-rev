@@ -4,6 +4,14 @@
   },
   "actions": {
     "showDescending": "Newest first",
-    "showAscending": "Oldest first"
+    "showAscending": "Oldest first",
+    "exportLogs": "Export logs",
+    "clearLogs": "Clear logs"
+  },
+  "filters": {
+    "kernelLevelPrefix": "Core level",
+    "kernelLevelTooltip": "Controls kernel log output level and updates runtime config immediately",
+    "displayFilterPrefix": "Display filter",
+    "displayFilterTooltip": "Filters visible logs in this view only without changing kernel log level"
   }
 }

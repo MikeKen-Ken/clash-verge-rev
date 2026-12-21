@@ -1,8 +1,8 @@
 _version: 1
 notifications:
   dashboardToggled:
-    title: 仪表板
-    body: 仪表板显示状态已更新。
+    title: 主窗口
+    body: 主窗口显示状态已更新。
   clashModeChanged:
     title: 模式切换
     body: 已切换至 {mode}。
@@ -28,7 +28,7 @@ service:
   adminInstallPrompt: 安装 RocketX 服务需要管理员权限
   adminUninstallPrompt: 卸载 RocketX 服务需要管理员权限
 tray:
-  dashboard: 仪表板
+  dashboard: 显示主窗口
   ruleMode: 规则模式
   globalMode: 全局模式
   directMode: 直连模式

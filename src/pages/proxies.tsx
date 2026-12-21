@@ -7,6 +7,7 @@ import {
   Box,
   Button,
   ButtonGroup,
+  Divider,
   FormControl,
   IconButton,
   MenuItem,
@@ -94,8 +95,16 @@ const ProxyPage = () => {
   const location = useLocation();
 
   const { proxies: proxiesData, refreshProxy } = useAppProxies();
-  const { clashConfig, refreshClashConfig, enableRuleProvidersFetch } =
-    useAppStaticData();
+  const {
+    clashConfig,
+    refreshClashConfig,
+    enableRuleProvidersFetch,
+    ruleProviders,
+    proxyProviders,
+  } = useAppStaticData();
+  const hasAnyProviders =
+    Object.keys(ruleProviders || {}).length > 0 ||
+    Object.keys(proxyProviders || {}).length > 0;
   const isProxiesRoute = location.pathname === "/proxies";
   const isDelayCheckingRef = useRef(false);
   const { verge, patchVerge, mutateVerge } = useVerge();
@@ -406,6 +415,33 @@ const ProxyPage = () => {
             sx={{ ml: "auto" }}
           >
             <ProxySiteTestButtons mode={uiMode} selection={siteTestSelection} />
+            <Tooltip title={t("proxies.page.tooltips.delayCheck")}>
+              <IconButton
+                size="small"
+                onClick={() => {
+                  checkAllDelayRunnerRef.current?.();
+                }}
+                aria-label={t("proxies.page.tooltips.delayCheck")}
+              >
+                <NetworkCheckRounded fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title={t("proxies.page.tooltips.connectivityStats")}>
+              <IconButton
+                size="small"
+                aria-label={t("proxies.page.tooltips.connectivityStats")}
+                onClick={() => {
+                  setConnectivityStatsOpen(true);
+                }}
+              >
+                <QueryStatsRounded fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <Divider
+              orientation="vertical"
+              flexItem
+              sx={{ mx: 0.25, my: 0.5 }}
+            />
             <Tooltip
               title={
                 badgeMode === "score"
@@ -483,17 +519,6 @@ const ProxyPage = () => {
                 )}
               </IconButton>
             </Tooltip>
-            <Tooltip title={t("proxies.page.tooltips.connectivityStats")}>
-              <IconButton
-                size="small"
-                aria-label={t("proxies.page.tooltips.connectivityStats")}
-                onClick={() => {
-                  setConnectivityStatsOpen(true);
-                }}
-              >
-                <QueryStatsRounded fontSize="small" />
-              </IconButton>
-            </Tooltip>
             <Tooltip title={t("proxies.page.tooltips.refreshUi")}>
               <IconButton
                 size="small"
@@ -503,19 +528,20 @@ const ProxyPage = () => {
                 <RefreshRounded fontSize="small" />
               </IconButton>
             </Tooltip>
-            <Tooltip title={t("proxies.page.tooltips.delayCheck")}>
-              <IconButton
-                size="small"
-                onClick={() => {
-                  checkAllDelayRunnerRef.current?.();
-                }}
-                aria-label={t("proxies.page.tooltips.delayCheck")}
-              >
-                <NetworkCheckRounded fontSize="small" />
-              </IconButton>
-            </Tooltip>
+            {hasAnyProviders && (
+              <Divider
+                orientation="vertical"
+                flexItem
+                sx={{ mx: 0.25, my: 0.5 }}
+              />
+            )}
             <RuleProviderButton />
             <ProviderButton />
+            <Divider
+              orientation="vertical"
+              flexItem
+              sx={{ mx: 0.25, my: 0.5 }}
+            />
             <ProxyToolsPopover
               allowLan={allowLan}
               onAllowLanChange={handleToggleAllowLan}

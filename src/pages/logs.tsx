@@ -4,7 +4,7 @@ import {
   SwapVertRounded,
   FileDownloadOutlined,
 } from "@mui/icons-material";
-import { Box, Button, IconButton, MenuItem } from "@mui/material";
+import { Box, Button, IconButton, MenuItem, Tooltip } from "@mui/material";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useLockFn } from "ahooks";
 import dayjs from "dayjs";
@@ -168,46 +168,52 @@ const LogPage = () => {
         overflow: "auto",
       }}
       header={
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-          <IconButton
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+          <Tooltip
             title={t(
               enableLog ? "shared.actions.pause" : "shared.actions.resume",
             )}
-            aria-label={t(
-              enableLog ? "shared.actions.pause" : "shared.actions.resume",
-            )}
-            size="small"
-            color="inherit"
-            onClick={handleToggleLog}
           >
-            {enableLog ? (
-              <PauseCircleOutlineRounded />
-            ) : (
-              <PlayCircleOutlineRounded />
-            )}
-          </IconButton>
-          <IconButton
+            <IconButton
+              aria-label={t(
+                enableLog ? "shared.actions.pause" : "shared.actions.resume",
+              )}
+              size="small"
+              color="inherit"
+              onClick={handleToggleLog}
+            >
+              {enableLog ? (
+                <PauseCircleOutlineRounded />
+              ) : (
+                <PlayCircleOutlineRounded />
+              )}
+            </IconButton>
+          </Tooltip>
+          <Tooltip
             title={t(
               isDescending
                 ? "logs.actions.showAscending"
                 : "logs.actions.showDescending",
             )}
-            aria-label={t(
-              isDescending
-                ? "logs.actions.showAscending"
-                : "logs.actions.showDescending",
-            )}
-            size="small"
-            color="inherit"
-            onClick={handleToggleOrder}
           >
-            <SwapVertRounded
-              sx={{
-                transform: isDescending ? "scaleY(-1)" : "none",
-                transition: "transform 0.2s ease",
-              }}
-            />
-          </IconButton>
+            <IconButton
+              aria-label={t(
+                isDescending
+                  ? "logs.actions.showAscending"
+                  : "logs.actions.showDescending",
+              )}
+              size="small"
+              color="inherit"
+              onClick={handleToggleOrder}
+            >
+              <SwapVertRounded
+                sx={{
+                  transform: isDescending ? "scaleY(-1)" : "none",
+                  transition: "transform 0.2s ease",
+                }}
+              />
+            </IconButton>
+          </Tooltip>
 
           <Button
             size="small"
@@ -217,7 +223,7 @@ const LogPage = () => {
               void handleExportLogs();
             }}
           >
-            导出日志
+            {t("logs.actions.exportLogs")}
           </Button>
           <Button
             size="small"
@@ -226,7 +232,7 @@ const LogPage = () => {
               refreshGetClashLog(true);
             }}
           >
-            {t("shared.actions.clear")}
+            {t("logs.actions.clearLogs")}
           </Button>
         </Box>
       }
@@ -242,29 +248,67 @@ const LogPage = () => {
           gap: 1,
         }}
       >
-        <BaseStyledSelect
-          value={kernelLogLevel}
-          onChange={(e) => handleKernelLogLevelChange(e.target.value as string)}
-          sx={{ minWidth: 100 }}
-        >
-          {KERNEL_LOG_LEVELS.map((level) => (
-            <MenuItem key={level} value={level}>
-              {t(`settings.sections.clash.form.options.logLevel.${level}`)}
-            </MenuItem>
-          ))}
-        </BaseStyledSelect>
-        <BaseStyledSelect
-          value={logState}
-          onChange={(e) => handleLogFilterChange(e.target.value as LogFilter)}
-        >
-          <MenuItem value="all">{t("shared.filters.logLevels.all")}</MenuItem>
-          <MenuItem value="debug">
-            {t("shared.filters.logLevels.debug")}
-          </MenuItem>
-          <MenuItem value="info">{t("shared.filters.logLevels.info")}</MenuItem>
-          <MenuItem value="warn">{t("shared.filters.logLevels.warn")}</MenuItem>
-          <MenuItem value="err">{t("shared.filters.logLevels.error")}</MenuItem>
-        </BaseStyledSelect>
+        <Tooltip title={t("logs.filters.kernelLevelTooltip")}>
+          <span style={{ display: "inline-flex", flexShrink: 0 }}>
+            <BaseStyledSelect
+              value={kernelLogLevel}
+              onChange={(e) =>
+                handleKernelLogLevelChange(e.target.value as string)
+              }
+              sx={{
+                minWidth: 148,
+                width: "auto",
+                height: 33.375,
+                '[role="button"]': { py: 0.65 },
+              }}
+              renderValue={(value) =>
+                `${t("logs.filters.kernelLevelPrefix")}: ${t(`settings.sections.clash.form.options.logLevel.${String(value)}`)}`
+              }
+            >
+              {KERNEL_LOG_LEVELS.map((level) => (
+                <MenuItem key={level} value={level}>
+                  {t(`settings.sections.clash.form.options.logLevel.${level}`)}
+                </MenuItem>
+              ))}
+            </BaseStyledSelect>
+          </span>
+        </Tooltip>
+        <Tooltip title={t("logs.filters.displayFilterTooltip")}>
+          <span style={{ display: "inline-flex", flexShrink: 0 }}>
+            <BaseStyledSelect
+              value={logState}
+              onChange={(e) =>
+                handleLogFilterChange(e.target.value as LogFilter)
+              }
+              sx={{
+                minWidth: 148,
+                width: "auto",
+                height: 33.375,
+                '[role="button"]': { py: 0.65 },
+              }}
+              renderValue={(value) => {
+                const labelKey = value === "err" ? "error" : String(value);
+                return `${t("logs.filters.displayFilterPrefix")}: ${t(`shared.filters.logLevels.${labelKey}`)}`;
+              }}
+            >
+              <MenuItem value="all">
+                {t("shared.filters.logLevels.all")}
+              </MenuItem>
+              <MenuItem value="debug">
+                {t("shared.filters.logLevels.debug")}
+              </MenuItem>
+              <MenuItem value="info">
+                {t("shared.filters.logLevels.info")}
+              </MenuItem>
+              <MenuItem value="warn">
+                {t("shared.filters.logLevels.warn")}
+              </MenuItem>
+              <MenuItem value="err">
+                {t("shared.filters.logLevels.error")}
+              </MenuItem>
+            </BaseStyledSelect>
+          </span>
+        </Tooltip>
         <BaseSearchBox
           defaultValue={searchState.text}
           matchCase={searchState.matchCase}

@@ -1,8 +1,10 @@
 import {
+  Divider,
   InputAdornment,
   List,
   ListItem,
   ListItemText,
+  ListSubheader,
   MenuItem,
   Select,
   TextField,
@@ -83,6 +85,158 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
       onOk={onSave}
     >
       <List>
+        <ListSubheader
+          disableSticky
+          sx={{
+            background: "transparent",
+            px: "2px",
+            lineHeight: 2,
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {t("settings.modals.misc.sections.behavior")}
+        </ListSubheader>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t("settings.modals.misc.fields.proxyLayoutColumns")}
+          />
+          <Select
+            size="small"
+            sx={{ width: 160, "> div": { py: "7.5px" } }}
+            value={values.proxyLayoutColumn}
+            onChange={(e) =>
+              setValues((v) => ({
+                ...v,
+                proxyLayoutColumn: e.target.value as number,
+              }))
+            }
+          >
+            <MenuItem value={6} key={6}>
+              {t("settings.modals.misc.options.proxyLayoutColumns.auto")}
+            </MenuItem>
+            {[
+              1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+              20,
+            ].map((i) => (
+              <MenuItem value={i} key={i}>
+                {i}
+              </MenuItem>
+            ))}
+          </Select>
+        </ListItem>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t("settings.modals.misc.fields.autoCloseConnections")}
+            sx={{ maxWidth: "fit-content" }}
+          />
+          <TooltipIcon
+            title={t("settings.modals.misc.tooltips.autoCloseConnections")}
+            sx={{ opacity: "0.7" }}
+          />
+          <Switch
+            edge="end"
+            checked={values.autoCloseConnection}
+            onChange={(_, c) =>
+              setValues((v) => ({ ...v, autoCloseConnection: c }))
+            }
+            sx={{ marginLeft: "auto" }}
+          />
+        </ListItem>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t("settings.modals.misc.fields.autoDelayDetection")}
+            sx={{ maxWidth: "fit-content" }}
+          />
+          <TooltipIcon
+            title={t("settings.modals.misc.tooltips.autoDelayDetection")}
+            sx={{ opacity: "0.7" }}
+          />
+          <Switch
+            edge="end"
+            checked={values.enableAutoDelayDetection}
+            onChange={(_, c) =>
+              setValues((v) => ({ ...v, enableAutoDelayDetection: c }))
+            }
+            sx={{ marginLeft: "auto" }}
+          />
+        </ListItem>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t(
+              "settings.modals.misc.fields.autoDelayDetectionInterval",
+            )}
+            sx={{ maxWidth: "fit-content" }}
+          />
+          <TextField
+            autoComplete="new-password"
+            size="small"
+            type="number"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck="false"
+            sx={{ width: 160, marginLeft: "auto" }}
+            value={values.autoDelayDetectionIntervalMinutes}
+            disabled={!values.enableAutoDelayDetection}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value, 10);
+              const intervalMinutes =
+                Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+              setValues((v) => ({
+                ...v,
+                autoDelayDetectionIntervalMinutes: intervalMinutes,
+              }));
+            }}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    {t("shared.units.minutes")}
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
+        </ListItem>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t("settings.modals.misc.fields.enableBuiltinEnhanced")}
+            sx={{ maxWidth: "fit-content" }}
+          />
+          <TooltipIcon
+            title={t("settings.modals.misc.tooltips.enableBuiltinEnhanced")}
+            sx={{ opacity: "0.7" }}
+          />
+          <Switch
+            edge="end"
+            checked={values.enableBuiltinEnhanced}
+            onChange={(_, c) =>
+              setValues((v) => ({ ...v, enableBuiltinEnhanced: c }))
+            }
+            sx={{ marginLeft: "auto" }}
+          />
+        </ListItem>
+
+        <Divider sx={{ my: 1 }} />
+
+        <ListSubheader
+          disableSticky
+          sx={{
+            background: "transparent",
+            px: "2px",
+            lineHeight: 2,
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {t("settings.modals.misc.sections.logging")}
+        </ListSubheader>
+
         <ListItem sx={{ padding: "5px 2px" }}>
           <ListItemText
             primary={t("settings.modals.misc.fields.appLogLevel")}
@@ -101,6 +255,59 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
             {["trace", "debug", "info", "warn", "error", "silent"].map((i) => (
               <MenuItem value={i} key={i}>
                 {i[0].toUpperCase() + i.slice(1).toLowerCase()}
+              </MenuItem>
+            ))}
+          </Select>
+        </ListItem>
+
+        <ListItem sx={{ padding: "5px 2px" }}>
+          <ListItemText
+            primary={t("settings.modals.misc.fields.autoLogClean")}
+          />
+          <Select
+            size="small"
+            sx={{ width: 160, "> div": { py: "7.5px" } }}
+            value={values.autoLogClean}
+            onChange={(e) =>
+              setValues((v) => ({
+                ...v,
+                autoLogClean: e.target.value as number,
+              }))
+            }
+          >
+            {/* 1: 1天, 2: 7天, 3: 30天, 4: 90天*/}
+            {[
+              {
+                key: t("settings.modals.misc.options.autoLogClean.never"),
+                value: 0,
+              },
+              {
+                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
+                  n: 1,
+                }),
+                value: 1,
+              },
+              {
+                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
+                  n: 7,
+                }),
+                value: 2,
+              },
+              {
+                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
+                  n: 30,
+                }),
+                value: 3,
+              },
+              {
+                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
+                  n: 90,
+                }),
+                value: 4,
+              },
+            ].map((i) => (
+              <MenuItem key={i.value} value={i.value}>
+                {i.key}
               </MenuItem>
             ))}
           </Select>
@@ -163,183 +370,6 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
                 endAdornment: (
                   <InputAdornment position="end">
                     {t("shared.units.files")}
-                  </InputAdornment>
-                ),
-              },
-            }}
-          />
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t("settings.modals.misc.fields.autoCloseConnections")}
-            sx={{ maxWidth: "fit-content" }}
-          />
-          <TooltipIcon
-            title={t("settings.modals.misc.tooltips.autoCloseConnections")}
-            sx={{ opacity: "0.7" }}
-          />
-          <Switch
-            edge="end"
-            checked={values.autoCloseConnection}
-            onChange={(_, c) =>
-              setValues((v) => ({ ...v, autoCloseConnection: c }))
-            }
-            sx={{ marginLeft: "auto" }}
-          />
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t("settings.modals.misc.fields.enableBuiltinEnhanced")}
-            sx={{ maxWidth: "fit-content" }}
-          />
-          <TooltipIcon
-            title={t("settings.modals.misc.tooltips.enableBuiltinEnhanced")}
-            sx={{ opacity: "0.7" }}
-          />
-          <Switch
-            edge="end"
-            checked={values.enableBuiltinEnhanced}
-            onChange={(_, c) =>
-              setValues((v) => ({ ...v, enableBuiltinEnhanced: c }))
-            }
-            sx={{ marginLeft: "auto" }}
-          />
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t("settings.modals.misc.fields.proxyLayoutColumns")}
-          />
-          <Select
-            size="small"
-            sx={{ width: 160, "> div": { py: "7.5px" } }}
-            value={values.proxyLayoutColumn}
-            onChange={(e) =>
-              setValues((v) => ({
-                ...v,
-                proxyLayoutColumn: e.target.value as number,
-              }))
-            }
-          >
-            <MenuItem value={6} key={6}>
-              {t("settings.modals.misc.options.proxyLayoutColumns.auto")}
-            </MenuItem>
-            {[
-              1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
-              20,
-            ].map((i) => (
-              <MenuItem value={i} key={i}>
-                {i}
-              </MenuItem>
-            ))}
-          </Select>
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t("settings.modals.misc.fields.autoLogClean")}
-          />
-          <Select
-            size="small"
-            sx={{ width: 160, "> div": { py: "7.5px" } }}
-            value={values.autoLogClean}
-            onChange={(e) =>
-              setValues((v) => ({
-                ...v,
-                autoLogClean: e.target.value as number,
-              }))
-            }
-          >
-            {/* 1: 1天, 2: 7天, 3: 30天, 4: 90天*/}
-            {[
-              {
-                key: t("settings.modals.misc.options.autoLogClean.never"),
-                value: 0,
-              },
-              {
-                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
-                  n: 1,
-                }),
-                value: 1,
-              },
-              {
-                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
-                  n: 7,
-                }),
-                value: 2,
-              },
-              {
-                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
-                  n: 30,
-                }),
-                value: 3,
-              },
-              {
-                key: t("settings.modals.misc.options.autoLogClean.retainDays", {
-                  n: 90,
-                }),
-                value: 4,
-              },
-            ].map((i) => (
-              <MenuItem key={i.value} value={i.value}>
-                {i.key}
-              </MenuItem>
-            ))}
-          </Select>
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t("settings.modals.misc.fields.autoDelayDetection")}
-            sx={{ maxWidth: "fit-content" }}
-          />
-          <TooltipIcon
-            title={t("settings.modals.misc.tooltips.autoDelayDetection")}
-            sx={{ opacity: "0.7" }}
-          />
-          <Switch
-            edge="end"
-            checked={values.enableAutoDelayDetection}
-            onChange={(_, c) =>
-              setValues((v) => ({ ...v, enableAutoDelayDetection: c }))
-            }
-            sx={{ marginLeft: "auto" }}
-          />
-        </ListItem>
-
-        <ListItem sx={{ padding: "5px 2px" }}>
-          <ListItemText
-            primary={t(
-              "settings.modals.misc.fields.autoDelayDetectionInterval",
-            )}
-            sx={{ maxWidth: "fit-content" }}
-          />
-          <TextField
-            autoComplete="new-password"
-            size="small"
-            type="number"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck="false"
-            sx={{ width: 160, marginLeft: "auto" }}
-            value={values.autoDelayDetectionIntervalMinutes}
-            disabled={!values.enableAutoDelayDetection}
-            onChange={(e) => {
-              const parsed = parseInt(e.target.value, 10);
-              const intervalMinutes =
-                Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-              setValues((v) => ({
-                ...v,
-                autoDelayDetectionIntervalMinutes: intervalMinutes,
-              }));
-            }}
-            slotProps={{
-              input: {
-                endAdornment: (
-                  <InputAdornment position="end">
-                    {t("shared.units.minutes")}
                   </InputAdornment>
                 ),
               },

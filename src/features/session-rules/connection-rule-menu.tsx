@@ -54,7 +54,7 @@ export function ConnectionRuleMenu({ connection, position, onClose }: Props) {
         });
         await refreshSessionRules();
         showNotice.success(
-          `已添加临时规则：${candidate.ruleType},${candidate.payload},${formatPolicyLabel(target)}`,
+          `已添加快速规则：${candidate.ruleType},${candidate.payload},${formatPolicyLabel(target)}`,
         );
         onClose();
       } catch (err: unknown) {
@@ -77,7 +77,7 @@ export function ConnectionRuleMenu({ connection, position, onClose }: Props) {
     >
       <MenuItem disabled sx={{ opacity: 1 }}>
         <ListItemText
-          primary="添加到临时规则"
+          primary="添加到快速规则"
           secondary="持久保存，需手动删除"
           primaryTypographyProps={{ fontSize: 14, fontWeight: 600 }}
           secondaryTypographyProps={{ fontSize: 12 }}

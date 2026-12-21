@@ -91,7 +91,7 @@
       "system": "系统"
     },
     "clash": {
-      "title": "Clash 设置",
+      "title": "内核与运行",
       "form": {
         "fields": {
           "allowLan": "局域网连接",
@@ -105,7 +105,7 @@
           "webUI": "网页界面",
           "clashCore": "Clash 内核",
           "serviceMode": "系统服务",
-          "openUwpTool": "UWP 工具",
+          "openUwpTool": "UWP 回环豁免工具",
           "updateGeoData": "更新 GeoData",
           "tunnels": {
             "title": "流量隧道管理",
@@ -149,14 +149,24 @@
           }
         }
       }
+    },
+    "systemTools": {
+      "title": "系统工具",
+      "fields": {
+        "windowsProxy": "Windows 代理设置",
+        "windowsFirewall": "Windows 防火墙设置"
+      }
     }
   },
   "components": {
     "verge": {
       "basic": {
-        "title": "RocketX 基础设置",
+        "title": "通用与外观",
         "actions": {
           "browse": "浏览"
+        },
+        "tooltips": {
+          "startupScript": "软件启动时自动执行的自定义脚本（支持 .sh / .bat / .ps1）"
         },
         "trayOptions": {
           "showMainWindow": "显示主窗口",
@@ -172,14 +182,14 @@
           "startupScript": "启动脚本",
           "themeSetting": "主题设置",
           "layoutSetting": "界面设置",
-          "misc": "杂项设置",
+          "misc": "运行与日志设置",
           "hotkeySetting": "热键设置"
         }
       },
       "advanced": {
-        "title": "RocketX 高级设置",
+        "title": "更新与备份",
         "tooltips": {
-          "backupInfo": "支持本地或 WebDAV 方式备份配置文件",
+          "backupInfo": "支持本地备份以及 WebDAV 跨设备配置与连通性同步",
           "openConfDir": "如果软件运行异常，!备份!并删除此文件夹下的所有文件，重启软件",
           "liteMode": "关闭GUI界面，仅保留内核运行"
         },
@@ -191,7 +201,7 @@
           "versionCopied": "RocketX 版本已复制到剪贴板"
         },
         "fields": {
-          "backupSetting": "备份设置",
+          "backupSetting": "备份与 WebDAV 同步",
           "runtimeConfig": "当前配置",
           "openConfDir": "配置目录",
           "openCoreDir": "内核目录",
@@ -227,18 +237,23 @@
       },
       "layout": {
         "title": "界面设置",
+        "sections": {
+          "windowAndNav": "窗口与导航",
+          "proxyDisplay": "代理页显示",
+          "tray": "系统托盘"
+        },
         "fields": {
           "preferSystemTitlebar": "优先使用系统标题栏",
           "trafficGraph": "流量图显",
           "memoryUsage": "内核占用",
-          "proxyGroupIcon": "代理组图标",
-          "toastPosition": "通知位置",
-          "hoverNavigator": "悬浮跳转导航",
-          "hoverNavigatorDelay": "悬浮跳转导航延迟",
+          "proxyGroupIcon": "显示代理组图标",
+          "toastPosition": "通知提示位置",
+          "hoverNavigator": "代理组悬浮字母导航",
+          "hoverNavigatorDelay": "悬浮导航触发延迟",
           "navIcon": "导航栏图标",
           "collapseNavBar": "收起导航栏",
           "trayIcon": "托盘图标",
-          "proxyGroupsDisplayMode": "托盘代理组显示模式",
+          "proxyGroupsDisplayMode": "托盘代理组显示方式",
           "showOutboundModesInline": "将出站模式显示在托盘一级菜单",
           "commonTrayIcon": "常规托盘图标",
           "systemProxyTrayIcon": "系统代理托盘图标",
@@ -254,7 +269,7 @@
           "icon": {
             "monochrome": "单色图标",
             "colorful": "彩色图标",
-            "disable": "禁用"
+            "disable": "不显示"
           },
           "toastPosition": {
             "topLeft": "左上角",
@@ -263,9 +278,9 @@
             "bottomRight": "右下角"
           },
           "proxyGroupsDisplayMode": {
-            "default": "默认",
-            "inline": "一级菜单",
-            "disable": "禁用"
+            "default": "二级菜单（默认）",
+            "inline": "平铺到一级菜单",
+            "disable": "不显示"
           }
         }
       }
@@ -316,7 +331,7 @@
       }
     },
     "backup": {
-      "title": "备份设置",
+      "title": "备份与 WebDAV 同步",
       "tabs": {
         "local": "本地备份",
         "webdav": "WebDAV 备份"
@@ -395,19 +410,23 @@
       }
     },
     "misc": {
-      "title": "杂项设置",
+      "title": "运行与日志设置",
+      "sections": {
+        "behavior": "代理与连接行为",
+        "logging": "应用日志"
+      },
       "fields": {
         "appLogLevel": "应用日志等级",
-        "appLogMaxSize": "应用日志最大大小",
-        "appLogMaxCount": "应用日志最大数量",
-        "autoCloseConnections": "自动关闭连接",
+        "appLogMaxSize": "单个日志文件上限",
+        "appLogMaxCount": "日志文件保留数量",
+        "autoCloseConnections": "切换时自动关闭旧连接",
         "autoCheckUpdate": "自动检查更新",
         "autoInstallUpdate": "自动静默更新",
-        "enableBuiltinEnhanced": "内置增强功能",
+        "enableBuiltinEnhanced": "内置配置兼容增强",
         "proxyLayoutColumns": "代理页布局列数",
         "autoLogClean": "自动清理日志",
-        "autoDelayDetection": "自动延迟检测",
-        "autoDelayDetectionInterval": "自动延迟检测间隔",
+        "autoDelayDetection": "定时探测当前节点",
+        "autoDelayDetectionInterval": "定时探测间隔",
         "defaultLatencyTest": "默认测试链接",
         "defaultLatencyTimeout": "测试超时时间"
       },
@@ -514,6 +533,7 @@
       },
       "tooltips": {
         "enableTunOverride": "关闭后不修改配置文件中的 TUN 相关设置，完全使用订阅/配置内的 TUN 配置",
+        "strictRoute": "强制所有流量经 TUN 路由，降低流量泄漏风险",
         "dnsHijack": "多个 DNS 服务器请使用 , 分隔",
         "autoRedirect": "自动配置 nftables/iptables 的 TCP 重定向"
       },

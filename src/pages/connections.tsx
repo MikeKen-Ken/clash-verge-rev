@@ -13,6 +13,7 @@ import {
   IconButton,
   Menu,
   MenuItem,
+  Tooltip,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -488,7 +489,70 @@ const ConnectionsPage = () => {
         minHeight: 0,
       }}
       header={
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+          <Button
+            size="small"
+            variant={sessionRules.length > 0 ? "contained" : "outlined"}
+            color={sessionRules.length > 0 ? "secondary" : "primary"}
+            startIcon={<RuleRounded />}
+            onClick={() => setSessionRulesOpen(true)}
+          >
+            {t("connections.components.actions.temporaryRules", {
+              count: sessionRules.length,
+            })}
+          </Button>
+          <Tooltip
+            title={t("settings.sections.clash.form.tooltips.processLookup")}
+          >
+            <Button
+              size="small"
+              variant={
+                clash?.["find-process-mode"] !== "off"
+                  ? "contained"
+                  : "outlined"
+              }
+              color="primary"
+              onClick={() => {
+                const nextMode =
+                  clash?.["find-process-mode"] !== "off" ? "off" : "strict";
+                void patchClash({ "find-process-mode": nextMode }).catch(
+                  (err) => showNotice.error(err),
+                );
+              }}
+            >
+              {t(
+                clash?.["find-process-mode"] !== "off"
+                  ? "connections.components.actions.processLookupOn"
+                  : "connections.components.actions.processLookupOff",
+              )}
+            </Button>
+          </Tooltip>
+          <Tooltip
+            title={
+              isTableLayout
+                ? t("shared.actions.listView")
+                : t("shared.actions.tableView")
+            }
+          >
+            <IconButton
+              color="inherit"
+              size="small"
+              aria-label={
+                isTableLayout
+                  ? t("shared.actions.listView")
+                  : t("shared.actions.tableView")
+              }
+              onClick={() =>
+                setSetting((o) =>
+                  o?.layout !== "table"
+                    ? { ...o, layout: "table" }
+                    : { ...o, layout: "list" },
+                )
+              }
+            >
+              {isTableLayout ? <TableRowsRounded /> : <TableChartRounded />}
+            </IconButton>
+          </Tooltip>
           {connectionsType === "closed" && (
             <Button
               size="small"
@@ -497,53 +561,9 @@ const ConnectionsPage = () => {
               startIcon={<DeleteForeverRounded />}
               onClick={() => clearClosedConnections()}
             >
-              {t("shared.actions.clear")}
+              {t("connections.components.actions.clearClosed")}
             </Button>
           )}
-          <Button
-            size="small"
-            variant={clash?.["find-process-mode"] !== "off" ? "contained" : "outlined"}
-            color="primary"
-            onClick={() => {
-              const nextMode =
-                clash?.["find-process-mode"] !== "off" ? "off" : "strict";
-              void patchClash({ "find-process-mode": nextMode }).catch((err) =>
-                showNotice.error(err),
-              );
-            }}
-          >
-            {t(
-              clash?.["find-process-mode"] !== "off"
-                ? "connections.components.actions.processLookupOn"
-                : "connections.components.actions.processLookupOff",
-            )}
-          </Button>
-          <Button
-            size="small"
-            variant={sessionRules.length > 0 ? "contained" : "outlined"}
-            color={sessionRules.length > 0 ? "secondary" : "primary"}
-            startIcon={<RuleRounded />}
-            onClick={() => setSessionRulesOpen(true)}
-          >
-            {t("connections.components.actions.temporaryRules", { count: sessionRules.length })}
-          </Button>
-          <IconButton
-            color="inherit"
-            size="small"
-            onClick={() =>
-              setSetting((o) =>
-                o?.layout !== "table"
-                  ? { ...o, layout: "table" }
-                  : { ...o, layout: "list" },
-              )
-            }
-          >
-            {isTableLayout ? (
-              <TableRowsRounded titleAccess={t("shared.actions.listView")} />
-            ) : (
-              <TableChartRounded titleAccess={t("shared.actions.tableView")} />
-            )}
-          </IconButton>
           <ButtonGroup size="small" variant="contained">
             <Button onClick={handleCloseExcludingDirect}>
               <span style={{ whiteSpace: "nowrap" }}>
@@ -663,7 +683,11 @@ const ConnectionsPage = () => {
               {[0, 1, 2, 3, 4, 5, 8, 10, 15, 20].map((value) => (
                 <MenuItem key={value} value={String(value)}>
                   <span style={{ fontSize: 14 }}>
-                    {t("connections.components.devices.deviceLimitOption", { count: value })}
+                    {value === 0
+                      ? t("connections.components.devices.deviceLimitUnlimited")
+                      : t("connections.components.devices.deviceLimitOption", {
+                          count: value,
+                        })}
                   </span>
                 </MenuItem>
               ))}
@@ -749,25 +773,37 @@ const ConnectionsPage = () => {
           </Box>
         )}
         {!isDevicesView && (
-          <BaseStyledSelect
-            value={networkFilter}
-            onChange={(e) => {
-              const next = e.target.value as ConnectionNetworkFilter;
-              savedNetworkFilter = next;
-              setNetworkFilter(next);
-            }}
-            sx={{ width: 82, flexShrink: 0 }}
-          >
-            <MenuItem value="all">
-              <span style={{ fontSize: 14 }}>All</span>
-            </MenuItem>
-            <MenuItem value="tcp">
-              <span style={{ fontSize: 14 }}>TCP</span>
-            </MenuItem>
-            <MenuItem value="udp">
-              <span style={{ fontSize: 14 }}>UDP</span>
-            </MenuItem>
-          </BaseStyledSelect>
+          <Tooltip title={t("connections.components.networkFilter.tooltip")}>
+            <span style={{ display: "inline-flex", flexShrink: 0 }}>
+              <BaseStyledSelect
+                value={networkFilter}
+                onChange={(e) => {
+                  const next = e.target.value as ConnectionNetworkFilter;
+                  savedNetworkFilter = next;
+                  setNetworkFilter(next);
+                }}
+                sx={{
+                  minWidth: 100,
+                  width: "auto",
+                  height: 33.375,
+                  flexShrink: 0,
+                  '[role="button"]': { py: 0.65 },
+                }}
+              >
+                <MenuItem value="all">
+                  <span style={{ fontSize: 14 }}>
+                    {t("connections.components.networkFilter.all")}
+                  </span>
+                </MenuItem>
+                <MenuItem value="tcp">
+                  <span style={{ fontSize: 14 }}>TCP</span>
+                </MenuItem>
+                <MenuItem value="udp">
+                  <span style={{ fontSize: 14 }}>UDP</span>
+                </MenuItem>
+              </BaseStyledSelect>
+            </span>
+          </Tooltip>
         )}
         <Box
           sx={{

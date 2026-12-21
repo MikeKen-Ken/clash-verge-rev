@@ -1,10 +1,12 @@
 import {
   Box,
   Button,
+  Divider,
   InputAdornment,
   List,
   ListItem,
   ListItemText,
+  ListSubheader,
   MenuItem,
   Select,
   TextField,
@@ -120,6 +122,19 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
       onCancel={() => setOpen(false)}
     >
       <List>
+        <ListSubheader
+          disableSticky
+          sx={{
+            background: "transparent",
+            px: "2px",
+            lineHeight: 2,
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {t("settings.components.verge.layout.sections.windowAndNav")}
+        </ListSubheader>
+
         <Item>
           <ListItemText
             primary={t(
@@ -141,17 +156,42 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
 
         <Item>
           <ListItemText
+            primary={t("settings.components.verge.layout.fields.navIcon")}
+          />
+          <GuardState
+            value={verge?.menu_icon ?? "monochrome"}
+            onCatch={onError}
+            onFormat={(e: any) => e.target.value}
+            onChange={(value) => onChangeData({ menu_icon: value })}
+            onGuard={(value) => patchVerge({ menu_icon: value })}
+          >
+            <Select size="small" sx={{ width: 140, "> div": { py: "7.5px" } }}>
+              <MenuItem value="monochrome">
+                {t("settings.components.verge.layout.options.icon.monochrome")}
+              </MenuItem>
+              <MenuItem value="colorful">
+                {t("settings.components.verge.layout.options.icon.colorful")}
+              </MenuItem>
+              <MenuItem value="disable">
+                {t("settings.components.verge.layout.options.icon.disable")}
+              </MenuItem>
+            </Select>
+          </GuardState>
+        </Item>
+
+        <Item>
+          <ListItemText
             primary={t(
-              "settings.components.verge.layout.fields.proxyGroupIcon",
+              "settings.components.verge.layout.fields.collapseNavBar",
             )}
           />
           <GuardState
-            value={verge?.enable_group_icon ?? true}
+            value={verge?.collapse_navbar ?? false}
             valueProps="checked"
             onCatch={onError}
             onFormat={onSwitchFormat}
-            onChange={(e) => onChangeData({ enable_group_icon: e })}
-            onGuard={(e) => patchVerge({ enable_group_icon: e })}
+            onChange={(e) => onChangeData({ collapse_navbar: e })}
+            onGuard={(e) => patchVerge({ collapse_navbar: e })}
           >
             <Switch edge="end" />
           </GuardState>
@@ -190,6 +230,39 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
                 )}
               </MenuItem>
             </Select>
+          </GuardState>
+        </Item>
+
+        <Divider sx={{ my: 1 }} />
+
+        <ListSubheader
+          disableSticky
+          sx={{
+            background: "transparent",
+            px: "2px",
+            lineHeight: 2,
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {t("settings.components.verge.layout.sections.proxyDisplay")}
+        </ListSubheader>
+
+        <Item>
+          <ListItemText
+            primary={t(
+              "settings.components.verge.layout.fields.proxyGroupIcon",
+            )}
+          />
+          <GuardState
+            value={verge?.enable_group_icon ?? true}
+            valueProps="checked"
+            onCatch={onError}
+            onFormat={onSwitchFormat}
+            onChange={(e) => onChangeData({ enable_group_icon: e })}
+            onGuard={(e) => patchVerge({ enable_group_icon: e })}
+          >
+            <Switch edge="end" />
           </GuardState>
         </Item>
 
@@ -280,48 +353,20 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
-          <ListItemText
-            primary={t("settings.components.verge.layout.fields.navIcon")}
-          />
-          <GuardState
-            value={verge?.menu_icon ?? "monochrome"}
-            onCatch={onError}
-            onFormat={(e: any) => e.target.value}
-            onChange={(value) => onChangeData({ menu_icon: value })}
-            onGuard={(value) => patchVerge({ menu_icon: value })}
-          >
-            <Select size="small" sx={{ width: 140, "> div": { py: "7.5px" } }}>
-              <MenuItem value="monochrome">
-                {t("settings.components.verge.layout.options.icon.monochrome")}
-              </MenuItem>
-              <MenuItem value="colorful">
-                {t("settings.components.verge.layout.options.icon.colorful")}
-              </MenuItem>
-              <MenuItem value="disable">
-                {t("settings.components.verge.layout.options.icon.disable")}
-              </MenuItem>
-            </Select>
-          </GuardState>
-        </Item>
+        <Divider sx={{ my: 1 }} />
 
-        <Item>
-          <ListItemText
-            primary={t(
-              "settings.components.verge.layout.fields.collapseNavBar",
-            )}
-          />
-          <GuardState
-            value={verge?.collapse_navbar ?? false}
-            valueProps="checked"
-            onCatch={onError}
-            onFormat={onSwitchFormat}
-            onChange={(e) => onChangeData({ collapse_navbar: e })}
-            onGuard={(e) => patchVerge({ collapse_navbar: e })}
-          >
-            <Switch edge="end" />
-          </GuardState>
-        </Item>
+        <ListSubheader
+          disableSticky
+          sx={{
+            background: "transparent",
+            px: "2px",
+            lineHeight: 2,
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {t("settings.components.verge.layout.sections.tray")}
+        </ListSubheader>
 
         {OS === "macos" && (
           <Item>

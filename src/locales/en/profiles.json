@@ -2,7 +2,9 @@
   "page": {
     "actions": {
       "updateAll": "Update All Profiles",
+      "autoUpdateIntervalLabel": "Auto update: {{interval}}",
       "viewRuntimeConfig": "View Runtime Config",
+      "configTools": "Rule Tester / Sanitized Export",
       "reactivate": "Reactivate Profiles",
       "import": "Import",
       "openDataDir": "Open Clash data directory",
@@ -64,7 +66,7 @@
       "chooseFile": "Choose File"
     },
     "menu": {
-      "home": "Home",
+      "home": "Open Website",
       "select": "Select",
       "editInfo": "Edit Info",
       "editFile": "Edit File",

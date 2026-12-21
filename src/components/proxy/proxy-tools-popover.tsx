@@ -17,6 +17,7 @@ import {
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { TooltipIcon } from "@/components/base";
 import { ProxyPageIpInfo } from "@/components/proxy/proxy-page-ip-info";
 import { GuardState } from "@/components/setting/mods/guard-state";
 import { DELAY_CHECK_CONCURRENCY_PRESETS } from "@/services/delay";
@@ -149,6 +150,26 @@ export const ProxyToolsPopover = ({
             }}
           >
             <Typography variant="body2">
+              {t("proxies.page.labels.blockAds")}
+            </Typography>
+            <GuardState
+              value={proxyAdsBlock}
+              valueProps="checked"
+              onFormat={(_, checked) => checked}
+              onChange={onProxyAdsBlockToggle}
+              onGuard={onProxyAdsBlockGuard}
+            >
+              <Switch size="small" />
+            </GuardState>
+          </Box>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
+            <Typography variant="body2">
               {t("settings.sections.clash.form.fields.allowLan")}
             </Typography>
             <GuardState
@@ -176,34 +197,20 @@ export const ProxyToolsPopover = ({
               justifyContent: "space-between",
             }}
           >
-            <Typography variant="body2">
-              {t("settings.modals.tun.fields.strictRoute")}
-            </Typography>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+              <Typography variant="body2">
+                {t("settings.modals.tun.fields.strictRoute")}
+              </Typography>
+              <TooltipIcon
+                title={t("settings.modals.tun.tooltips.strictRoute")}
+                sx={{ opacity: "0.7" }}
+              />
+            </Box>
             <GuardState
               value={strictRoute}
               valueProps="checked"
               onFormat={(_, v) => v}
               onGuard={onStrictRouteChange}
-            >
-              <Switch size="small" />
-            </GuardState>
-          </Box>
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <Typography variant="body2">
-              {t("proxies.page.labels.blockAds")}
-            </Typography>
-            <GuardState
-              value={proxyAdsBlock}
-              valueProps="checked"
-              onFormat={(_, checked) => checked}
-              onChange={onProxyAdsBlockToggle}
-              onGuard={onProxyAdsBlockGuard}
             >
               <Switch size="small" />
             </GuardState>
@@ -230,10 +237,14 @@ export const ProxyToolsPopover = ({
                   onHealthCheckTimeoutChange(String(e.target.value))
                 }
                 sx={{ height: 32 }}
-                renderValue={(v) => (v === "" ? "—" : `${v} ms`)}
+                renderValue={(v) =>
+                  v === ""
+                    ? `${t("proxies.page.tools.timeoutLabel")} ${t("proxies.page.tools.timeoutDefault")}`
+                    : `${t("proxies.page.tools.timeoutLabel")} ${v} ms`
+                }
               >
                 <MenuItem value="">
-                  <em>—</em>
+                  <em>{t("proxies.page.tools.timeoutDefault")}</em>
                 </MenuItem>
                 {healthCheckPresets.map((n) => (
                   <MenuItem key={n} value={String(n)}>

@@ -4,6 +4,14 @@
   },
   "actions": {
     "showDescending": "按时间倒序",
-    "showAscending": "按时间正序"
+    "showAscending": "按时间正序",
+    "exportLogs": "导出日志",
+    "clearLogs": "清空日志"
+  },
+  "filters": {
+    "kernelLevelPrefix": "内核级别",
+    "kernelLevelTooltip": "控制内核输出的日志级别，修改后会实时更新运行配置",
+    "displayFilterPrefix": "页面筛选",
+    "displayFilterTooltip": "仅筛选当前页面显示的日志，不影响内核输出"
   }
 }

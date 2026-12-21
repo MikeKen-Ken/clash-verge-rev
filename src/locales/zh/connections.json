@@ -25,8 +25,9 @@
             "active": "活跃",
             "closed": "已关闭",
             "closeConnection": "关闭连接",
-            "closeNonDirect": "关闭非 DIRECT 连接",
-            "temporaryRules": "临时规则 {{count}}",
+            "closeNonDirect": "关闭非直连连接",
+            "clearClosed": "清空记录",
+            "temporaryRules": "快速规则 {{count}}",
             "processLookupOn": "进程识别：开",
             "processLookupOff": "进程识别：关",
             "deviceView": "设备视图 {{count}}",
@@ -36,6 +37,7 @@
         "devices": {
             "maxDevicesTitle": "最大设备数（0 = 无限制）",
             "deviceLimitOption": "设备上限: {{count}}",
+            "deviceLimitUnlimited": "设备上限: 不限",
             "idleThresholdTitle": "静默判定阈值（秒）",
             "idleThresholdOption": "静默阈值：{{seconds}} 秒",
             "active": "活跃",
@@ -53,7 +55,11 @@
             "disconnected": "已断开"
         },
         "retentionEntries": "{{count}} 条",
-        "closedRetention": "保留时间",
+        "closedRetention": "保留条数上限",
+        "networkFilter": {
+            "tooltip": "按传输协议筛选",
+            "all": "全部协议"
+        },
         "retentionHours1": "1 小时",
         "retentionHours3": "3 小时",
         "retentionHours8": "8 小时",

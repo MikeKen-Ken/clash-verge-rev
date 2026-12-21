@@ -91,7 +91,7 @@
       "system": "System"
     },
     "clash": {
-      "title": "Clash Setting",
+      "title": "Core & Runtime",
       "form": {
         "fields": {
           "allowLan": "Allow LAN",
@@ -105,7 +105,7 @@
           "webUI": "Web UI",
           "clashCore": "Clash Core",
           "serviceMode": "System Service",
-          "openUwpTool": "Open UWP tool",
+          "openUwpTool": "UWP Loopback Tool",
           "updateGeoData": "Update GeoData",
           "tunnels": {
             "title": "Tunnel Management",
@@ -149,14 +149,24 @@
           }
         }
       }
+    },
+    "systemTools": {
+      "title": "System Tools",
+      "fields": {
+        "windowsProxy": "Windows Proxy Settings",
+        "windowsFirewall": "Windows Firewall Settings"
+      }
     }
   },
   "components": {
     "verge": {
       "basic": {
-        "title": "RocketX Basic Setting",
+        "title": "General & Appearance",
         "actions": {
           "browse": "Browse"
+        },
+        "tooltips": {
+          "startupScript": "Custom script executed on startup (.sh / .bat / .ps1)"
         },
         "trayOptions": {
           "showMainWindow": "Show Main Window",
@@ -172,14 +182,14 @@
           "startupScript": "Startup Script",
           "themeSetting": "Theme Setting",
           "layoutSetting": "Layout Setting",
-          "misc": "Miscellaneous",
+          "misc": "Runtime & Log Settings",
           "hotkeySetting": "Hotkey Setting"
         }
       },
       "advanced": {
-        "title": "RocketX Advanced Setting",
+        "title": "Updates & Backup",
         "tooltips": {
-          "backupInfo": "Support local or WebDAV backup of configuration files",
+          "backupInfo": "Supports local backup and WebDAV cross-device config and connectivity sync",
           "openConfDir": "If the software runs abnormally, BACKUP and delete all files in this folder then restart the software",
           "liteMode": "Close the GUI and keep only the kernel running"
         },
@@ -191,7 +201,7 @@
           "versionCopied": "Version copied to clipboard"
         },
         "fields": {
-          "backupSetting": "Backup Setting",
+          "backupSetting": "Backup & WebDAV Sync",
           "runtimeConfig": "Runtime Config",
           "openConfDir": "Open Conf Dir",
           "openCoreDir": "Open Core Dir",
@@ -227,6 +237,11 @@
       },
       "layout": {
         "title": "Layout Setting",
+        "sections": {
+          "windowAndNav": "Window & Navigation",
+          "proxyDisplay": "Proxy Display",
+          "tray": "System Tray"
+        },
         "fields": {
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "Traffic Graph",
@@ -254,7 +269,7 @@
           "icon": {
             "monochrome": "Monochrome",
             "colorful": "Colorful",
-            "disable": "Disable"
+            "disable": "Hide"
           },
           "toastPosition": {
             "topLeft": "Top Left",
@@ -263,9 +278,9 @@
             "bottomRight": "Bottom Right"
           },
           "proxyGroupsDisplayMode": {
-            "default": "Default",
-            "inline": "Inline",
-            "disable": "Disable"
+            "default": "Submenu (Default)",
+            "inline": "Top-level Menu",
+            "disable": "Hide"
           }
         }
       }
@@ -316,7 +331,7 @@
       }
     },
     "backup": {
-      "title": "Backup Setting",
+      "title": "Backup & WebDAV Sync",
       "tabs": {
         "local": "Local backup",
         "webdav": "WebDAV backup"
@@ -395,7 +410,11 @@
       }
     },
     "misc": {
-      "title": "Miscellaneous",
+      "title": "Runtime & Log Settings",
+      "sections": {
+        "behavior": "Proxy & Connection Behavior",
+        "logging": "Application Logs"
+      },
       "fields": {
         "appLogLevel": "App Log Level",
         "appLogMaxSize": "App Log Max Size",
@@ -514,6 +533,7 @@
       },
       "tooltips": {
         "enableTunOverride": "When off, TUN settings from profile/config are used as-is; app will not merge or override tun",
+        "strictRoute": "Route all traffic strictly through TUN to reduce leak risk",
         "dnsHijack": "Please use , to separate multiple DNS servers",
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },

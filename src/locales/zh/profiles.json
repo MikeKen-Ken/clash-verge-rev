@@ -2,16 +2,18 @@
   "page": {
     "actions": {
       "updateAll": "更新所有订阅",
-      "viewRuntimeConfig": "查看运行时订阅",
+      "autoUpdateIntervalLabel": "自动更新：{{interval}}",
+      "viewRuntimeConfig": "查看运行时配置",
+      "configTools": "规则测试 / 脱敏导出",
       "reactivate": "重新激活订阅",
       "import": "导入",
       "openDataDir": "打开 Clash 数据目录",
-      "generateMerged": "备份并生成合并本地配置",
+      "generateMerged": "重新生成合并配置（含自动备份）",
       "groupSubscriptions": "配置各组订阅来源",
       "googleRegionCheck": "检测 Google 送中",
       "googleRegionResult": "查看送中检测结果",
-      "filterNoUdp": "过滤无UDP",
-      "filterNoUdpTooltip": "勾选时使用仅含支持 UDP 节点的配置；取消勾选后切换为全部节点配置"
+      "filterNoUdp": "过滤无 UDP",
+      "filterNoUdpTooltip": "勾选后仅保留支持 UDP 的节点；取消勾选则使用全部节点"
     },
     "batch": {
       "actions": {
@@ -64,7 +66,7 @@
       "chooseFile": "选择文件"
     },
     "menu": {
-      "home": "首 页",
+      "home": "打开官网",
       "select": "使用",
       "editInfo": "编辑信息",
       "editFile": "编辑文件",
@@ -165,7 +167,7 @@
         "includeAllProviders": "引入所有代理集合"
       },
       "toggles": {
-        "lazy": "懒惰状态",
+        "lazy": "按需测速 (Lazy)",
         "disableUdp": "禁用 UDP",
         "hidden": "隐藏代理组"
       },

@@ -993,102 +993,83 @@ const ProfilePage = () => {
       title={t("profiles.page.title")}
       contentStyle={{ height: "100%" }}
       header={
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.updateAll")}
-            onClick={onUpdateAll}
-          >
-            <RefreshRounded />
-          </IconButton>
-
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.viewRuntimeConfig")}
-            onClick={() => configRef.current?.open()}
-          >
-            <TextSnippetOutlined />
-          </IconButton>
-
-          <Tooltip title="规则测试 / 脱敏导出">
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: 0.75,
+            flexWrap: "wrap",
+          }}
+        >
+          {/* 订阅更新 */}
+          <Tooltip title={t("profiles.page.actions.updateAll")}>
             <IconButton
               size="small"
               color="inherit"
-              aria-label="规则测试 / 脱敏导出"
-              onClick={() => setConfigToolsDialogOpen(true)}
+              aria-label={t("profiles.page.actions.updateAll")}
+              onClick={onUpdateAll}
             >
-              <RuleRounded />
+              <RefreshRounded />
             </IconButton>
           </Tooltip>
 
-          <RuntimeYamlTransferActions
-            onImported={async () => {
-              setUdpFilterEnabled(loadUdpFilterEnabled());
-              await mutateProfiles();
-              await mutateLogs();
-            }}
-          />
-
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.openDataDir")}
-            onClick={() => void openAppDir()}
+          <Tooltip
+            title={`每 ${globalUpdateHours === 168 ? "1 周" : `${globalUpdateHours} 小时`}自动更新远程订阅`}
           >
-            <FolderOpenRounded />
-          </IconButton>
+            <FormControl size="small" sx={{ minWidth: 136 }}>
+              <Select
+                value={globalUpdateHours}
+                inputProps={{
+                  "aria-label": "自动更新订阅间隔",
+                }}
+                renderValue={(hours) =>
+                  t("profiles.page.actions.autoUpdateIntervalLabel", {
+                    interval: Number(hours) === 168 ? "每周" : `${hours} 小时`,
+                  })
+                }
+                onChange={(event) => {
+                  const hours = Number(event.target.value);
+                  setGlobalUpdateHours(hours);
+                  applyProfileGlobalUpdateHours(hours);
+                }}
+              >
+                {GLOBAL_UPDATE_INTERVAL_OPTIONS.map((hours) => (
+                  <MenuItem key={hours} value={hours}>
+                    {hours === 168 ? "每周" : `每 ${hours} 小时`}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          </Tooltip>
 
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.generateMerged")}
-            onClick={() => void onGenerateMergedProfile()}
-          >
-            <DataObjectRounded />
-          </IconButton>
+          <Divider orientation="vertical" flexItem sx={{ mx: 0.25, my: 0.5 }} />
 
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.groupSubscriptions")}
-            onClick={() => setGroupSubDialogOpen(true)}
-          >
-            <TuneRounded />
-          </IconButton>
-
-          <IconButton
-            size="small"
-            color={googleCheckRunning ? "primary" : "inherit"}
-            title={t("profiles.page.actions.googleRegionCheck")}
-            onClick={() => handleStartGoogleCheck()}
-          >
-            {googleCheckRunning ? (
-              <CircularProgress size={18} color="inherit" />
-            ) : (
-              <TravelExploreRounded />
-            )}
-          </IconButton>
-
-          <IconButton
-            size="small"
-            color="inherit"
-            title={t("profiles.page.actions.googleRegionResult")}
-            onClick={() => setGoogleCheckDialogOpen(true)}
-          >
-            <Badge
-              color="error"
-              badgeContent={googleBlockedCount}
-              invisible={googleBlockedCount === 0}
+          {/* 合并与筛选 */}
+          <Tooltip title={t("profiles.page.actions.generateMerged")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.generateMerged")}
+              onClick={() => void onGenerateMergedProfile()}
             >
-              <FactCheckRounded />
-            </Badge>
-          </IconButton>
+              <DataObjectRounded />
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title={t("profiles.page.actions.groupSubscriptions")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.groupSubscriptions")}
+              onClick={() => setGroupSubDialogOpen(true)}
+            >
+              <TuneRounded />
+            </IconButton>
+          </Tooltip>
 
           <Tooltip title={t("profiles.page.actions.filterNoUdpTooltip")}>
             <FormControlLabel
-              sx={{ ml: 0, mr: 0.5 }}
+              sx={{ ml: 0, mr: 0 }}
               control={
                 <Checkbox
                   size="small"
@@ -1106,50 +1087,104 @@ const ProfilePage = () => {
             />
           </Tooltip>
 
-          <Tooltip
-            title={`每 ${globalUpdateHours === 168 ? "1 周" : `${globalUpdateHours} 小时`}自动更新远程订阅`}
-          >
-            <FormControl size="small" sx={{ minWidth: 64 }}>
-              <Select
-                value={globalUpdateHours}
-                inputProps={{
-                  "aria-label": "自动更新订阅间隔",
-                }}
-                renderValue={(hours) =>
-                  Number(hours) === 168 ? "1 周" : `${hours} 小时`
-                }
-                onChange={(event) => {
-                  const hours = Number(event.target.value);
-                  setGlobalUpdateHours(hours);
-                  applyProfileGlobalUpdateHours(hours);
-                }}
+          <Divider orientation="vertical" flexItem sx={{ mx: 0.25, my: 0.5 }} />
+
+          {/* Google 送中检测 */}
+          <Tooltip title={t("profiles.page.actions.googleRegionCheck")}>
+            <IconButton
+              size="small"
+              color={googleCheckRunning ? "primary" : "inherit"}
+              aria-label={t("profiles.page.actions.googleRegionCheck")}
+              onClick={() => handleStartGoogleCheck()}
+            >
+              {googleCheckRunning ? (
+                <CircularProgress size={18} color="inherit" />
+              ) : (
+                <TravelExploreRounded />
+              )}
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title={t("profiles.page.actions.googleRegionResult")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.googleRegionResult")}
+              onClick={() => setGoogleCheckDialogOpen(true)}
+            >
+              <Badge
+                color="error"
+                badgeContent={googleBlockedCount}
+                invisible={googleBlockedCount === 0}
               >
-                {GLOBAL_UPDATE_INTERVAL_OPTIONS.map((hours) => (
-                  <MenuItem key={hours} value={hours}>
-                    {hours === 168 ? "每周" : `每 ${hours} 小时`}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+                <FactCheckRounded />
+              </Badge>
+            </IconButton>
+          </Tooltip>
+
+          <Divider orientation="vertical" flexItem sx={{ mx: 0.25, my: 0.5 }} />
+
+          {/* 运行配置与同步 */}
+          <Tooltip title={t("profiles.page.actions.viewRuntimeConfig")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.viewRuntimeConfig")}
+              onClick={() => configRef.current?.open()}
+            >
+              <TextSnippetOutlined />
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title={t("profiles.page.actions.configTools")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.configTools")}
+              onClick={() => setConfigToolsDialogOpen(true)}
+            >
+              <RuleRounded />
+            </IconButton>
+          </Tooltip>
+
+          <RuntimeYamlTransferActions
+            onImported={async () => {
+              setUdpFilterEnabled(loadUdpFilterEnabled());
+              await mutateProfiles();
+              await mutateLogs();
+            }}
+          />
+
+          <Tooltip title={t("profiles.page.actions.openDataDir")}>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label={t("profiles.page.actions.openDataDir")}
+              onClick={() => void openAppDir()}
+            >
+              <FolderOpenRounded />
+            </IconButton>
           </Tooltip>
 
           {(error || isStale) && (
-            <IconButton
-              size="small"
-              color="warning"
-              title="数据异常，点击强制刷新"
-              onClick={onEmergencyRefresh}
-              sx={{
-                animation: "pulse 2s infinite",
-                "@keyframes pulse": {
-                  "0%": { opacity: 1 },
-                  "50%": { opacity: 0.5 },
-                  "100%": { opacity: 1 },
-                },
-              }}
-            >
-              <ClearRounded />
-            </IconButton>
+            <Tooltip title="数据异常，点击强制刷新">
+              <IconButton
+                size="small"
+                color="warning"
+                aria-label="数据异常，点击强制刷新"
+                onClick={onEmergencyRefresh}
+                sx={{
+                  animation: "pulse 2s infinite",
+                  "@keyframes pulse": {
+                    "0%": { opacity: 1 },
+                    "50%": { opacity: 0.5 },
+                    "100%": { opacity: 1 },
+                  },
+                }}
+              >
+                <ClearRounded />
+              </IconButton>
+            </Tooltip>
           )}
         </Box>
       }

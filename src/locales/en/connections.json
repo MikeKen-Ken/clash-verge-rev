@@ -25,8 +25,9 @@
             "active": "Active",
             "closed": "Closed",
             "closeConnection": "Close Connection",
-            "closeNonDirect": "Close non-DIRECT connections",
-            "temporaryRules": "Temporary rules {{count}}",
+            "closeNonDirect": "Close non-direct connections",
+            "clearClosed": "Clear history",
+            "temporaryRules": "Quick rules {{count}}",
             "processLookupOn": "Process lookup: On",
             "processLookupOff": "Process lookup: Off",
             "deviceView": "Device view {{count}}",
@@ -36,6 +37,7 @@
         "devices": {
             "maxDevicesTitle": "Maximum devices (0 = unlimited)",
             "deviceLimitOption": "Device limit: {{count}}",
+            "deviceLimitUnlimited": "Device limit: Unlimited",
             "idleThresholdTitle": "Idle detection threshold (seconds)",
             "idleThresholdOption": "Idle threshold: {{seconds}}s",
             "active": "Active",
@@ -53,7 +55,11 @@
             "disconnected": "Disconnected"
         },
         "retentionEntries": "{{count}} entries",
-        "closedRetention": "Retention",
+        "closedRetention": "Closed entries limit",
+        "networkFilter": {
+            "tooltip": "Filter by protocol",
+            "all": "All"
+        },
         "retentionHours1": "1 hour",
         "retentionHours3": "3 hours",
         "retentionHours8": "8 hours",

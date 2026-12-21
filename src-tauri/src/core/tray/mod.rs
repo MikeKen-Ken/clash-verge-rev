@@ -806,7 +806,7 @@ async fn create_tray_menu(
     let offline_mode = &CheckMenuItem::with_id(
         app_handle,
         MenuIds::OFFLINE_MODE,
-        "离线",
+        "离线模式",
         true,
         current_proxy_mode == ClashMode::Offline,
         None::<&str>,

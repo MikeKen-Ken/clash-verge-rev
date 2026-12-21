@@ -2,7 +2,8 @@ import { SettingsRounded } from "@mui/icons-material";
 import BuildRounded from "@mui/icons-material/BuildRounded";
 import DeleteForeverRounded from "@mui/icons-material/DeleteForeverRounded";
 import ReplayRounded from "@mui/icons-material/ReplayRounded";
-import { Box, Button, Switch, Typography } from "@mui/material";
+import { Box, Button, Input, Switch, Typography } from "@mui/material";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useLockFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,29 +17,24 @@ import { useServiceReinstaller } from "@/hooks/use-service-reinstaller";
 import { useServiceUninstaller } from "@/hooks/use-service-uninstaller";
 import { useSystemState } from "@/hooks/use-system-state";
 import { useVerge } from "@/hooks/use-verge";
-import {
-  invoke_uwp_tool,
-  openSystemNetworkProxySettings,
-  openWindowsFirewallAllowedAppsSettings,
-} from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
-import getSystem from "@/utils/get-system";
 
 import { ClashCoreViewer } from "./mods/clash-core-viewer";
+import { GuardState } from "./mods/guard-state";
+import { MiscViewer } from "./mods/misc-viewer";
 import { SettingItem, SettingList } from "./mods/setting-comp";
-
-const isWIN = getSystem() === "windows";
 
 interface Props {
   onError: (err: Error) => void;
   embedded?: boolean;
 }
 
-const SettingClash = ({ onError: _, embedded }: Props) => {
+const SettingClash = ({ onError, embedded }: Props) => {
   const { t } = useTranslation();
 
   const { clash, version, patchClash } = useClash();
   const { verge, patchVerge, mutateVerge } = useVerge();
+  const { startup_script } = verge ?? {};
   const { isServiceOk, mutateSystemState } = useSystemState();
   const { installServiceAndRestartCore } = useServiceInstaller();
   const { reinstallServiceAndRestartCore } = useServiceReinstaller();
@@ -46,12 +42,17 @@ const SettingClash = ({ onError: _, embedded }: Props) => {
   const [confirmUninstall, setConfirmUninstall] = useState(false);
 
   const coreRef = useRef<DialogRef>(null);
+  const miscRef = useRef<DialogRef>(null);
 
   useEffect(() => {
     if (!confirmUninstall) return;
     const timer = window.setTimeout(() => setConfirmUninstall(false), 3500);
     return () => window.clearTimeout(timer);
   }, [confirmUninstall]);
+
+  const onChangeData = (patch: Partial<IVergeConfig>) => {
+    mutateVerge({ ...verge, ...patch }, false);
+  };
 
   const onInstallService = useLockFn(async () => {
     try {
@@ -90,26 +91,7 @@ const SettingClash = ({ onError: _, embedded }: Props) => {
   const content = (
     <>
       <ClashCoreViewer ref={coreRef} />
-
-      <SettingItem
-        label={t("settings.sections.clash.form.fields.processLookup")}
-        extra={
-          <TooltipIcon
-            title={t("settings.sections.clash.form.tooltips.processLookup")}
-            sx={{ opacity: "0.7" }}
-          />
-        }
-      >
-        <Switch
-          edge="end"
-          checked={(clash?.["find-process-mode"] ?? verge?.find_process_mode) !== "off"}
-          onChange={(_, checked) => {
-            void patchClash({
-              "find-process-mode": checked ? "strict" : "off",
-            }).catch((err) => showNotice.error(err));
-          }}
-        />
-      </SettingItem>
+      <MiscViewer ref={miscRef} />
 
       <SettingItem
         label={t("settings.sections.clash.form.fields.clashCore")}
@@ -174,42 +156,91 @@ const SettingClash = ({ onError: _, embedded }: Props) => {
         </Box>
       </SettingItem>
 
-      {isWIN && (
-        <>
-          <SettingItem
-            onClick={invoke_uwp_tool}
-            label={t("settings.sections.clash.form.fields.openUwpTool")}
-            extra={
-              <TooltipIcon
-                title={t("settings.sections.clash.form.tooltips.openUwpTool")}
-                sx={{ opacity: "0.7" }}
-              />
-            }
+      <SettingItem
+        onClick={() => miscRef.current?.open()}
+        label={t("settings.components.verge.basic.fields.misc")}
+      />
+
+      <SettingItem
+        label={t("settings.sections.clash.form.fields.processLookup")}
+        extra={
+          <TooltipIcon
+            title={t("settings.sections.clash.form.tooltips.processLookup")}
+            sx={{ opacity: "0.7" }}
           />
-          <SettingItem
-            onClick={openWindowsFirewallAllowedAppsSettings}
-            label={t("proxies.page.tools.firewall")}
-            extra={
-              <TooltipIcon
-                title={t("proxies.page.labels.openWindowsFirewallAppsTooltip")}
-                sx={{ opacity: "0.7" }}
-              />
-            }
+        }
+      >
+        <Switch
+          edge="end"
+          checked={
+            (clash?.["find-process-mode"] ?? verge?.find_process_mode) !== "off"
+          }
+          onChange={(_, checked) => {
+            void patchClash({
+              "find-process-mode": checked ? "strict" : "off",
+            }).catch((err) => showNotice.error(err));
+          }}
+        />
+      </SettingItem>
+
+      <SettingItem
+        label={t("settings.components.verge.basic.fields.startupScript")}
+        extra={
+          <TooltipIcon
+            title={t("settings.components.verge.basic.tooltips.startupScript")}
+            sx={{ opacity: "0.7" }}
           />
-          <SettingItem
-            onClick={openSystemNetworkProxySettings}
-            label={t("proxies.page.tools.systemProxy")}
-            extra={
-              <TooltipIcon
-                title={t(
-                  "proxies.page.labels.openWindowsSystemProxySettingsTooltip",
+        }
+      >
+        <GuardState
+          value={startup_script ?? ""}
+          onCatch={onError}
+          onFormat={(e: any) => e.target.value}
+          onChange={(e) => onChangeData({ startup_script: e })}
+          onGuard={(e) => patchVerge({ startup_script: e })}
+        >
+          <Input
+            value={startup_script ?? ""}
+            disabled
+            disableUnderline
+            sx={{ width: 230 }}
+            endAdornment={
+              <>
+                <Button
+                  onClick={async () => {
+                    const selected = await open({
+                      directory: false,
+                      multiple: false,
+                      filters: [
+                        {
+                          name: "Shell Script",
+                          extensions: ["sh", "bat", "ps1"],
+                        },
+                      ],
+                    });
+                    if (selected) {
+                      onChangeData({ startup_script: `${selected}` });
+                      patchVerge({ startup_script: `${selected}` });
+                    }
+                  }}
+                >
+                  {t("settings.components.verge.basic.actions.browse")}
+                </Button>
+                {startup_script && (
+                  <Button
+                    onClick={async () => {
+                      onChangeData({ startup_script: "" });
+                      patchVerge({ startup_script: "" });
+                    }}
+                  >
+                    {t("shared.actions.clear")}
+                  </Button>
                 )}
-                sx={{ opacity: "0.7" }}
-              />
+              </>
             }
           />
-        </>
-      )}
+        </GuardState>
+      </SettingItem>
     </>
   );
 
