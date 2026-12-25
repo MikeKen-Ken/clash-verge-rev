@@ -2,6 +2,12 @@ name: Auto Build
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: "Only test, build, and publish Windows (skip macOS)"
+        type: boolean
+        required: false
+        default: false
   # 推送 dev 或手动运行时触发构建
   push:
     branches:
@@ -24,11 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"}]' || '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"},{"os":"macos-latest","target":"aarch64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -145,11 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"}]' || '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"},{"os":"macos-latest","target":"aarch64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout Repository
@@ -396,6 +394,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          AUTOBUILD_WINDOWS_ONLY: ${{ inputs.windows_only && '1' || '0' }}
         run: |
           VERSION=$(cat version.txt | tr -d '\n\r')
           export AUTOBUILD_VERSION="$VERSION"

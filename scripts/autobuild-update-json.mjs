@@ -194,10 +194,15 @@ async function main() {
   const release = await r.json();
   const releaseId = release.id;
 
+  const windowsOnly = process.env.AUTOBUILD_WINDOWS_ONLY === "1";
   const platforms = makePlatforms();
   for (const asset of release.assets || []) {
     if (asset.name === "update.json" || asset.name === "update-proxy.json")
       continue;
+    if (windowsOnly && asset.name.toLowerCase().endsWith(".dmg")) {
+      console.log(`Skipping macOS asset in windows_only mode: ${asset.name}`);
+      continue;
+    }
     if (!isSupportedInstallerAsset(asset.name)) continue;
     const integrity = await resolveAssetIntegrity(asset);
     console.log(
