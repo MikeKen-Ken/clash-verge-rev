@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mutate } from "swr";
 import { MihomoWebSocket } from "tauri-plugin-mihomo-api";
 
@@ -8,7 +8,15 @@ import {
   setClosedConnectionsInStorage,
   setConnectionSnapshot,
 } from "@/utils/closed-connections-storage";
-import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
+import {
+  ConnectionSummaryTracker,
+  summaryEquals,
+  type ConnectionSummarySnapshot,
+} from "@/utils/connection-summary";
+import {
+  computeNonDirectSessionTraffic,
+  getConnectionStartMs,
+} from "@/utils/non-direct-session-traffic";
 import {
   compactRejectClosed,
   isRejectOutbound,
@@ -27,8 +35,10 @@ import {
 } from "./use-connection-setting";
 
 const EMPTY_SNAPSHOT_GRACE_MS = 1200;
-/** 连接 WS 在窗口内只解析最新一条，避免突发快照每条都物化对象图 */
+/** 连接页 WS 刷新间隔：500ms 合并突发快照 */
 const CONNECTION_WS_FLUSH_MS = 500;
+/** 非连接页轻量摘要模式刷新间隔：2000ms（降低 4 倍解析与重绘频率） */
+const CONNECTION_SUMMARY_FLUSH_MS = 2000;
 
 /** 当前生效的已关闭条数上限（由设置同步，供 WS merge 路径使用） */
 let activeClosedConnectionsLimit: number = DEFAULT_CLOSED_CONNECTIONS_LIMIT;
@@ -47,6 +57,12 @@ let globalTrafficBaseline: {
 } | null = null;
 const sessionListeners = new Set<(sessionStartMs: number) => void>();
 
+const setGlobalTrafficBaseline = (
+  next: { uploadTotal: number; downloadTotal: number } | null,
+) => {
+  globalTrafficBaseline = next;
+};
+
 export const resetConnectionTrafficSession = () => {
   const nextSessionStartMs = Date.now();
   currentSessionStartMs = nextSessionStartMs;
@@ -60,8 +76,18 @@ export const initConnData: ConnectionMonitorData = {
   activeConnections: [],
   closedConnections: [],
 };
+
+const initSummaryData: ConnectionSummarySnapshot = {
+  activeConnCount: 0,
+  nonDirectDownload: 0,
+  nonDirectUpload: 0,
+};
+
 // 跨页面保留最近一次稳定连接数据，避免路由切回时先闪回空状态。
 let latestStableConnData: ConnectionMonitorData = initConnData;
+const setLatestStableConnData = (next: ConnectionMonitorData) => {
+  latestStableConnData = next;
+};
 let hasHydratedFromStorage = false;
 let hydrationInFlight: Promise<{
   snapshot: import("@/utils/closed-connections-storage").ConnectionSnapshot | null;
@@ -80,6 +106,7 @@ export interface ConnectionMonitorData {
 
 export type { NonDirectSessionTraffic } from "@/utils/non-direct-session-traffic";
 export { computeNonDirectSessionTraffic } from "@/utils/non-direct-session-traffic";
+export type { ConnectionSummarySnapshot } from "@/utils/connection-summary";
 
 const metadataShallowEqual = (
   left: IConnectionsItem["metadata"] | undefined,
@@ -316,27 +343,38 @@ export const mergeConnectionSnapshot = (
   };
 };
 
-export const useConnectionData = () => {
+export interface UseConnectionDataOptions {
+  /** True only when the /connections page is active; false runs lightweight summary-only mode. */
+  fullMode?: boolean;
+}
+
+export const useConnectionDataController = (fullMode: boolean) => {
   const { verge } = useVerge();
   const { isTunModeAvailable } = useSystemState();
   const tunEnabled = (verge?.enable_tun_mode ?? false) && isTunModeAvailable;
   const visible = useVisibility();
   const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+  const fullModeRef = useRef(fullMode);
   const flushNowRef = useRef<(() => void) | null>(null);
+  const summaryTrackerRef = useRef<ConnectionSummaryTracker | null>(null);
   const [setting] = useConnectionSetting();
   const closedLimit: ClosedConnectionsLimit =
     setting?.closedConnectionsLimit ?? DEFAULT_CLOSED_CONNECTIONS_LIMIT;
 
-  /**
-   * sessionStartMs marks the beginning of the "current traffic session".
-   * Kept at module scope so route switches won't reset it.
-   * Resets whenever effective TUN state changes.
-   * Used by consumers (e.g. the connections page) to exclude per-connection
-   * upload/download values that accumulated before this point.
-   */
   const [sessionStartMs, setSessionStartMs] = useState(currentSessionStartMs);
+  const [summary, setSummary] = useState<ConnectionSummarySnapshot>(
+    initSummaryData,
+  );
   const emptySnapshotStartedAtRef = useRef<number | null>(null);
+  const prevFullModeRef = useRef(fullMode);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
+
+  useEffect(() => {
+    fullModeRef.current = fullMode;
+  }, [fullMode]);
 
   useEffect(() => {
     sessionListeners.add(setSessionStartMs);
@@ -344,6 +382,17 @@ export const useConnectionData = () => {
       sessionListeners.delete(setSessionStartMs);
     };
   }, []);
+
+  useEffect(() => {
+    if (!summaryTrackerRef.current) {
+      summaryTrackerRef.current = new ConnectionSummaryTracker(sessionStartMs);
+      return;
+    }
+    if (summaryTrackerRef.current.getSessionStartMs() !== sessionStartMs) {
+      const next = summaryTrackerRef.current.reset(sessionStartMs);
+      setSummary((prev) => (summaryEquals(prev, next) ? prev : next));
+    }
+  }, [sessionStartMs]);
 
   useEffect(() => {
     if (lastAppliedClosedLimit === closedLimit) return;
@@ -362,12 +411,6 @@ export const useConnectionData = () => {
     }
   }, [tunEnabled]);
 
-  /**
-   * traffic baseline: the raw core cumulative totals at the moment
-   * this session started. Subtracted from live totals so that the home-page
-   * upload/download stats also start from 0 each session.
-   * Resets on effective TUN changes (via sessionStartMs dependency).
-   */
   const normalizeTotals = (data: ConnectionMonitorData): ConnectionMonitorData => {
     const baseline = globalTrafficBaseline;
     if (
@@ -375,10 +418,10 @@ export const useConnectionData = () => {
       data.uploadTotal < baseline.uploadTotal ||
       data.downloadTotal < baseline.downloadTotal
     ) {
-      globalTrafficBaseline = {
+      setGlobalTrafficBaseline({
         uploadTotal: data.uploadTotal,
         downloadTotal: data.downloadTotal,
-      };
+      });
       return { ...data, uploadTotal: 0, downloadTotal: 0 };
     }
     return {
@@ -408,14 +451,34 @@ export const useConnectionData = () => {
           }
         };
 
-        const applySnapshot = (raw: string) => {
+        const applySummarySnapshot = (raw: string) => {
+          try {
+            const parsed = JSON.parse(raw) as IConnections;
+            if (!summaryTrackerRef.current) {
+              summaryTrackerRef.current = new ConnectionSummaryTracker(
+                currentSessionStartMs,
+              );
+            } else if (
+              summaryTrackerRef.current.getSessionStartMs() !==
+              currentSessionStartMs
+            ) {
+              summaryTrackerRef.current.reset(currentSessionStartMs);
+            }
+            const nextSummary = summaryTrackerRef.current.ingest(parsed);
+            setSummary((prev) =>
+              summaryEquals(prev, nextSummary) ? prev : nextSummary,
+            );
+          } catch {
+            // Keep previous summary on malformed frame; reconnect handles broken sockets.
+          }
+        };
+
+        const applyFullSnapshot = (raw: string) => {
           try {
             const parsed = JSON.parse(raw) as IConnections;
             const nextConnections = parsed.connections ?? [];
             next(null, (old = initConnData) => {
               const now = Date.now();
-              // 部分环境下重连后会短暂收到空 connections 快照，容易导致连接页闪空。
-              // 这里给一个短暂宽限期，连续空快照超过阈值才认定为真实空列表。
               if (
                 nextConnections.length === 0 &&
                 (old.activeConnections?.length ?? 0) > 0
@@ -462,7 +525,11 @@ export const useConnectionData = () => {
           const raw = pendingRaw;
           pendingRaw = null;
           if (!raw || !isMounted()) return;
-          applySnapshot(raw);
+          if (fullModeRef.current) {
+            applyFullSnapshot(raw);
+          } else {
+            applySummarySnapshot(raw);
+          }
         };
 
         const flushNow = () => {
@@ -480,10 +547,12 @@ export const useConnectionData = () => {
               return;
             }
 
-            // 节流窗口内只保留最新原文；不可见时仅缓存原文，恢复可见后再解析并刷新 UI
             pendingRaw = data;
             if (visibleRef.current && !flushTimer) {
-              flushTimer = setTimeout(flushPending, CONNECTION_WS_FLUSH_MS);
+              const delay = fullModeRef.current
+                ? CONNECTION_WS_FLUSH_MS
+                : CONNECTION_SUMMARY_FLUSH_MS;
+              flushTimer = setTimeout(flushPending, delay);
             }
           },
           cleanup: () => {
@@ -502,15 +571,37 @@ export const useConnectionData = () => {
     lastObservedVisible = visible;
     if (wasVisible === null || wasVisible === visible) return;
     if (wasVisible && !visible) {
-      void flushConnectionPersist();
+      if (fullModeRef.current) {
+        void flushConnectionPersist();
+      }
     } else if (!wasVisible && visible) {
       flushNowRef.current?.();
     }
   }, [visible]);
 
-  // 仅在首次冷启动且内存尚无连接数据时从 IndexedDB 单事务恢复快照，避免双开库与多消费者重复读
+  // Seed lightweight tracker when leaving /connections; flush immediately when entering.
   useEffect(() => {
-    if (!subscriptionCacheKey || hasHydratedFromStorage) return;
+    const prevFull = prevFullModeRef.current;
+    prevFullModeRef.current = fullMode;
+    if (prevFull === fullMode) return;
+    if (prevFull && !fullMode) {
+      void flushConnectionPersist();
+      if (!summaryTrackerRef.current) {
+        summaryTrackerRef.current = new ConnectionSummaryTracker(sessionStartMs);
+      }
+      const seeded = summaryTrackerRef.current.seedFromFullData(
+        latestStableConnData,
+        sessionStartMs,
+      );
+      setSummary((prev) => (summaryEquals(prev, seeded) ? prev : seeded));
+    } else if (!prevFull && fullMode) {
+      flushNowRef.current?.();
+    }
+  }, [fullMode, sessionStartMs]);
+
+  // 仅在首次进入全量连接页且内存尚无连接数据时从 IndexedDB 单事务恢复快照。
+  useEffect(() => {
+    if (!fullMode || !subscriptionCacheKey || hasHydratedFromStorage) return;
     if (
       latestStableConnData.activeConnections.length > 0 ||
       latestStableConnData.closedConnections.length > 0
@@ -584,11 +675,11 @@ export const useConnectionData = () => {
     return () => {
       cancelled = true;
     };
-  }, [subscriptionCacheKey]);
+  }, [fullMode, subscriptionCacheKey]);
 
-  // 用户调低条数上限时，立即裁剪内存与落盘
+  // 用户调低条数上限时，立即裁剪内存与落盘（仅全量连接页启用）。
   useEffect(() => {
-    if (!subscriptionCacheKey) return;
+    if (!fullMode || !subscriptionCacheKey) return;
     mutate(
       subscriptionCacheKey,
       (prev: ConnectionMonitorData | undefined) => {
@@ -608,10 +699,11 @@ export const useConnectionData = () => {
       },
       { revalidate: false },
     );
-  }, [closedLimit, subscriptionCacheKey]);
+  }, [closedLimit, fullMode, subscriptionCacheKey]);
 
-  // 有连接数据时调度完整快照落盘（IndexedDB 侧节流，避免每秒写入数十 MB）
+  // 仅在全量连接页有更新数据时调度完整快照落盘（IndexedDB 侧节流）。
   useEffect(() => {
+    if (!fullMode) return;
     const data = response.data;
     if (!data || !visibleRef.current || data === latestStableConnData) return;
     latestStableConnData = data;
@@ -621,9 +713,9 @@ export const useConnectionData = () => {
     ) {
       setConnectionSnapshot(data);
     }
-  }, [response.data]);
+  }, [fullMode, response.data]);
 
-  const clearClosedConnections = () => {
+  const clearClosedConnections = useCallback(() => {
     if (!subscriptionCacheKey) return;
     const next = {
       uploadTotal: response.data?.uploadTotal ?? 0,
@@ -631,17 +723,54 @@ export const useConnectionData = () => {
       activeConnections: response.data?.activeConnections ?? [],
       closedConnections: [],
     };
-    latestStableConnData = next;
+    setLatestStableConnData(next);
     mutate(subscriptionCacheKey, next);
     void setClosedConnectionsInStorage([], { immediate: true });
     setConnectionSnapshot(next, { immediate: true });
-  };
+  }, [response.data, subscriptionCacheKey]);
 
-  return {
-    response,
-    refreshGetClashConnection: refresh,
-    clearClosedConnections,
-    /** Timestamp (ms) marking the start of the current traffic session. Resets when TUN is toggled. */
-    sessionStartMs,
-  };
+  const derivedFullSummary = useMemo<ConnectionSummarySnapshot>(() => {
+    if (!fullMode) return summary;
+    const traffic = computeNonDirectSessionTraffic(
+      response.data,
+      sessionStartMs,
+    );
+    return {
+      activeConnCount: response.data?.activeConnections?.length ?? 0,
+      nonDirectDownload: traffic.download,
+      nonDirectUpload: traffic.upload,
+    };
+  }, [fullMode, response.data, sessionStartMs, summary]);
+
+  const summaryValue = useMemo(
+    () => ({
+      activeConnCount: derivedFullSummary.activeConnCount,
+      nonDirectDownload: derivedFullSummary.nonDirectDownload,
+      nonDirectUpload: derivedFullSummary.nonDirectUpload,
+      sessionStartMs,
+    }),
+    [
+      derivedFullSummary.activeConnCount,
+      derivedFullSummary.nonDirectDownload,
+      derivedFullSummary.nonDirectUpload,
+      sessionStartMs,
+    ],
+  );
+
+  const fullValue = useMemo(
+    () => ({
+      response,
+      refreshGetClashConnection: refresh,
+      clearClosedConnections,
+      sessionStartMs,
+    }),
+    [clearClosedConnections, refresh, response, sessionStartMs],
+  );
+
+  return { summaryValue, fullValue };
+};
+
+export const useConnectionData = (options?: UseConnectionDataOptions) => {
+  const { fullValue } = useConnectionDataController(options?.fullMode ?? true);
+  return fullValue;
 };

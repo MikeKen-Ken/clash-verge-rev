@@ -214,7 +214,7 @@ export function extractNodeTrafficMultiplier(rawName: string): number {
   // 3. 孤立的 x/× 前缀（需位于行首、空白或括号边界，避免误匹配 HK-X2 / x64 / xudp）
   const prefixMatches = [
     ...rawName.matchAll(
-      /(?:^|[\s\[(|【（])(?:×|x)(\d+(?:\.\d{1,2})?)(?=$|[\s\])|】）])/g,
+      /(?:^|[\s[(|【（])(?:×|x)(\d+(?:\.\d{1,2})?)(?=$|[\s\])|】）])/g,
     ),
   ];
   for (let i = prefixMatches.length - 1; i >= 0; i -= 1) {

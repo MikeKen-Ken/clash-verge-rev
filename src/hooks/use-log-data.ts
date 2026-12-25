@@ -138,6 +138,13 @@ function mergeSnapshotIntoCurrent(
   return clampLogs([...prefix, ...cur]);
 }
 
+const clearLastStableLogs = () => {
+  latestStableLogs = [];
+};
+const setSkipSnapshotBackfill = (val: boolean) => {
+  skipSnapshotBackfill = val;
+};
+
 export const useLogData = (isActive = true, isWindowVisible = true) => {
   const [clashLog] = useClashLog();
   const enableLog = clashLog.enable;
@@ -286,7 +293,8 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
 
     lastWsLogLevelApplied = logLevel;
     // 新订阅参数下不应回填旧缓冲
-    latestStableLogs = [];
+    clearLastStableLogs();
+    setSkipSnapshotBackfill(false);
     refresh();
   }, [logLevel, refresh]);
 
@@ -322,8 +330,8 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
     (clear = false) => {
       if (clear) {
         clearBufferRef.current?.();
-        latestStableLogs = [];
-        skipSnapshotBackfill = true;
+        clearLastStableLogs();
+        setSkipSnapshotBackfill(true);
         if (subscriptionCacheKey) {
           void mutate(subscriptionCacheKey, EMPTY_LOG_FALLBACK, {
             revalidate: false,
@@ -338,6 +346,7 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
           setClearedWhilePaused(true);
         }
       } else {
+        setSkipSnapshotBackfill(false);
         refresh();
       }
     },

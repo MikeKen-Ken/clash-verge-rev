@@ -40,9 +40,7 @@ import {
   type ConnectionNetworkFilter,
   type ConnectionOrderKey,
 } from "@/components/connection/filter-connections";
-import {
-  useConnectionData,
-} from "@/hooks/use-connection-data";
+import { useConnectionDataContext } from "@/providers/connection-data-context";
 import { usePageSearch } from "@/hooks/use-page-search";
 import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
 import {
@@ -110,7 +108,7 @@ const ConnectionsPage = () => {
   const {
     response: { data: connections },
     clearClosedConnections,
-  } = useConnectionData();
+  } = useConnectionDataContext();
 
   const [setting, setSetting] = useConnectionSetting();
   const connectionsView = setting?.connectionsView ?? "connections";
@@ -439,7 +437,7 @@ const ConnectionsPage = () => {
 
   useEffect(() => {
     const active = connections?.activeConnections ?? [];
-    if (active.length === 0 || blockedLanIps.length === 0) return;
+    if (active.length === 0 || blockedLanIpSet.size === 0) return;
     const targets = Array.from(
       new Set(
         active

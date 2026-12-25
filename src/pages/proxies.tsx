@@ -174,11 +174,10 @@ const ProxyPage = () => {
       .join("|");
   }, [proxiesData?.groups]);
 
-  const availableRegions = useMemo(
-    () => listAvailableRegionsFromProxyGroups(proxiesData?.groups ?? []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [regionGroupsSignature],
-  );
+  const availableRegions = useMemo(() => {
+    if (!regionGroupsSignature) return [];
+    return listAvailableRegionsFromProxyGroups(proxiesData?.groups ?? []);
+  }, [proxiesData?.groups, regionGroupsSignature]);
 
   useEffect(() => {
     if (!regionFilter) return;

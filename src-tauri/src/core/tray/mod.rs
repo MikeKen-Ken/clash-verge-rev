@@ -76,16 +76,20 @@ impl TrayState {
         }
     }
 
-    async fn get_tray_icon(verge: &IVerge) -> (bool, Vec<u8>) {
+    async fn get_tray_icon_with_availability(verge: &IVerge, tun_available: bool) -> (bool, Vec<u8>) {
         let system_mode = verge.enable_system_proxy.as_ref().unwrap_or(&false);
-        let tun_mode =
-            crate::config::effective_tun_enabled(verge.enable_tun_mode, crate::config::tun_privilege_available().await);
+        let tun_mode = crate::config::effective_tun_enabled(verge.enable_tun_mode, tun_available);
         match (*system_mode, tun_mode) {
             (true, true) => Self::get_tun_tray_icon(verge).await,
             (true, false) => Self::get_sysproxy_tray_icon(verge).await,
             (false, true) => Self::get_tun_tray_icon(verge).await,
             (false, false) => Self::get_common_tray_icon(verge).await,
         }
+    }
+
+    async fn get_tray_icon(verge: &IVerge) -> (bool, Vec<u8>) {
+        let tun_available = crate::config::tun_privilege_available().await;
+        Self::get_tray_icon_with_availability(verge, tun_available).await
     }
 
     async fn get_common_tray_icon(verge: &IVerge) -> (bool, Vec<u8>) {
@@ -245,14 +249,19 @@ impl Tray {
             return Ok(());
         }
         let app_handle = handle::Handle::app_handle();
-        self.update_menu_internal(app_handle).await
-    }
-
-    async fn update_menu_internal(&self, app_handle: &AppHandle) -> Result<()> {
-        let verge = Config::verge().await.latest_arc();
-        let system_proxy = verge.enable_system_proxy.as_ref().unwrap_or(&false);
         let tun_mode_available =
             is_current_app_handle_admin(app_handle) || service::is_service_available().await.is_ok();
+        let verge = Config::verge().await.latest_arc();
+        self.update_menu_internal(app_handle, &verge, tun_mode_available).await
+    }
+
+    async fn update_menu_internal(
+        &self,
+        app_handle: &AppHandle,
+        verge: &IVerge,
+        tun_mode_available: bool,
+    ) -> Result<()> {
+        let system_proxy = verge.enable_system_proxy.as_ref().unwrap_or(&false);
         let mode = {
             Config::clash()
                 .await
@@ -295,6 +304,12 @@ impl Tray {
     /// 更新托盘图标
     #[cfg(target_os = "macos")]
     pub async fn update_icon(&self, verge: &IVerge) -> Result<()> {
+        let tun_available = crate::config::tun_privilege_available().await;
+        self.update_icon_with_availability(verge, tun_available).await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn update_icon_with_availability(&self, verge: &IVerge, tun_available: bool) -> Result<()> {
         if handle::Handle::global().is_exiting() {
             logging!(debug, Type::Tray, "Application is exiting; skipping tray icon update");
             return Ok(());
@@ -310,7 +325,7 @@ impl Tray {
             }
         };
 
-        let (_is_custom_icon, icon_bytes) = TrayState::get_tray_icon(verge).await;
+        let (_is_custom_icon, icon_bytes) = TrayState::get_tray_icon_with_availability(verge, tun_available).await;
 
         let colorful = verge.tray_icon.clone().unwrap_or_else(|| "monochrome".into());
         let is_colorful = colorful == "colorful";
@@ -322,6 +337,12 @@ impl Tray {
 
     #[cfg(not(target_os = "macos"))]
     pub async fn update_icon(&self, verge: &IVerge) -> Result<()> {
+        let tun_available = crate::config::tun_privilege_available().await;
+        self.update_icon_with_availability(verge, tun_available).await
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn update_icon_with_availability(&self, verge: &IVerge, tun_available: bool) -> Result<()> {
         if handle::Handle::global().is_exiting() {
             logging!(debug, Type::Tray, "Application is exiting; skipping tray icon update");
             return Ok(());
@@ -337,7 +358,7 @@ impl Tray {
             }
         };
 
-        let (_is_custom_icon, icon_bytes) = TrayState::get_tray_icon(verge).await;
+        let (_is_custom_icon, icon_bytes) = TrayState::get_tray_icon_with_availability(verge, tun_available).await;
 
         let _ = tray.set_icon(Some(TrayState::decode_icon(&icon_bytes)?));
         Ok(())
@@ -345,6 +366,18 @@ impl Tray {
 
     /// 更新托盘提示
     pub async fn update_tooltip(&self) -> Result<()> {
+        let app_handle = handle::Handle::app_handle();
+        let verge = Config::verge().await.latest_arc();
+        let tun_available = crate::config::tun_privilege_available().await;
+        self.update_tooltip_with_availability(app_handle, &verge, tun_available).await
+    }
+
+    async fn update_tooltip_with_availability(
+        &self,
+        app_handle: &AppHandle,
+        verge: &IVerge,
+        tun_available: bool,
+    ) -> Result<()> {
         if handle::Handle::global().is_exiting() {
             logging!(
                 debug,
@@ -354,12 +387,8 @@ impl Tray {
             return Ok(());
         }
 
-        let app_handle = handle::Handle::app_handle();
-
-        let verge = Config::verge().await.latest_arc();
         let system_proxy = verge.enable_system_proxy.as_ref().unwrap_or(&false);
-        let tun_mode =
-            crate::config::effective_tun_enabled(verge.enable_tun_mode, crate::config::tun_privilege_available().await);
+        let tun_mode = crate::config::effective_tun_enabled(verge.enable_tun_mode, tun_available);
 
         let switch_map = {
             let mut map = std::collections::HashMap::new();
@@ -422,10 +451,13 @@ impl Tray {
             );
             return Ok(());
         }
+        let app_handle = handle::Handle::app_handle();
         let verge = Config::verge().await.data_arc();
-        self.update_menu().await?;
-        self.update_icon(&verge).await?;
-        self.update_tooltip().await?;
+        let tun_available =
+            is_current_app_handle_admin(app_handle) || service::is_service_available().await.is_ok();
+        self.update_menu_internal(app_handle, &verge, tun_available).await?;
+        self.update_icon_with_availability(&verge, tun_available).await?;
+        self.update_tooltip_with_availability(app_handle, &verge, tun_available).await?;
         Ok(())
     }
 

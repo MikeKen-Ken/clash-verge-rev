@@ -22,6 +22,7 @@ import { Outlet, useNavigate } from "react-router";
 import { SWRConfig } from "swr";
 
 import { BaseErrorBoundary } from "@/components/base";
+import { ConnectionDataProvider } from "@/providers/connection-data-provider";
 import { LogDataProvider } from "@/providers/log-data-provider";
 import { AutoUpdateBridge } from "@/components/layout/auto-update-bridge";
 import { GoogleCheckSchedulerBridge } from "@/components/layout/google-check-scheduler-bridge";
@@ -327,6 +328,7 @@ const Layout = () => {
           {/* Custom titlebar - rendered only when decorated is false, memoized for performance */}
           {customTitlebar}
 
+          <ConnectionDataProvider>
           <div className="layout-content">
             <div className="layout-content__left">
               <SidebarBrand />
@@ -459,6 +461,7 @@ const Layout = () => {
               </div>
             </div>
           </div>
+          </ConnectionDataProvider>
         </Paper>
       </ThemeProvider>
     </SWRConfig>

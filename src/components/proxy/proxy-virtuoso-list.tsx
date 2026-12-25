@@ -19,7 +19,7 @@ const LIST_STYLE: CSSProperties = { height: "100%", width: "100%" };
 
 interface Props {
   virtuosoRef: RefObject<VirtuosoHandle | null>;
-  scrollerRef: RefObject<Element | null>;
+  onScrollerChange: (el: Element | null) => void;
   renderList: IRenderItem[];
   indent: boolean;
   isChainMode?: boolean;
@@ -47,7 +47,7 @@ interface Props {
 export const ProxyVirtuosoList = (props: Props) => {
   const {
     virtuosoRef,
-    scrollerRef,
+    onScrollerChange,
     renderList,
     indent,
     isChainMode,
@@ -65,14 +65,14 @@ export const ProxyVirtuosoList = (props: Props) => {
   const [scroller, setScroller] = useState<Element | null>(null);
 
   useEffect(() => {
-    scrollerRef.current = scroller;
+    onScrollerChange(scroller);
     if (!scroller || !onScroll) return;
     const options: AddEventListenerOptions = { passive: true };
     scroller.addEventListener("scroll", onScroll, options);
     return () => {
       scroller.removeEventListener("scroll", onScroll, options);
     };
-  }, [scroller, onScroll, scrollerRef]);
+  }, [scroller, onScroll, onScrollerChange]);
 
   const itemContent = useCallback(
     (_index: number, item: IRenderItem) => (

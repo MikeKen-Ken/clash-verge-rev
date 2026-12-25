@@ -17,6 +17,10 @@ const savedPageSearches: Record<SearchablePage, SearchState> = {
   logs: INITIAL_SEARCH_STATE,
 };
 
+const setPageSearch = (page: SearchablePage, state: SearchState): void => {
+  savedPageSearches[page] = state;
+};
+
 export const getSavedPageSearch = (page: SearchablePage): SearchState =>
   savedPageSearches[page];
 
@@ -37,7 +41,7 @@ export const usePageSearch = (page: SearchablePage) => {
 
   const onSearch = useCallback(
     (_matcher: (content: string) => boolean, nextState: SearchState) => {
-      savedPageSearches[page] = nextState;
+      setPageSearch(page, nextState);
       setSearchState(nextState);
     },
     [page],

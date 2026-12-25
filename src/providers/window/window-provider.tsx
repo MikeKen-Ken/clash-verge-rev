@@ -9,7 +9,7 @@ export const WindowProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const currentWindow = useMemo(() => getCurrentWindow(), []);
-  const [decorated, setDecorated] = useState<boolean | null>(null);
+  const [decorated, setDecorated] = useState<boolean | null>(true);
   const [maximized, setMaximized] = useState<boolean | null>(null);
 
   const close = useCallback(async () => {

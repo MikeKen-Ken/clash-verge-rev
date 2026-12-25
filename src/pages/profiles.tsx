@@ -38,7 +38,6 @@ import {
   Grid,
   IconButton,
   MenuItem,
-  TextField,
   Select,
   Stack,
   Tooltip,
@@ -425,11 +424,12 @@ const ProfilePage = () => {
     [profileItems],
   );
 
+  const currentProfileUid = profiles.current;
   const desiredActiveUid = useMemo(() => {
     if (
       runtimePrimaryUid &&
-      (profiles.current === runtimePrimaryUid ||
-        profiles.current === runtimeAllUid)
+      (currentProfileUid === runtimePrimaryUid ||
+        currentProfileUid === runtimeAllUid)
     ) {
       return !udpFilterEnabled && runtimeAllUid
         ? runtimeAllUid
@@ -440,9 +440,9 @@ const ProfilePage = () => {
     }
     return firstLocalUid;
   }, [
+    currentProfileUid,
     firstLocalUid,
     localAllUid,
-    profiles.current,
     runtimeAllUid,
     runtimePrimaryUid,
     udpFilterEnabled,
@@ -801,10 +801,10 @@ const ProfilePage = () => {
   // 强制使用当前 UDP 过滤开关对应的本地主配置或隐藏全量配置
   useEffect(() => {
     if (!desiredActiveUid) return;
-    if (profiles.current === desiredActiveUid) return;
+    if (currentProfileUid === desiredActiveUid) return;
     if (switchingProfileRef.current) return;
     void activateProfile(desiredActiveUid, false);
-  }, [desiredActiveUid, profiles.current, activateProfile]);
+  }, [desiredActiveUid, currentProfileUid, activateProfile]);
 
   const onEnhance = useLockFn(async (notifySuccess: boolean) => {
     if (switchingProfileRef.current) {

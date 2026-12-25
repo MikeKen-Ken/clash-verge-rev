@@ -106,7 +106,7 @@ function ProxyItemMiniInner(props: Props) {
     }
 
     setDelayState({ delay: fallbackDelay, updatedAt });
-  }, [proxy, proxyName, groupName, historyTime, historyDelay]);
+  }, [proxy, groupName, historyTime]);
 
   useEffect(() => {
     updateDelay();

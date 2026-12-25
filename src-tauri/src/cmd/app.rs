@@ -185,8 +185,14 @@ pub async fn download_icon_cache(url: String, name: String) -> CmdResult<String>
 
     let content = response.bytes().await.stringify_err()?;
 
-    let is_html = content.len() > 15
-        && (content.starts_with(b"<!DOCTYPE html") || content.starts_with(b"<html") || content.starts_with(b"<?xml"));
+    let is_svg = content_type.starts_with("image/svg+xml")
+        || name.to_ascii_lowercase().ends_with(".svg");
+
+    let is_html = !is_svg
+        && content.len() > 15
+        && (content.starts_with(b"<!DOCTYPE html")
+            || content.starts_with(b"<html")
+            || content.starts_with(b"<?xml"));
 
     if is_image && !is_html {
         {

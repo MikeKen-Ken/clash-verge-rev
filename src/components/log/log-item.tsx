@@ -89,7 +89,7 @@ const MATCH_OTHER_RULE_REGEX =
   /\s+match\s+(DOMAIN-SUFFIX|DOMAIN|DOMAIN-KEYWORD|GEOIP|IP-CIDR|IP-CIDR6|GEOSITE|PROCESS-NAME|DST-PORT|SRC-PORT|IN-TYPE|IN-PORT|MATCH)\s*\(([^)]*)\)\s*(?:\[([^\]]*)\])?\s*/gi;
 const USING_ARROW_REGEX = /\s*using\s+/;
 const DIAL_MATCH_RULESET_REGEX =
-  /\s*\(?\s*match\s+(?:RULE-SET|RuleSet)\s*[\/\s]\s*([^\s)]+)\s*\)?\s*/gi;
+  /\s*\(?\s*match\s+(?:RULE-SET|RuleSet)\s*[/\s]\s*([^\s)]+)\s*\)?\s*/gi;
 const WHITESPACE_SPLIT_REGEX = /\s+/;
 
 export const compileLogHighlightRegex = (
@@ -243,65 +243,57 @@ const LogItem = memo(({ value, searchState, searchRegex }: Props) => {
     }
 
     // RuleSet(名称) / RULE-SET(名称) 内的规则集名（与方括号内规则载荷区分）
-    {
-      RULESET_NAME_REGEX.lastIndex = 0;
-      let rm: RegExpExecArray | null;
-      while ((rm = RULESET_NAME_REGEX.exec(text)) !== null) {
-        const rawInner = rm[1];
-        const trimmed = rawInner.trim();
-        if (!trimmed) continue;
-        const openParen = rm.index + rm[0].indexOf("(");
-        const lead = rawInner.length - rawInner.trimStart().length;
-        const valueStart = openParen + 1 + lead;
-        const valueEnd = valueStart + trimmed.length;
-        matches.push({
-          start: valueStart,
-          end: valueEnd,
-          text: trimmed,
-          type: "ruleset-name",
-        });
-      }
+    const rulesetMatches = text.matchAll(RULESET_NAME_REGEX);
+    for (const rm of rulesetMatches) {
+      const rawInner = rm[1];
+      const trimmed = rawInner.trim();
+      if (!trimmed || rm.index === undefined) continue;
+      const openParen = rm.index + rm[0].indexOf("(");
+      const lead = rawInner.length - rawInner.trimStart().length;
+      const valueStart = openParen + 1 + lead;
+      const valueEnd = valueStart + trimmed.length;
+      matches.push({
+        start: valueStart,
+        end: valueEnd,
+        text: trimmed,
+        type: "ruleset-name",
+      });
     }
 
     // 规则详情段：高亮所有 (RuleType,value) 或 [RuleType,value] 中的 value，仅 value 部分
     // 扫描整行文本，匹配所有规则类型,值模式
-    {
-      PAREN_RULE_REGEX.lastIndex = 0;
-      BRACKET_RULE_REGEX.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = PAREN_RULE_REGEX.exec(text)) !== null) {
-        const ruleType = m[1];
-        const valueText = m[2];
-        if (valueText.length > 0) {
-          // value 在匹配中的位置：( + ruleType + , 之后
-          const valueStart = m.index + 1 + ruleType.length + 1;
-          matches.push({
-            start: valueStart,
-            end: valueStart + valueText.length,
-            text: valueText,
-            type: "rule-detail-value",
-          });
-        }
+    for (const m of text.matchAll(PAREN_RULE_REGEX)) {
+      if (m.index === undefined) continue;
+      const ruleType = m[1];
+      const valueText = m[2];
+      if (valueText.length > 0) {
+        const valueStart = m.index + 1 + ruleType.length + 1;
+        matches.push({
+          start: valueStart,
+          end: valueStart + valueText.length,
+          text: valueText,
+          type: "rule-detail-value",
+        });
       }
-      while ((m = BRACKET_RULE_REGEX.exec(text)) !== null) {
-        const ruleType = m[1];
-        const valueText = m[2];
-        if (valueText.length > 0) {
-          // value 在匹配中的位置：[ + ruleType + , 之后
-          const valueStart = m.index + 1 + ruleType.length + 1;
-          matches.push({
-            start: valueStart,
-            end: valueStart + valueText.length,
-            text: valueText,
-            type: "rule-detail-value",
-          });
-        }
+    }
+    for (const m of text.matchAll(BRACKET_RULE_REGEX)) {
+      if (m.index === undefined) continue;
+      const ruleType = m[1];
+      const valueText = m[2];
+      if (valueText.length > 0) {
+        const valueStart = m.index + 1 + ruleType.length + 1;
+        matches.push({
+          start: valueStart,
+          end: valueStart + valueText.length,
+          text: valueText,
+          type: "rule-detail-value",
+        });
       }
     }
 
     // 查找 error: 至行尾（优先）、整词 error、i/o timeout
-    ERROR_TO_EOL_REGEX.lastIndex = 0;
-    while ((errToEolMatch = ERROR_TO_EOL_REGEX.exec(text)) !== null) {
+    for (errToEolMatch of text.matchAll(ERROR_TO_EOL_REGEX)) {
+      if (errToEolMatch.index === undefined) continue;
       matches.push({
         start: errToEolMatch.index,
         end: errToEolMatch.index + errToEolMatch[0].length,
@@ -309,26 +301,25 @@ const LogItem = memo(({ value, searchState, searchRegex }: Props) => {
         type: "warning",
       });
     }
-    ERROR_WORD_REGEX.lastIndex = 0;
-    while ((errWordMatch = ERROR_WORD_REGEX.exec(text)) !== null) {
+    for (errWordMatch of text.matchAll(ERROR_WORD_REGEX)) {
+      if (errWordMatch.index === undefined) continue;
       // 若该 error 已包含在某个 error:... 段内则跳过，避免重复
+      const start = errWordMatch.index;
+      const end = start + errWordMatch[0].length;
       const contained = matches.some(
-        (m) =>
-          m.type === "warning" &&
-          m.start <= errWordMatch!.index &&
-          m.end >= errWordMatch!.index + errWordMatch![0].length,
+        (m) => m.type === "warning" && m.start <= start && m.end >= end,
       );
       if (!contained) {
         matches.push({
-          start: errWordMatch.index,
-          end: errWordMatch.index + errWordMatch[0].length,
+          start,
+          end,
           text: errWordMatch[0],
           type: "warning",
         });
       }
     }
-    TIMEOUT_REGEX.lastIndex = 0;
-    while ((timeoutMatch = TIMEOUT_REGEX.exec(text)) !== null) {
+    for (timeoutMatch of text.matchAll(TIMEOUT_REGEX)) {
+      if (timeoutMatch.index === undefined) continue;
       matches.push({
         start: timeoutMatch.index,
         end: timeoutMatch.index + timeoutMatch[0].length,
@@ -337,11 +328,15 @@ const LogItem = memo(({ value, searchState, searchRegex }: Props) => {
       });
     }
 
-    // 按位置排序
-    matches.sort((a, b) => a.start - b.start);
+    // 按位置排序；同一位置优先保留更长的匹配
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
 
-    // 构建元素数组
+    // 构建元素数组，跳过重叠区间防止重复渲染文字
     for (const match of matches) {
+      if (match.start < lastIndex) {
+        continue;
+      }
+
       // 添加匹配前的文本
       if (match.start > lastIndex) {
         elements.push(text.slice(lastIndex, match.start));

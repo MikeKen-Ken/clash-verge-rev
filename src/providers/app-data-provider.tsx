@@ -318,7 +318,7 @@ export const AppDataProvider = ({
         initialPollingTimerRef.current = null;
       }
     };
-  }, [proxiesData?.groups?.length, refreshProxy]);
+  }, [proxiesData?.groups, refreshProxy]);
 
   // 启动时触发 url-test/fallback 组的测速，然后轮询代理数据直到各组的 now 已更新或达到最大次数
   useEffect(() => {

@@ -619,10 +619,14 @@ export const ProxyGroups = (props: Props) => {
     [handleProxyGroupChange, isChainMode, t],
   );
 
+  const handleScrollerChange = useCallback((el: Element | null) => {
+    scrollerRef.current = el;
+  }, []);
+
   const proxyList = (
     <ProxyVirtuosoList
       virtuosoRef={virtuosoRef}
-      scrollerRef={scrollerRef}
+      onScrollerChange={handleScrollerChange}
       renderList={renderList}
       indent={mode === "rule" || mode === "script"}
       isChainMode={isChainMode}

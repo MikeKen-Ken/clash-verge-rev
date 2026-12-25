@@ -18,15 +18,12 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
 import { SidebarStatusPanel } from "@/components/layout/sidebar-status-panel";
-import {
-  computeNonDirectSessionTraffic,
-  resetConnectionTrafficSession,
-  useConnectionData,
-} from "@/hooks/use-connection-data";
+import { resetConnectionTrafficSession } from "@/hooks/use-connection-data";
 import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
 import { useSystemState } from "@/hooks/use-system-state";
 import { useVerge } from "@/hooks/use-verge";
+import { useConnectionSummary } from "@/providers/connection-data-context";
 import { showNotice } from "@/services/notice-service";
 import { copyTextToClipboard } from "@/utils/clipboard";
 import parseTraffic from "@/utils/parse-traffic";
@@ -45,10 +42,8 @@ export const SidebarStatusCard = () => {
     handleToggleAllowLan,
     handleRefreshLanPort,
   } = useLanEndpoints();
-  const {
-    response: { data: connections },
-    sessionStartMs,
-  } = useConnectionData();
+  const { activeConnCount, nonDirectDownload, nonDirectUpload } =
+    useConnectionSummary();
 
   const [popoverAnchor, setPopoverAnchor] = useState<HTMLElement | null>(null);
   const [compactCopied, setCompactCopied] = useState(false);
@@ -66,19 +61,14 @@ export const SidebarStatusCard = () => {
     verge ?? {};
   const tunEnabled = Boolean(enable_tun_mode);
 
-  const nonDirectTraffic = useMemo(
-    () => computeNonDirectSessionTraffic(connections, sessionStartMs),
-    [connections, sessionStartMs],
-  );
   const [dlVal, dlUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.download),
-    [nonDirectTraffic.download],
+    () => parseTraffic(nonDirectDownload),
+    [nonDirectDownload],
   );
   const [ulVal, ulUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.upload),
-    [nonDirectTraffic.upload],
+    () => parseTraffic(nonDirectUpload),
+    [nonDirectUpload],
   );
-  const activeConnCount = connections?.activeConnections?.length ?? 0;
 
   const handleTunToggle = useLockFn(async (value: boolean) => {
     if (!isTunModeAvailable) {

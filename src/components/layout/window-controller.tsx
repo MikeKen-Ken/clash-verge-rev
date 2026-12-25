@@ -1,12 +1,14 @@
 import { Close, CropSquare, FilterNone, Minimize } from "@mui/icons-material";
-import { Box, IconButton } from "@mui/material";
+import { Box, IconButton, Tooltip } from "@mui/material";
 import { forwardRef, useImperativeHandle } from "react";
+import { useTranslation } from "react-i18next";
 
 import { useWindowControls } from "@/hooks/use-window";
 import getSystem from "@/utils/get-system";
 
 export const WindowControls = forwardRef(function WindowControls(props, ref) {
   const OS = getSystem();
+  const { t } = useTranslation();
   const {
     currentWindow,
     maximized,
@@ -53,77 +55,100 @@ export const WindowControls = forwardRef(function WindowControls(props, ref) {
       {OS === "macos" && (
         <>
           {/* macOS 风格：关闭 → 最小化 → 全屏 */}
-          <IconButton size="small" sx={{ fontSize: 14 }} onClick={close}>
-            <Close fontSize="inherit" color="inherit" />
-          </IconButton>
-          <IconButton size="small" sx={{ fontSize: 14 }} onClick={minimize}>
-            <Minimize fontSize="inherit" color="inherit" />
-          </IconButton>
-          <IconButton
-            size="small"
-            sx={{ fontSize: 14 }}
-            onClick={toggleMaximize}
+          <Tooltip title={t("shared.actions.close", "Close")}>
+            <IconButton
+              size="small"
+              aria-label={t("shared.actions.close", "Close")}
+              sx={{ fontSize: 14 }}
+              onClick={close}
+            >
+              <Close fontSize="inherit" color="inherit" />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title={t("layout.components.window.minimize", "Minimize")}>
+            <IconButton
+              size="small"
+              aria-label={t("layout.components.window.minimize", "Minimize")}
+              sx={{ fontSize: 14 }}
+              onClick={minimize}
+            >
+              <Minimize fontSize="inherit" color="inherit" />
+            </IconButton>
+          </Tooltip>
+          <Tooltip
+            title={
+              maximized
+                ? t("layout.components.window.unmaximize", "Restore")
+                : t("layout.components.window.maximize", "Maximize")
+            }
           >
-            {maximized ? (
-              <FilterNone fontSize="inherit" color="inherit" />
-            ) : (
-              <CropSquare fontSize="inherit" color="inherit" />
-            )}
-          </IconButton>
+            <IconButton
+              size="small"
+              aria-label={
+                maximized
+                  ? t("layout.components.window.unmaximize", "Restore")
+                  : t("layout.components.window.maximize", "Maximize")
+              }
+              sx={{ fontSize: 14 }}
+              onClick={toggleMaximize}
+            >
+              {maximized ? (
+                <FilterNone fontSize="inherit" color="inherit" />
+              ) : (
+                <CropSquare fontSize="inherit" color="inherit" />
+              )}
+            </IconButton>
+          </Tooltip>
         </>
       )}
 
-      {OS === "windows" && (
+      {(OS === "windows" || OS === "linux") && (
         <>
-          {/* Windows 风格：最小化 → 最大化 → 关闭 */}
-          <IconButton size="small" sx={{ fontSize: 16 }} onClick={minimize}>
-            <Minimize fontSize="inherit" color="inherit" />
-          </IconButton>
-          <IconButton
-            size="small"
-            sx={{ fontSize: 16 }}
-            onClick={toggleMaximize}
+          {/* Windows / Linux 风格：最小化 → 最大化 → 关闭 */}
+          <Tooltip title={t("layout.components.window.minimize", "Minimize")}>
+            <IconButton
+              size="small"
+              aria-label={t("layout.components.window.minimize", "Minimize")}
+              sx={{ fontSize: 16 }}
+              onClick={minimize}
+            >
+              <Minimize fontSize="inherit" color="inherit" />
+            </IconButton>
+          </Tooltip>
+          <Tooltip
+            title={
+              maximized
+                ? t("layout.components.window.unmaximize", "Restore")
+                : t("layout.components.window.maximize", "Maximize")
+            }
           >
-            {maximized ? (
-              <FilterNone fontSize="inherit" color="inherit" />
-            ) : (
-              <CropSquare fontSize="inherit" color="inherit" />
-            )}
-          </IconButton>
-          <IconButton
-            size="small"
-            sx={{ fontSize: 16, ":hover": { bgcolor: "red", color: "white" } }}
-            onClick={close}
-          >
-            <Close fontSize="inherit" color="inherit" />
-          </IconButton>
-        </>
-      )}
-
-      {OS === "linux" && (
-        <>
-          {/* Linux 桌面常见布局（GNOME/KDE 多为：最小化 → 最大化 → 关闭） */}
-          <IconButton size="small" sx={{ fontSize: 16 }} onClick={minimize}>
-            <Minimize fontSize="inherit" color="inherit" />
-          </IconButton>
-          <IconButton
-            size="small"
-            sx={{ fontSize: 16 }}
-            onClick={toggleMaximize}
-          >
-            {maximized ? (
-              <FilterNone fontSize="inherit" color="inherit" />
-            ) : (
-              <CropSquare fontSize="inherit" color="inherit" />
-            )}
-          </IconButton>
-          <IconButton
-            size="small"
-            sx={{ fontSize: 16, ":hover": { bgcolor: "red", color: "white" } }}
-            onClick={close}
-          >
-            <Close fontSize="inherit" color="inherit" />
-          </IconButton>
+            <IconButton
+              size="small"
+              aria-label={
+                maximized
+                  ? t("layout.components.window.unmaximize", "Restore")
+                  : t("layout.components.window.maximize", "Maximize")
+              }
+              sx={{ fontSize: 16 }}
+              onClick={toggleMaximize}
+            >
+              {maximized ? (
+                <FilterNone fontSize="inherit" color="inherit" />
+              ) : (
+                <CropSquare fontSize="inherit" color="inherit" />
+              )}
+            </IconButton>
+          </Tooltip>
+          <Tooltip title={t("shared.actions.close", "Close")}>
+            <IconButton
+              size="small"
+              aria-label={t("shared.actions.close", "Close")}
+              sx={{ fontSize: 16, ":hover": { bgcolor: "red", color: "white" } }}
+              onClick={close}
+            >
+              <Close fontSize="inherit" color="inherit" />
+            </IconButton>
+          </Tooltip>
         </>
       )}
     </Box>

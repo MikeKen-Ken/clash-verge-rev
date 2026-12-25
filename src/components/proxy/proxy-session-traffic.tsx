@@ -4,10 +4,7 @@ import { alpha, Box, Tooltip, Typography } from "@mui/material";
 import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  computeNonDirectSessionTraffic,
-  useConnectionData,
-} from "@/hooks/use-connection-data";
+import { useConnectionSummary } from "@/providers/connection-data-context";
 import parseTraffic from "@/utils/parse-traffic";
 
 interface Props {
@@ -18,23 +15,15 @@ export const ProxySessionTraffic = memo(function ProxySessionTraffic({
   compact = false,
 }: Props) {
   const { t } = useTranslation();
-  const {
-    response: { data: connections },
-    sessionStartMs,
-  } = useConnectionData();
-
-  const nonDirectTraffic = useMemo(
-    () => computeNonDirectSessionTraffic(connections, sessionStartMs),
-    [connections, sessionStartMs],
-  );
+  const { nonDirectDownload, nonDirectUpload } = useConnectionSummary();
 
   const [downloadText, downloadUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.download),
-    [nonDirectTraffic.download],
+    () => parseTraffic(nonDirectDownload),
+    [nonDirectDownload],
   );
   const [uploadText, uploadUnit] = useMemo(
-    () => parseTraffic(nonDirectTraffic.upload),
-    [nonDirectTraffic.upload],
+    () => parseTraffic(nonDirectUpload),
+    [nonDirectUpload],
   );
 
   return (
@@ -51,8 +40,7 @@ export const ProxySessionTraffic = memo(function ProxySessionTraffic({
           py: compact ? 0.625 : 0.5,
           borderRadius: "8px",
           bgcolor: (theme) => alpha(theme.palette.divider, 0.06),
-          border: (theme) =>
-            `1px solid ${alpha(theme.palette.divider, 0.14)}`,
+          border: (theme) => `1px solid ${alpha(theme.palette.divider, 0.14)}`,
         }}
       >
         <Box
