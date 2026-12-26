@@ -70,18 +70,20 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
     };
   }, [active]);
 
-  const lines: Array<{ text: string; color: string }> = [];
+  const lines: Array<{ id: string; text: string; color: string }> = [];
   const secondary = "text.secondary";
   const phase = status?.phase ?? "idle";
   const finishedAt = status?.finishedAt ?? 0;
 
   if (phase === "running") {
     lines.push({
+      id: "status",
       text: t(`${KEY}.mergeRunning`, { progress: status?.progress ?? 0 }),
       color: "primary.main",
     });
   } else if (phase === "failed") {
     lines.push({
+      id: "status",
       text:
         finishedAt > 0
           ? t(`${KEY}.mergeFailedAt`, {
@@ -95,6 +97,7 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
     });
   } else if ((phase === "success" || phase === "partial") && finishedAt > 0) {
     lines.push({
+      id: "status",
       text:
         phase === "success"
           ? t(`${KEY}.mergeSuccess`, { time: formatMergeTime(finishedAt) })
@@ -108,6 +111,7 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
 
   if (phase === "idle" || phase === "failed" || phase === "running") {
     lines.push({
+      id: "lastMerge",
       text:
         lastMergeAt > 0
           ? t(`${KEY}.lastMerge`, { time: formatMergeTime(lastMergeAt) })
@@ -120,6 +124,7 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
     const uploaded = status?.uploaded;
     if (uploaded) {
       lines.push({
+        id: "uploaded",
         text: t(`${KEY}.mergeUploaded`, {
           device: uploaded.device,
           time: formatMergeTime(uploaded.updatedAt),
@@ -130,10 +135,15 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
     }
     const pulled = status?.pulled ?? [];
     if (pulled.length === 0) {
-      lines.push({ text: t(`${KEY}.mergeNoDevices`), color: "warning.main" });
+      lines.push({
+        id: "noDevices",
+        text: t(`${KEY}.mergeNoDevices`),
+        color: "warning.main",
+      });
     }
     for (const device of pulled) {
       lines.push({
+        id: `pulled-${device.device}-${device.updatedAt}`,
         text: t(`${KEY}.mergePulled`, {
           device: device.device,
           time: formatMergeTime(device.updatedAt),
@@ -144,6 +154,7 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
     }
     for (const skipped of status?.skipped ?? []) {
       lines.push({
+        id: `skipped-${skipped}`,
         text: t(`${KEY}.mergeSkipped`, { device: skipped }),
         color: "warning.main",
       });
@@ -152,8 +163,8 @@ export const ConnectivityMergeStatusText = ({ active, onFinished }: Props) => {
 
   return (
     <Box sx={{ width: "100%" }}>
-      {lines.map((line, index) => (
-        <Typography key={index} variant="body2" color={line.color}>
+      {lines.map((line) => (
+        <Typography key={line.id} variant="body2" color={line.color}>
           {line.text}
         </Typography>
       ))}

@@ -2,8 +2,8 @@ import { Box } from "@mui/material";
 import { useTranslation } from "react-i18next";
 
 import { BasePage } from "@/components/base";
-import SettingSystem from "@/components/setting/setting-system";
 import { NetworkHealthPanel } from "@/components/setting/network-health";
+import SettingSystem from "@/components/setting/setting-system";
 import { showNotice } from "@/services/notice-service";
 
 const SettingPage = () => {

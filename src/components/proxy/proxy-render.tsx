@@ -33,7 +33,6 @@ interface RenderProps {
 
 const ProxyRenderInner = (props: RenderProps) => {
   const {
-    indent,
     item,
     showProxyDetail,
     onHeadState,

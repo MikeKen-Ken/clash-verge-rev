@@ -497,7 +497,10 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
           const existing = loadStore();
           // An empty file that already has sync metadata is a finished clear-all.
           // Copying localStorage back would restore the counters the wipe removed.
-          if (Object.keys(existing).length > 0 && !diskCarriesSyncMetadata(raw)) {
+          if (
+            Object.keys(existing).length > 0 &&
+            !diskCarriesSyncMetadata(raw)
+          ) {
             persistStore(existing);
             scheduleConnectivityPersistenceSync();
             continue;
@@ -523,7 +526,9 @@ export async function hydrateConnectivityStatsFromDisk(): Promise<void> {
 function diskCarriesSyncMetadata(raw: string): boolean {
   try {
     const parsed = JSON.parse(raw) as { _sync?: unknown };
-    return typeof parsed === "object" && parsed !== null && parsed._sync != null;
+    return (
+      typeof parsed === "object" && parsed !== null && parsed._sync != null
+    );
   } catch {
     return false;
   }
@@ -1112,7 +1117,9 @@ export function listConnectivityScoreRows(
       nowSec,
     );
     const pricingActive = pricing.enabled && pricing.sensitivity !== "off";
-    const costFactor = pricingActive ? resolveNodeCostFactor(name, pricing) : 1.0;
+    const costFactor = pricingActive
+      ? resolveNodeCostFactor(name, pricing)
+      : 1.0;
     const sortAvgDelayMs = pricingActive
       ? applyCostAdjustment(
           effectiveAvgDelayMs,

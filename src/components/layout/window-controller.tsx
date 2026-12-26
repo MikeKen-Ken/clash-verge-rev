@@ -143,7 +143,10 @@ export const WindowControls = forwardRef(function WindowControls(props, ref) {
             <IconButton
               size="small"
               aria-label={t("shared.actions.close", "Close")}
-              sx={{ fontSize: 16, ":hover": { bgcolor: "red", color: "white" } }}
+              sx={{
+                fontSize: 16,
+                ":hover": { bgcolor: "red", color: "white" },
+              }}
               onClick={close}
             >
               <Close fontSize="inherit" color="inherit" />

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef } from "react";
-import { selectNodeForGroup } from "@/services/proxy-select-node";
 
 import { markManualProxySelectionStarted } from "@/hooks/use-fallback-switch-notify";
 import { useProfiles } from "@/hooks/use-profiles";
@@ -8,6 +7,7 @@ import {
   setProfileGroupPin,
   syncTrayProxySelection,
 } from "@/services/cmds";
+import { selectNodeForGroup } from "@/services/proxy-select-node";
 import { closeConnectionsForProxyGroup } from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
 
@@ -15,7 +15,10 @@ interface ProxySelectionOptions {
   onSuccess?: () => void;
   onError?: (error: any) => void;
   /** 仅刷新当前选中节点的延迟（不触发全量 refreshProxy）；轮询 1～10s 时若提供则调用此项 */
-  onRefreshSelectedNodeOnly?: (groupName: string, proxyName: string) => void | Promise<void>;
+  onRefreshSelectedNodeOnly?: (
+    groupName: string,
+    proxyName: string,
+  ) => void | Promise<void>;
 }
 
 const supportsClearManualSelection = (groupType?: string) => {
@@ -68,7 +71,10 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
       }
 
       await syncTrayProxySelection().catch((err) => {
-      console.warn("[ProxySelection] clear syncTray failed (non-critical)", err);
+        console.warn(
+          "[ProxySelection] clear syncTray failed (non-critical)",
+          err,
+        );
       });
       onSuccess?.();
       scheduleTimer(() => onSuccess?.(), 450);
@@ -113,24 +119,29 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
       Promise.all([
         selectNodeForGroup(groupName, proxyName, {
           reason: "proxy-ui-manual",
-        }).then((result) => {
-          parallelDoneAt.selectNode = Math.round(
-            performance.now() - tParallel0,
-          );
-          scheduleTimer(() => onSuccess?.(), 50);
-          return result;
-        }).catch((err) => {
-          console.error("=== [CoreSwitch] selectNodeForGroup call failed ===", {
-            组名: groupName,
-            节点名: proxyName,
-            错误: err,
-            "错误信息": err?.message || String(err),
-            "错误堆栈": err?.stack,
-            调用失败: true,
-            时间戳: Date.now(),
-          });
-          throw err;
-        }),
+        })
+          .then((result) => {
+            parallelDoneAt.selectNode = Math.round(
+              performance.now() - tParallel0,
+            );
+            scheduleTimer(() => onSuccess?.(), 50);
+            return result;
+          })
+          .catch((err) => {
+            console.error(
+              "=== [CoreSwitch] selectNodeForGroup call failed ===",
+              {
+                组名: groupName,
+                节点名: proxyName,
+                错误: err,
+                错误信息: err?.message || String(err),
+                错误堆栈: err?.stack,
+                调用失败: true,
+                时间戳: Date.now(),
+              },
+            );
+            throw err;
+          }),
         doPatchCurrent()
           .then(() => {
             parallelDoneAt.patchCurrent = Math.round(
@@ -138,7 +149,7 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
             );
           })
           .catch((err) => {
-          console.error("[ProxySelection] doPatchCurrent failed", err);
+            console.error("[ProxySelection] doPatchCurrent failed", err);
             throw err;
           }),
         syncTrayProxySelection()
@@ -151,19 +162,23 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
             parallelDoneAt.syncTray = Math.round(
               performance.now() - tParallel0,
             );
-          console.warn("[ProxySelection] syncTray failed (non-critical)", err);
+            console.warn(
+              "[ProxySelection] syncTray failed (non-critical)",
+              err,
+            );
           }),
       ])
         .then(() => {
-          const totalParallelMs = Math.round(
-            performance.now() - tParallel0,
+          const totalParallelMs = Math.round(performance.now() - tParallel0);
+          console.log(
+            "[CoreSwitch-Frontend] Parallel phase completed (profile write and tray sync included)",
+            {
+              组: groupName,
+              节点: proxyName,
+              各子项完成距起点_ms: { ...parallelDoneAt },
+              Promise_all总耗时_ms: totalParallelMs,
+            },
           );
-          console.log("[CoreSwitch-Frontend] Parallel phase completed (profile write and tray sync included)", {
-            组: groupName,
-            节点: proxyName,
-            各子项完成距起点_ms: { ...parallelDoneAt },
-            Promise_all总耗时_ms: totalParallelMs,
-          });
 
           debugLog(
             `[ProxySelection] 代理和状态同步完成: ${groupName} -> ${proxyName}`,
@@ -171,40 +186,43 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
 
           void closeConnectionsForProxyGroup(groupName).then((n) => {
             if (n > 0) {
-              debugLog(`[ProxySelection] Closed ${n} connections through group ${groupName}`);
+              debugLog(
+                `[ProxySelection] Closed ${n} connections through group ${groupName}`,
+              );
             }
           });
 
-          const runRefresh = (label: string, delay: number) => {
-              debugLog(`[ProxySelection] ${label} refreshed proxy list`);
+          const runRefresh = (label: string) => {
+            debugLog(`[ProxySelection] ${label} refreshed proxy list`);
             onSuccess?.();
           };
           // 仅刷新当前选中节点延迟（不触发全量 refreshProxy），若未提供则走全量刷新
-          const runRefreshSelectedNodeOnly = (label: string, t: number) => {
-              debugLog(`[ProxySelection] ${label} refreshed selected-node delay only`);
+          const runRefreshSelectedNodeOnly = (label: string) => {
+            debugLog(
+              `[ProxySelection] ${label} refreshed selected-node delay only`,
+            );
             if (onRefreshSelectedNodeOnly) {
               void onRefreshSelectedNodeOnly(groupName, proxyName);
             } else {
               onSuccess?.();
             }
           };
-          scheduleTimer(() => runRefresh("首次", delayMs), delayMs);
-          scheduleTimer(() => runRefresh("二次", delayMs2), delayMs2);
-          scheduleTimer(() => runRefresh("三次(兜底)", delayMs3), delayMs3);
+          scheduleTimer(() => runRefresh("首次"), delayMs);
+          scheduleTimer(() => runRefresh("二次"), delayMs2);
+          scheduleTimer(() => runRefresh("三次(兜底)"), delayMs3);
 
           // 选择后 3.5s 时查询一次：若提供 onRefreshSelectedNodeOnly 则只刷新当前节点延迟，否则全量刷新
-          scheduleTimer(
-            () => runRefreshSelectedNodeOnly("轮询(3.5s)", 3500),
-            3500,
-          );
-
+          scheduleTimer(() => runRefreshSelectedNodeOnly("轮询(3.5s)"), 3500);
         })
         .catch((err) => {
-          console.error("=== [ProxySelection] Backend synchronization failed ===", {
-            错误: err,
-            组名: groupName,
-            目标节点: proxyName,
-          });
+          console.error(
+            "=== [ProxySelection] Backend synchronization failed ===",
+            {
+              错误: err,
+              组名: groupName,
+              目标节点: proxyName,
+            },
+          );
           scheduleTimer(() => onSuccess?.(), delayMs);
         });
     },

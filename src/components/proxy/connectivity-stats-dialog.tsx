@@ -55,15 +55,6 @@ import {
   type ConnectivityScoreRow,
 } from "@/services/proxy-connectivity-stats";
 import {
-  getProxyPricingConfig,
-  saveProxyPricingConfig,
-  setSubscriptionPriceTier,
-  subscribeProxyPricing,
-  type ProxyPriceSensitivity,
-  type ProxyPriceTier,
-  type ProxyPricingConfig,
-} from "@/services/proxy-pricing";
-import {
   isConnectivityWebdavConfigured,
   isConnectivityWebdavHttps,
   mergeConnectivityStatsNow,
@@ -73,6 +64,15 @@ import {
   isAutoSelectGroupType,
   memberNamesFromGroupAll,
 } from "@/services/proxy-live-connectivity-order";
+import {
+  getProxyPricingConfig,
+  saveProxyPricingConfig,
+  setSubscriptionPriceTier,
+  subscribeProxyPricing,
+  type ProxyPriceSensitivity,
+  type ProxyPriceTier,
+  type ProxyPricingConfig,
+} from "@/services/proxy-pricing";
 import { nativeConfirm } from "@/utils/native-confirm";
 
 const KEY = "proxies.page.connectivityStats";
@@ -144,7 +144,10 @@ function formatRowSecondary(row: ConnectivityScoreRow, t: TFunction): string {
   );
 }
 
-function sortRows(rows: ConnectivityScoreRow[], mode: SortMode): ConnectivityScoreRow[] {
+function sortRows(
+  rows: ConnectivityScoreRow[],
+  mode: SortMode,
+): ConnectivityScoreRow[] {
   if (mode === "score") return rows;
   const copy = [...rows];
   copy.sort((a, b) => {
@@ -231,13 +234,13 @@ export const ConnectivityStatsDialog = ({
 
   const reloadRows = useCallback(async () => {
     await hydrateConnectivityStatsFromDisk();
+    setPricingConfig(getProxyPricingConfig());
     setRows(listConnectivityScoreRows(leafProxyNames));
     setHasAnyStored(hasStoredConnectivityStats());
   }, [leafProxyNames]);
 
   useEffect(() => {
     if (open) {
-      setPricingConfig(getProxyPricingConfig());
       void reloadRows();
     }
   }, [open, reloadRows]);
@@ -637,7 +640,9 @@ export const ConnectivityStatsDialog = ({
               />
             }
             label={
-              <Typography variant="body2">{t(`${KEY}.withStatsOnly`)}</Typography>
+              <Typography variant="body2">
+                {t(`${KEY}.withStatsOnly`)}
+              </Typography>
             }
             sx={{ mr: 0 }}
           />
@@ -646,11 +651,15 @@ export const ConnectivityStatsDialog = ({
         <List sx={{ py: 0, minHeight: 250 }}>
           {visibleRows.length === 0 ? (
             <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
-              {rows.length === 0 ? t(`${KEY}.noNodes`) : t(`${KEY}.noMatchingNodes`)}
+              {rows.length === 0
+                ? t(`${KEY}.noNodes`)
+                : t(`${KEY}.noMatchingNodes`)}
             </Typography>
           ) : (
             <Virtuoso
-              style={{ height: Math.min(420, Math.max(250, visibleRows.length * 74)) }}
+              style={{
+                height: Math.min(420, Math.max(250, visibleRows.length * 74)),
+              }}
               totalCount={visibleRows.length}
               itemContent={(index) => {
                 const row = visibleRows[index];
@@ -701,7 +710,12 @@ export const ConnectivityStatsDialog = ({
                   >
                     <ListItemText
                       primary={
-                        <Box display="flex" alignItems="center" gap={0.75} minWidth={0}>
+                        <Box
+                          display="flex"
+                          alignItems="center"
+                          gap={0.75}
+                          minWidth={0}
+                        >
                           <Typography
                             variant="subtitle1"
                             component="div"
@@ -716,7 +730,9 @@ export const ConnectivityStatsDialog = ({
                               <Chip
                                 size="small"
                                 label={`${Math.round(row.costFactor * 100) / 100}x`}
-                                color={row.costFactor < 1 ? "success" : "warning"}
+                                color={
+                                  row.costFactor < 1 ? "success" : "warning"
+                                }
                                 variant="outlined"
                                 sx={{ height: 18, fontSize: 11, flexShrink: 0 }}
                               />

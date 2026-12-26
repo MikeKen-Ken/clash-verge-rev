@@ -1,4 +1,3 @@
-import { ProfileActivationStatus } from "@/components/profile/profile-activation-status";
 import {
   closestCenter,
   DndContext,
@@ -46,7 +45,15 @@ import { listen, TauriEvent } from "@tauri-apps/api/event";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { readTextFile } from "@tauri-apps/plugin-fs";
 import { useLockFn } from "ahooks";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router";
 import useSWR, { mutate } from "swr";
@@ -55,6 +62,7 @@ import { closeAllConnections } from "tauri-plugin-mihomo-api";
 import { BasePage, BaseStyledTextField, DialogRef } from "@/components/base";
 import { GoogleCheckDialog } from "@/components/profile/google-check-dialog";
 import { GroupSubscriptionDialog } from "@/components/profile/group-subscription-dialog";
+import { ProfileActivationStatus } from "@/components/profile/profile-activation-status";
 import { ProfileItem } from "@/components/profile/profile-item";
 import { ProfileMore } from "@/components/profile/profile-more";
 import {
@@ -77,12 +85,12 @@ import {
   patchProfile,
   reorderProfile,
 } from "@/services/cmds";
-import { showNotice } from "@/services/notice-service";
 import {
   getGoogleCheckReport,
   loadGoogleCheckConfig,
   runGoogleRegionCheck,
 } from "@/services/google-region-check";
+import { showNotice } from "@/services/notice-service";
 import {
   applyProfileGlobalUpdateHours,
   GLOBAL_UPDATE_INTERVAL_OPTIONS,
@@ -165,9 +173,8 @@ const ProfilePage = () => {
   const [mergeInclusion, setMergeInclusion] = useState<Record<string, boolean>>(
     loadMergeInclusionMap,
   );
-  const [udpFilterEnabled, setUdpFilterEnabled] = useState<boolean>(
-    loadUdpFilterEnabled,
-  );
+  const [udpFilterEnabled, setUdpFilterEnabled] =
+    useState<boolean>(loadUdpFilterEnabled);
 
   // 防止重复切换
   const switchingProfileRef = useRef<string | null>(null);
@@ -471,28 +478,34 @@ const ProfilePage = () => {
     }
   });
 
-  const onMergeInclusionChange = useLockFn(async (uid: string, included: boolean) => {
-    const next = { ...mergeInclusion, [uid]: included };
-    setMergeInclusion(next);
-    localStorage.setItem(MERGE_INCLUSION_STORAGE_KEY, JSON.stringify(next));
-    await onGenerateMergedProfile(next);
-  });
+  const effectiveMergeInclusion = useMemo(() => {
+    if (mergeTargetIndex < 0) return mergeInclusion;
+    let changed = false;
+    const next = { ...mergeInclusion };
+    profileItems.slice(mergeTargetIndex + 1).forEach((item) => {
+      if (!isMergeSourceCandidate(item) || next[item.uid] !== undefined) return;
+      next[item.uid] = item.type === "remote";
+      changed = true;
+    });
+    return changed ? next : mergeInclusion;
+  }, [mergeInclusion, profileItems, mergeTargetIndex]);
+
+  const onMergeInclusionChange = useLockFn(
+    async (uid: string, included: boolean) => {
+      const next = { ...effectiveMergeInclusion, [uid]: included };
+      setMergeInclusion(next);
+      localStorage.setItem(MERGE_INCLUSION_STORAGE_KEY, JSON.stringify(next));
+      await onGenerateMergedProfile(next);
+    },
+  );
 
   useEffect(() => {
-    if (mergeTargetIndex < 0) return;
-    setMergeInclusion((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      profileItems.slice(mergeTargetIndex + 1).forEach((item) => {
-        if (!isMergeSourceCandidate(item) || next[item.uid] !== undefined) return;
-        next[item.uid] = item.type === "remote";
-        changed = true;
-      });
-      if (!changed) return prev;
-      localStorage.setItem(MERGE_INCLUSION_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, [profileItems, mergeTargetIndex]);
+    if (effectiveMergeInclusion === mergeInclusion) return;
+    localStorage.setItem(
+      MERGE_INCLUSION_STORAGE_KEY,
+      JSON.stringify(effectiveMergeInclusion),
+    );
+  }, [effectiveMergeInclusion, mergeInclusion]);
 
   const currentActivatings = () => {
     return [...new Set([profiles.current ?? ""])].filter(Boolean);
@@ -553,7 +566,9 @@ const ProfilePage = () => {
 
     while (retryCount < maxRetries) {
       try {
-        debugLog(`[ImportRefresh] Refreshing profile data, attempt ${retryCount + 1}`);
+        debugLog(
+          `[ImportRefresh] Refreshing profile data, attempt ${retryCount + 1}`,
+        );
 
         // 强制刷新，绕过所有缓存
         const fresh = await mutateProfiles(undefined, {
@@ -571,7 +586,10 @@ const ProfilePage = () => {
         }
         return;
       } catch (error) {
-        console.error(`[ImportRefresh] Refresh attempt ${retryCount + 1} failed:`, error);
+        console.error(
+          `[ImportRefresh] Refresh attempt ${retryCount + 1} failed:`,
+          error,
+        );
         retryCount++;
         await new Promise((resolve) =>
           setTimeout(resolve, baseDelay * retryCount),
@@ -580,7 +598,9 @@ const ProfilePage = () => {
     }
 
     // 所有重试失败后的最后尝试
-    console.warn(`[ImportRefresh] Regular refresh failed; clearing cache and retrying`);
+    console.warn(
+      `[ImportRefresh] Regular refresh failed; clearing cache and retrying`,
+    );
     try {
       // 清除SWR缓存并重新获取
       const fresh = await mutate("getProfiles", getProfiles(), {
@@ -594,7 +614,10 @@ const ProfilePage = () => {
         3000,
       );
     } catch (finalError) {
-      console.error(`[ImportRefresh] Final refresh attempt failed:`, finalError);
+      console.error(
+        `[ImportRefresh] Final refresh attempt failed:`,
+        finalError,
+      );
       showNotice.error(
         "profiles.page.feedback.notifications.importSuccess",
         5000,
@@ -624,7 +647,9 @@ const ProfilePage = () => {
           !abortController.signal.aborted
         ) {
           await activateSelected();
-          debugLog(`[Profile] Background processing completed, sequence: ${sequence}`);
+          debugLog(
+            `[Profile] Background processing completed, sequence: ${sequence}`,
+          );
         } else {
           debugProfileSwitch(
             "BACKGROUND_TASK_SKIPPED",
@@ -642,12 +667,18 @@ const ProfilePage = () => {
   const activateProfile = useCallback(
     async (profile: string, notifySuccess: boolean) => {
       if (profiles.current === profile && !notifySuccess) {
-        debugLog(`[Profile] Target profile ${profile} is already active; skipping switch`);
+        debugLog(
+          `[Profile] Target profile ${profile} is already active; skipping switch`,
+        );
         return;
       }
 
       const currentSequence = ++requestSequenceRef.current;
-      debugProfileSwitch("NEW_REQUEST", profile, `Sequence: ${currentSequence}`);
+      debugProfileSwitch(
+        "NEW_REQUEST",
+        profile,
+        `Sequence: ${currentSequence}`,
+      );
 
       // 处理中断逻辑
       const previousSwitching = switchingProfileRef.current;
@@ -663,7 +694,11 @@ const ProfilePage = () => {
 
       // 初始化切换状态
       switchingProfileRef.current = profile;
-      debugProfileSwitch("SWITCH_START", profile, `Sequence: ${currentSequence}`);
+      debugProfileSwitch(
+        "SWITCH_START",
+        profile,
+        `Sequence: ${currentSequence}`,
+      );
 
       const currentAbortController = new AbortController();
       abortControllerRef.current = currentAbortController;
@@ -774,20 +809,6 @@ const ProfilePage = () => {
       cleanupSwitchState,
     ],
   );
-  const onSelect = async (current: string, force: boolean) => {
-    // 阻止重复点击或已激活的profile
-    if (switchingProfileRef.current === current) {
-      debugProfileSwitch("DUPLICATE_CLICK_IGNORED", current);
-      return;
-    }
-
-    if (!force && current === profiles.current) {
-      debugProfileSwitch("ALREADY_CURRENT_IGNORED", current);
-      return;
-    }
-
-    await activateProfile(current, true);
-  };
 
   useEffect(() => {
     (async () => {
@@ -855,7 +876,7 @@ const ProfilePage = () => {
           (item) =>
             item.uid === uid &&
             isMergeSourceCandidate(item) &&
-            isProfileIncludedInMerge(item, mergeInclusion),
+            isProfileIncludedInMerge(item, effectiveMergeInclusion),
         );
     try {
       setActivatings([
@@ -884,7 +905,10 @@ const ProfilePage = () => {
         setMergeInclusion((prev) => {
           const next = { ...prev };
           delete next[uid];
-          localStorage.setItem(MERGE_INCLUSION_STORAGE_KEY, JSON.stringify(next));
+          localStorage.setItem(
+            MERGE_INCLUSION_STORAGE_KEY,
+            JSON.stringify(next),
+          );
           return next;
         });
       }
@@ -1300,7 +1324,7 @@ const ProfilePage = () => {
                     isMergeSourceCandidate(item);
                   const mergeIncluded = isProfileIncludedInMerge(
                     item,
-                    mergeInclusion,
+                    effectiveMergeInclusion,
                   );
                   const activeFileUid = resolveActiveProfileVariantUid(item, {
                     firstLocalUid,
@@ -1311,7 +1335,10 @@ const ProfilePage = () => {
                     currentUid: profiles.current,
                   });
                   return (
-                    <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={item.file}>
+                    <Grid
+                      size={{ xs: 12, sm: 6, md: 4, lg: 3 }}
+                      key={item.file}
+                    >
                       <ProfileItem
                         id={item.uid}
                         selected={isActivePrimary}
@@ -1327,7 +1354,7 @@ const ProfilePage = () => {
                         onMergeIncludedChange={(included) =>
                           onMergeInclusionChange(item.uid, included)
                         }
-                        onSelect={() => { }}
+                        onSelect={() => {}}
                         onEdit={() => viewerRef.current?.edit(item)}
                         onSave={async (prev, curr) => {
                           if (prev !== curr) {
@@ -1347,7 +1374,7 @@ const ProfilePage = () => {
                         onDelete={() => onDelete(item.uid)}
                         batchMode={false}
                         isSelected={false}
-                        onSelectionChange={() => { }}
+                        onSelectionChange={() => {}}
                       />
                     </Grid>
                   );

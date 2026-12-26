@@ -630,7 +630,8 @@ export function sortProxiesByConnectivity<T>(
   if (items.length <= 1) return items;
 
   const context = scoreContext ?? buildConnectivityScoreContext();
-  const decorated: Array<{ item: T; originalIndex: number; score: number }> = [];
+  const decorated: Array<{ item: T; originalIndex: number; score: number }> =
+    [];
   const pinnedTail: T[] = [];
 
   items.forEach((item, originalIndex) => {

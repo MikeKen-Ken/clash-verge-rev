@@ -36,7 +36,8 @@ export const isLanSourceIp = (ip: string | undefined): boolean => {
 
   // IPv4 private ranges; exclude IPv4 link-local
   if (normalized.startsWith("169.254.")) return false;
-  if (normalized.startsWith("192.168.") || normalized.startsWith("10.")) return true;
+  if (normalized.startsWith("192.168.") || normalized.startsWith("10."))
+    return true;
   const second = Number(normalized.split(".")[1] || "-1");
   return normalized.startsWith("172.") && second >= 16 && second <= 31;
 };
@@ -54,12 +55,16 @@ export const buildLanDeviceItems = (
 
   return Array.from(byIp.entries())
     .map(([sourceIp, list]) => {
-      const latestConnection = list.reduce<IConnectionsItem | null>((latest, conn) => {
-        if (!latest) return conn;
-        return new Date(conn.start || 0).getTime() > new Date(latest.start || 0).getTime()
-          ? conn
-          : latest;
-      }, null);
+      const latestConnection = list.reduce<IConnectionsItem | null>(
+        (latest, conn) => {
+          if (!latest) return conn;
+          return new Date(conn.start || 0).getTime() >
+            new Date(latest.start || 0).getTime()
+            ? conn
+            : latest;
+        },
+        null,
+      );
       const latestHost = latestConnection
         ? latestConnection.metadata?.host
           ? `${latestConnection.metadata.host}:${latestConnection.metadata.destinationPort}`
@@ -72,13 +77,17 @@ export const buildLanDeviceItems = (
         upload: list.reduce((sum, conn) => sum + (conn.upload ?? 0), 0),
         download: list.reduce((sum, conn) => sum + (conn.download ?? 0), 0),
         latestStart: list.reduce(
-          (latest, conn) => Math.max(latest, new Date(conn.start || 0).getTime()),
+          (latest, conn) =>
+            Math.max(latest, new Date(conn.start || 0).getTime()),
           0,
         ),
         latestHost,
       };
     })
-    .sort((a, b) => b.connectionCount - a.connectionCount || b.latestStart - a.latestStart);
+    .sort(
+      (a, b) =>
+        b.connectionCount - a.connectionCount || b.latestStart - a.latestStart,
+    );
 };
 
 export const extractLocalInterfaceIps = (
@@ -106,7 +115,10 @@ export const isRemoteLanClientConnection = (
 ): boolean => {
   const sourceIp = (conn.metadata?.sourceIP || "").trim();
   if (!isLanSourceIp(sourceIp)) return false;
-  if (localInterfaceIps.has(sourceIp) || localInterfaceIps.has(sourceIp.toLowerCase())) {
+  if (
+    localInterfaceIps.has(sourceIp) ||
+    localInterfaceIps.has(sourceIp.toLowerCase())
+  ) {
     return false;
   }
   const processName = (conn.metadata?.process || "").trim();

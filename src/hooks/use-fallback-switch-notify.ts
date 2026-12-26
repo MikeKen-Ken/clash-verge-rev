@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useAppData } from "@/providers/app-data-context";
+import { useEffect, useRef } from "react";
 
+import { useAppData } from "@/providers/app-data-context";
 import { debugLog } from "@/utils/debug";
 
 // 关闭连接操作的时间戳（此后一段时间内不发送 fallback 切换通知）
@@ -34,7 +34,9 @@ const MANUAL_PROXY_SELECTION_NOTIFY_COOLDOWN = 10000; // 10秒
  */
 export const markCloseConnectionsStarted = () => {
   closeConnectionsTimestamp = Date.now();
-  debugLog(`[FallbackNotify] Close connections started at ${closeConnectionsTimestamp}`);
+  debugLog(
+    `[FallbackNotify] Close connections started at ${closeConnectionsTimestamp}`,
+  );
 };
 
 /**
@@ -43,7 +45,9 @@ export const markCloseConnectionsStarted = () => {
  */
 export const markProxyModeChanged = () => {
   proxyModeChangeTimestamp = Date.now();
-  debugLog(`[FallbackNotify] Proxy mode changed at ${proxyModeChangeTimestamp}`);
+  debugLog(
+    `[FallbackNotify] Proxy mode changed at ${proxyModeChangeTimestamp}`,
+  );
 };
 
 /**
@@ -52,7 +56,9 @@ export const markProxyModeChanged = () => {
  */
 export const markManualDelayCheckStarted = () => {
   manualDelayCheckTimestamp = Date.now();
-  debugLog(`[FallbackNotify] Manual delay check started at ${manualDelayCheckTimestamp}`);
+  debugLog(
+    `[FallbackNotify] Manual delay check started at ${manualDelayCheckTimestamp}`,
+  );
 };
 
 /**
@@ -61,7 +67,9 @@ export const markManualDelayCheckStarted = () => {
  */
 export const markManualProxySelectionStarted = () => {
   manualProxySelectionTimestamp = Date.now();
-  debugLog(`[FallbackNotify] Manual proxy selection started at ${manualProxySelectionTimestamp}`);
+  debugLog(
+    `[FallbackNotify] Manual proxy selection started at ${manualProxySelectionTimestamp}`,
+  );
 };
 
 /**
@@ -69,39 +77,55 @@ export const markManualProxySelectionStarted = () => {
  */
 export const isInNotifyCooldown = () => {
   const now = Date.now();
-  
+
   // 检查关闭连接冷却期（10秒）
   if (closeConnectionsTimestamp > 0) {
     const closeElapsed = now - closeConnectionsTimestamp;
     if (closeElapsed < CLOSE_CONNECTIONS_NOTIFY_COOLDOWN) {
-      return { inCooldown: true, reason: "close_connections", elapsed: closeElapsed };
+      return {
+        inCooldown: true,
+        reason: "close_connections",
+        elapsed: closeElapsed,
+      };
     }
   }
-  
+
   // 检查代理模式切换冷却期（1分钟）
   if (proxyModeChangeTimestamp > 0) {
     const modeElapsed = now - proxyModeChangeTimestamp;
     if (modeElapsed < PROXY_MODE_CHANGE_NOTIFY_COOLDOWN) {
-      return { inCooldown: true, reason: "proxy_mode_change", elapsed: modeElapsed };
+      return {
+        inCooldown: true,
+        reason: "proxy_mode_change",
+        elapsed: modeElapsed,
+      };
     }
   }
-  
+
   // 检查手动测速冷却期（10秒）
   if (manualDelayCheckTimestamp > 0) {
     const delayElapsed = now - manualDelayCheckTimestamp;
     if (delayElapsed < MANUAL_DELAY_CHECK_NOTIFY_COOLDOWN) {
-      return { inCooldown: true, reason: "manual_delay_check", elapsed: delayElapsed };
+      return {
+        inCooldown: true,
+        reason: "manual_delay_check",
+        elapsed: delayElapsed,
+      };
     }
   }
-  
+
   // 检查手动选择节点冷却期（10秒）
   if (manualProxySelectionTimestamp > 0) {
     const selectionElapsed = now - manualProxySelectionTimestamp;
     if (selectionElapsed < MANUAL_PROXY_SELECTION_NOTIFY_COOLDOWN) {
-      return { inCooldown: true, reason: "manual_proxy_selection", elapsed: selectionElapsed };
+      return {
+        inCooldown: true,
+        reason: "manual_proxy_selection",
+        elapsed: selectionElapsed,
+      };
     }
   }
-  
+
   return { inCooldown: false, reason: null, elapsed: 0 };
 };
 
@@ -133,7 +157,10 @@ export const useFallbackSwitchNotify = () => {
     if (!isInitializedRef.current) {
       previousGroupsRef.current = currentGroups;
       isInitializedRef.current = true;
-      debugLog("[FallbackNotify] Initialized with groups:", Object.fromEntries(currentGroups));
+      debugLog(
+        "[FallbackNotify] Initialized with groups:",
+        Object.fromEntries(currentGroups),
+      );
       return;
     }
 
@@ -165,10 +192,15 @@ export const useFallbackSwitchNotify = () => {
             to: currentNow,
           })
             .then(() => {
-              debugLog(`[FallbackNotify] Notification sent for group ${groupName}`);
+              debugLog(
+                `[FallbackNotify] Notification sent for group ${groupName}`,
+              );
             })
             .catch((error: unknown) => {
-              console.error(`[FallbackNotify] Failed to send notification:`, error);
+              console.error(
+                `[FallbackNotify] Failed to send notification:`,
+                error,
+              );
             });
         }
       }

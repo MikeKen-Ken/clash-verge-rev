@@ -1,5 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import useSWR from "swr";
 import {
   getBaseConfig,
@@ -23,15 +29,19 @@ import {
   type ConnectivityMergeStatus,
 } from "@/services/cmds";
 import { SWR_DEFAULTS, SWR_MIHOMO } from "@/services/config";
-import {
-  beginDelayCheckManualOverrideTracking,
-  hasDelayCheckManualOverride,
-} from "@/services/delay-check-manual-override";
 import delayManager, {
   getGroupDelayTimeout,
   setDefaultHealthCheck,
   type DelayUpdate,
 } from "@/services/delay";
+import {
+  beginDelayCheckManualOverrideTracking,
+  hasDelayCheckManualOverride,
+} from "@/services/delay-check-manual-override";
+import {
+  bindProfileUpdateLoadingCache,
+  startProfileGlobalUpdate,
+} from "@/services/profile-global-update";
 import {
   buildConnectivityScoreContext,
   hydrateConnectivityStatsFromDisk,
@@ -46,10 +56,6 @@ import {
   stopDelayTestEarlyPickers,
   type DelayTestEarlyPicker,
 } from "@/services/proxy-live-connectivity-order";
-import {
-  bindProfileUpdateLoadingCache,
-  startProfileGlobalUpdate,
-} from "@/services/profile-global-update";
 import { useLoadingCache, useSetLoadingCache } from "@/services/states";
 
 import {
@@ -163,7 +169,7 @@ export const AppDataProvider = ({
     return mutateRules();
   }, [mutateRules]);
 
-  const hasTriggeredStartupFallback = useRef(false);
+  const hasTriggeredStartupFallbackRef = useRef(false);
   /** 首次加载后轮询时记录的「所有组」初始 now，用于判断核心是否已应用 profile selected 等 */
   const initialNowAllGroupsRef = useRef<Map<string, string> | null>(null);
   const initialPollingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -322,7 +328,10 @@ export const AppDataProvider = ({
 
   // 启动时触发 url-test/fallback 组的测速，然后轮询代理数据直到各组的 now 已更新或达到最大次数
   useEffect(() => {
-    if (!proxiesData?.groups?.length || hasTriggeredStartupFallback.current) {
+    if (
+      !proxiesData?.groups?.length ||
+      hasTriggeredStartupFallbackRef.current
+    ) {
       return;
     }
     const groups = proxiesData.groups as IProxyGroupItem[];
@@ -332,7 +341,7 @@ export const AppDataProvider = ({
         g.name !== "Direct" &&
         g.name !== "Final",
     );
-    hasTriggeredStartupFallback.current = true;
+    hasTriggeredStartupFallbackRef.current = true;
     if (urlTestOrFallback.length === 0) return;
     initialNowByGroupRef.current = new Map(
       urlTestOrFallback.map((g) => [g.name, g.now ?? ""]),
@@ -571,7 +580,7 @@ export const AppDataProvider = ({
 
       lastProfileId = newProfileId;
       lastProfileUpdateTime = now;
-      hasTriggeredStartupFallback.current = false;
+      hasTriggeredStartupFallbackRef.current = false;
 
       scheduleTimeout(() => {
         refreshProxy().catch((error) =>
@@ -587,7 +596,10 @@ export const AppDataProvider = ({
         }
         if (ruleProvidersEnabledRef.current) {
           refreshRuleProviders().catch((error) =>
-            console.warn("[DataProvider] Rule providers refresh failed:", error),
+            console.warn(
+              "[DataProvider] Rule providers refresh failed:",
+              error,
+            ),
           );
         }
       }, 200);
@@ -598,7 +610,7 @@ export const AppDataProvider = ({
       if (now - lastClashRefreshTime <= refreshThrottle) return;
 
       lastClashRefreshTime = now;
-      // 背景/白名单配置重载不重置 hasTriggeredStartupFallback，避免反复触发全组启动测速
+      // 背景/白名单配置重载不重置 hasTriggeredStartupFallbackRef，避免反复触发全组启动测速
       scheduleTimeout(async () => {
         await Promise.all([
           refreshProxy().catch((error) =>
@@ -805,8 +817,10 @@ export const AppDataProvider = ({
       uptime: 0,
 
       // 提供者数据
-      proxyProviders: (proxyProviders || {}) as AppStaticDataContextType["proxyProviders"],
-      ruleProviders: (ruleProviders?.providers || {}) as AppStaticDataContextType["ruleProviders"],
+      proxyProviders: (proxyProviders ||
+        {}) as AppStaticDataContextType["proxyProviders"],
+      ruleProviders: (ruleProviders?.providers ||
+        {}) as AppStaticDataContextType["ruleProviders"],
 
       systemProxyAddress: calculateSystemProxyAddress(),
 

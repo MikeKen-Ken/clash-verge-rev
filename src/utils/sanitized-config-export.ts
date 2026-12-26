@@ -218,10 +218,7 @@ export function redactRuleProviderUrl(rawUrl: string): {
   }
 }
 
-function redactDnsValue(
-  value: unknown,
-  onRedacted: () => void,
-): unknown {
+function redactDnsValue(value: unknown, onRedacted: () => void): unknown {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {

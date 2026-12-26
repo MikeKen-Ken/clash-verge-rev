@@ -184,7 +184,9 @@ export function ThemeViewer(props: { ref?: React.Ref<DialogRef> }) {
             <Suspense fallback={null}>
               <EditorViewer
                 open={true}
-                title={t("settings.components.verge.theme.dialogs.editCssTitle")}
+                title={t(
+                  "settings.components.verge.theme.dialogs.editCssTitle",
+                )}
                 initialData={loadCss}
                 dataKey="theme-css"
                 language="css"

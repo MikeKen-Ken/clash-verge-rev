@@ -728,8 +728,8 @@ const GoogleCheckDialogBody = ({
               sx={{ mb: 1.5 }}
             >
               全流程纯匿名无痕请求（不带个人账号 Cookie/Token）；单订阅内最多{" "}
-              {MAX_PER_SUBSCRIPTION_CONCURRENCY} 并发并自动退避
-              429；目标数为 0 时全量检测，大于 0 时凑够即停。
+              {MAX_PER_SUBSCRIPTION_CONCURRENCY} 并发并自动退避 429；目标数为 0
+              时全量检测，大于 0 时凑够即停。
             </Typography>
 
             {configError && (
@@ -1087,8 +1087,7 @@ const GoogleCheckDialogBody = ({
               {configDraft.targetCleanCount > 0
                 ? "凑够目标干净节点即停"
                 : "全量检测所有合规候选节点"}
-              ；明确送中节点按指纹冷却{" "}
-              {configDraft.quarantineDays}{" "}
+              ；明确送中节点按指纹冷却 {configDraft.quarantineDays}{" "}
               天，不满足保底时自动复查早期冷却节点。
             </Typography>
             <Button

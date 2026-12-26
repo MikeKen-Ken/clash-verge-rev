@@ -2,10 +2,10 @@ import { useLockFn } from "ahooks";
 import useSWR, { mutate } from "swr";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
 
+import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 import { useVerge } from "@/hooks/use-verge";
 import { useAppStaticData } from "@/providers/app-data-context";
 import { getAutotemProxy } from "@/services/cmds";
-import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
 import { closeConnectionsExcludingDirectWithFallback } from "@/utils/close-connections";
 
 // 系统代理状态检测统一逻辑

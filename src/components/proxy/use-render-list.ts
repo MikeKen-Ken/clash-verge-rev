@@ -416,8 +416,8 @@ export const useRenderList = (
           group.type,
           regionFilter,
           hideUnavailableNodes,
-          [group.now, group.fixed].filter(
-            (name): name is string => Boolean(name),
+          [group.now, group.fixed].filter((name): name is string =>
+            Boolean(name),
           ),
           sharedScoreContext,
         );
@@ -497,7 +497,11 @@ export const useRenderList = (
     const visibleItems = retList.filter(
       (item: IRenderItem) => !item.group.hidden,
     );
-    if (hasGlobalSearch && visibleItems.length === 0 && renderGroups.length > 0) {
+    if (
+      hasGlobalSearch &&
+      visibleItems.length === 0 &&
+      renderGroups.length > 0
+    ) {
       return [
         {
           type: 3,

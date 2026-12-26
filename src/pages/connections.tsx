@@ -16,7 +16,14 @@ import {
   Tooltip,
 } from "@mui/material";
 import { useLockFn } from "ahooks";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import { closeAllConnections } from "tauri-plugin-mihomo-api";
@@ -33,23 +40,13 @@ import {
 } from "@/components/connection/connection-detail";
 import { ConnectionItem } from "@/components/connection/connection-item";
 import { ConnectionTable } from "@/components/connection/connection-table";
-import { LanDevicesGrid } from "@/components/connection/lan-devices-grid";
 import {
   CONNECTION_ORDER_OPTIONS,
   filterConnectionsForDisplay,
   type ConnectionNetworkFilter,
   type ConnectionOrderKey,
 } from "@/components/connection/filter-connections";
-import { useConnectionDataContext } from "@/providers/connection-data-context";
-import { usePageSearch } from "@/hooks/use-page-search";
-import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
-import {
-  CLOSED_CONNECTIONS_LIMITS,
-  DEFAULT_CLOSED_CONNECTIONS_LIMIT,
-  useConnectionSetting,
-} from "@/hooks/use-connection-setting";
-import { useClash } from "@/hooks/use-clash";
-import { showNotice } from "@/services/notice-service";
+import { LanDevicesGrid } from "@/components/connection/lan-devices-grid";
 import {
   buildLanDeviceItems,
   extractLocalInterfaceIps,
@@ -60,15 +57,25 @@ import {
   addBlockedLanSourceIp,
   normalizeBlockedLanSourceIps,
 } from "@/features/lan-devices/state";
+import { ConnectionRuleMenu } from "@/features/session-rules/connection-rule-menu";
+import { SessionRulesPanel } from "@/features/session-rules/session-rules-panel";
+import { useSessionRules } from "@/features/session-rules/use-session-rules";
+import { useClash } from "@/hooks/use-clash";
+import {
+  CLOSED_CONNECTIONS_LIMITS,
+  DEFAULT_CLOSED_CONNECTIONS_LIMIT,
+  useConnectionSetting,
+} from "@/hooks/use-connection-setting";
 import { useNetworkInterfaces } from "@/hooks/use-network";
+import { usePageSearch } from "@/hooks/use-page-search";
+import { useConnectionDataContext } from "@/providers/connection-data-context";
+import { patchRuntimeConfig } from "@/services/cmds";
+import { showNotice } from "@/services/notice-service";
 import {
   closeConnectionsBySourceIp,
   closeConnectionsExcludingDirect,
 } from "@/utils/close-connections";
-import { patchRuntimeConfig } from "@/services/cmds";
-import { ConnectionRuleMenu } from "@/features/session-rules/connection-rule-menu";
-import { SessionRulesPanel } from "@/features/session-rules/session-rules-panel";
-import { useSessionRules } from "@/features/session-rules/use-session-rules";
+import { getConnectionStartMs } from "@/utils/non-direct-session-traffic";
 
 type OrderKey = ConnectionOrderKey;
 
@@ -89,9 +96,8 @@ const ConnectionsPage = () => {
   const [mergeByDomain, setMergeByDomain] = useState(false);
   const [blockedLanIps, setBlockedLanIps] = useState<string[]>([]);
   const [lanMaxDevices, setLanMaxDevices] = useState<number>(0);
-  const [lanSilentThresholdSeconds, setLanSilentThresholdSeconds] = useState<number>(
-    DEFAULT_LAN_SILENT_THRESHOLD_SECONDS,
-  );
+  const [lanSilentThresholdSeconds, setLanSilentThresholdSeconds] =
+    useState<number>(DEFAULT_LAN_SILENT_THRESHOLD_SECONDS);
   const lastActiveAtByIpRef = useRef<Map<string, number>>(new Map());
   const blockedLanIpsRef = useRef<string[]>([]);
   const lanSettingsRef = useRef({
@@ -114,7 +120,10 @@ const ConnectionsPage = () => {
   const connectionsView = setting?.connectionsView ?? "connections";
 
   const isTableLayout = setting.layout === "table";
-  const blockedLanIpSet = useMemo(() => new Set(blockedLanIps), [blockedLanIps]);
+  const blockedLanIpSet = useMemo(
+    () => new Set(blockedLanIps),
+    [blockedLanIps],
+  );
   const localInterfaceIps = useMemo(
     () => extractLocalInterfaceIps(networkInterfaces),
     [networkInterfaces],
@@ -165,7 +174,8 @@ const ConnectionsPage = () => {
     ],
   );
 
-  const isDevicesView = connectionsType === "active" && connectionsView === "devices";
+  const isDevicesView =
+    connectionsType === "active" && connectionsView === "devices";
 
   const activeLanConnections = useMemo(() => {
     if (!isDevicesView) return [];
@@ -175,7 +185,12 @@ const ConnectionsPage = () => {
         !blockedLanIpSet.has(conn.metadata?.sourceIP || "") &&
         isRemoteLanClientConnection(conn, localInterfaceIps),
     );
-  }, [isDevicesView, connections?.activeConnections, blockedLanIpSet, localInterfaceIps]);
+  }, [
+    isDevicesView,
+    connections?.activeConnections,
+    blockedLanIpSet,
+    localInterfaceIps,
+  ]);
   const silentDeviceItems = useMemo(() => {
     if (!isDevicesView) return [];
     const byIp = new Map<string, IConnectionsItem[]>();
@@ -200,7 +215,10 @@ const ConnectionsPage = () => {
         return;
       }
       const lastActiveAt = lastActiveAtByIpRef.current.get(ip) ?? latestStart;
-      if (lastActiveAt > 0 && now - lastActiveAt >= lanSilentThresholdSeconds * 1000) {
+      if (
+        lastActiveAt > 0 &&
+        now - lastActiveAt >= lanSilentThresholdSeconds * 1000
+      ) {
         result.push({ ip, lastUsed: lastActiveAt });
       }
     });
@@ -273,11 +291,13 @@ const ConnectionsPage = () => {
       if (startMs <= 0) return;
       closedLastUsed.set(ip, Math.max(closedLastUsed.get(ip) ?? 0, startMs));
     });
-    const disconnected = Array.from(closedLastUsed.entries()).map(([ip, lastUsed]) => ({
-      ip,
-      lastUsed,
-      status: "disconnected" as const,
-    }));
+    const disconnected = Array.from(closedLastUsed.entries()).map(
+      ([ip, lastUsed]) => ({
+        ip,
+        lastUsed,
+        status: "disconnected" as const,
+      }),
+    );
     const silent = silentDeviceItems.map((item) => ({
       ip: item.ip,
       lastUsed: item.lastUsed,
@@ -349,40 +369,56 @@ const ConnectionsPage = () => {
     lanSettingsPersistPendingRef.current = true;
     void flushLanSettingsPersist();
   }, [flushLanSettingsPersist]);
-  const onLanMaxDevicesChange = useCallback((value: number) => {
-    const normalized = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-    lanSettingsRef.current = {
-      ...lanSettingsRef.current,
-      lanMaxDevices: normalized,
-    };
-    setLanMaxDevices(normalized);
-    queueLanSettingsPersist();
-    showNotice.success("设备数量限制已生效");
-  }, [queueLanSettingsPersist]);
-  const onLanSilentThresholdChange = useCallback((value: number) => {
-    const normalized = Number.isFinite(value)
-      ? Math.max(5, Math.min(3600, Math.floor(value)))
-      : DEFAULT_LAN_SILENT_THRESHOLD_SECONDS;
-    lanSettingsRef.current = {
-      ...lanSettingsRef.current,
-      lanSilentThresholdSeconds: normalized,
-    };
-    setLanSilentThresholdSeconds(normalized);
-    queueLanSettingsPersist();
-    showNotice.success("静默阈值已生效");
-  }, [queueLanSettingsPersist]);
+  const onLanMaxDevicesChange = useCallback(
+    (value: number) => {
+      const normalized = Number.isFinite(value)
+        ? Math.max(0, Math.floor(value))
+        : 0;
+      lanSettingsRef.current = {
+        ...lanSettingsRef.current,
+        lanMaxDevices: normalized,
+      };
+      setLanMaxDevices(normalized);
+      queueLanSettingsPersist();
+      showNotice.success("设备数量限制已生效");
+    },
+    [queueLanSettingsPersist],
+  );
+  const onLanSilentThresholdChange = useCallback(
+    (value: number) => {
+      const normalized = Number.isFinite(value)
+        ? Math.max(5, Math.min(3600, Math.floor(value)))
+        : DEFAULT_LAN_SILENT_THRESHOLD_SECONDS;
+      lanSettingsRef.current = {
+        ...lanSettingsRef.current,
+        lanSilentThresholdSeconds: normalized,
+      };
+      setLanSilentThresholdSeconds(normalized);
+      queueLanSettingsPersist();
+      showNotice.success("静默阈值已生效");
+    },
+    [queueLanSettingsPersist],
+  );
 
-  const [closeMenuAnchor, setCloseMenuAnchor] = useState<null | HTMLElement>(null);
+  const [closeMenuAnchor, setCloseMenuAnchor] = useState<null | HTMLElement>(
+    null,
+  );
   const isCloseMenuOpen = Boolean(closeMenuAnchor);
 
   const detailRef = useRef<ConnectionDetailRef>(null!);
-  const handleShowDetail = useCallback((detail: IConnectionsItem) => {
-    detailRef.current?.open(detail, connectionsType === "closed");
-  }, [connectionsType]);
+  const handleShowDetail = useCallback(
+    (detail: IConnectionsItem) => {
+      detailRef.current?.open(detail, connectionsType === "closed");
+    },
+    [connectionsType],
+  );
 
-  const handleCloseMenuClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
-    setCloseMenuAnchor(event.currentTarget);
-  }, []);
+  const handleCloseMenuClick = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      setCloseMenuAnchor(event.currentTarget);
+    },
+    [],
+  );
 
   const handleCloseMenuClose = useCallback(() => {
     setCloseMenuAnchor(null);
@@ -404,7 +440,9 @@ const ConnectionsPage = () => {
     blockedLanIps.length > 0 ||
     disconnectedDeviceItems.length > 0;
 
-  useEffect(() => {
+  const [prevClash, setPrevClash] = useState(clash);
+  if (prevClash !== clash) {
+    setPrevClash(clash);
     const fromConfig =
       clash?.["clash-for-android"]?.["lan-blocked-devices"] ?? [];
     const nextLanMaxDevices = Math.max(
@@ -414,26 +452,30 @@ const ConnectionsPage = () => {
     const nextLanSilentThresholdSeconds = Math.max(
       5,
       clash?.["clash-for-android"]?.["lan-silent-threshold-seconds"] ??
-      DEFAULT_LAN_SILENT_THRESHOLD_SECONDS,
+        DEFAULT_LAN_SILENT_THRESHOLD_SECONDS,
     );
     const nextBlocked = normalizeBlockedLanSourceIps(fromConfig);
-    const prevBlocked = blockedLanIpsRef.current;
     const blockedChanged =
-      nextBlocked.length !== prevBlocked.length ||
-      nextBlocked.some((ip, index) => ip !== prevBlocked[index]);
+      nextBlocked.length !== blockedLanIps.length ||
+      nextBlocked.some((ip, index) => ip !== blockedLanIps[index]);
     if (blockedChanged) {
-      blockedLanIpsRef.current = nextBlocked;
       setBlockedLanIps(nextBlocked);
     }
-    setLanMaxDevices((prev) => (prev === nextLanMaxDevices ? prev : nextLanMaxDevices));
-    setLanSilentThresholdSeconds((prev) =>
-      prev === nextLanSilentThresholdSeconds ? prev : nextLanSilentThresholdSeconds,
-    );
+    if (lanMaxDevices !== nextLanMaxDevices) {
+      setLanMaxDevices(nextLanMaxDevices);
+    }
+    if (lanSilentThresholdSeconds !== nextLanSilentThresholdSeconds) {
+      setLanSilentThresholdSeconds(nextLanSilentThresholdSeconds);
+    }
+  }
+
+  useEffect(() => {
+    blockedLanIpsRef.current = blockedLanIps;
     lanSettingsRef.current = {
-      lanMaxDevices: nextLanMaxDevices,
-      lanSilentThresholdSeconds: nextLanSilentThresholdSeconds,
+      lanMaxDevices,
+      lanSilentThresholdSeconds,
     };
-  }, [clash]);
+  }, [blockedLanIps, lanMaxDevices, lanSilentThresholdSeconds]);
 
   useEffect(() => {
     const active = connections?.activeConnections ?? [];
@@ -441,7 +483,9 @@ const ConnectionsPage = () => {
     const targets = Array.from(
       new Set(
         active
-          .filter((conn) => isRemoteLanClientConnection(conn, localInterfaceIps))
+          .filter((conn) =>
+            isRemoteLanClientConnection(conn, localInterfaceIps),
+          )
           .map((conn) => conn.metadata?.sourceIP || "")
           .filter((ip) => ip && blockedLanIpSet.has(ip) && isLanSourceIp(ip)),
       ),
@@ -667,7 +711,9 @@ const ConnectionsPage = () => {
               })
             }
           >
-            {t("connections.components.actions.deviceView", { count: activeLanDeviceCount })}
+            {t("connections.components.actions.deviceView", {
+              count: activeLanDeviceCount,
+            })}
           </Button>
         )}
         {connectionsType === "active" && connectionsView === "devices" && (
@@ -692,14 +738,18 @@ const ConnectionsPage = () => {
             </BaseStyledSelect>
             <BaseStyledSelect
               value={String(lanSilentThresholdSeconds)}
-              onChange={(e) => onLanSilentThresholdChange(Number(e.target.value))}
+              onChange={(e) =>
+                onLanSilentThresholdChange(Number(e.target.value))
+              }
               sx={{ minWidth: 170 }}
               title={t("connections.components.devices.idleThresholdTitle")}
             >
               {[15, 30, 45, 60, 90, 120, 180, 300, 600].map((value) => (
                 <MenuItem key={value} value={String(value)}>
                   <span style={{ fontSize: 14 }}>
-                    {t("connections.components.devices.idleThresholdOption", { seconds: value })}
+                    {t("connections.components.devices.idleThresholdOption", {
+                      seconds: value,
+                    })}
                   </span>
                 </MenuItem>
               ))}
@@ -730,7 +780,8 @@ const ConnectionsPage = () => {
           >
             <BaseStyledSelect
               value={String(
-                setting?.closedConnectionsLimit ?? DEFAULT_CLOSED_CONNECTIONS_LIMIT,
+                setting?.closedConnectionsLimit ??
+                  DEFAULT_CLOSED_CONNECTIONS_LIMIT,
               )}
               onChange={(e) =>
                 setSetting((o) => {

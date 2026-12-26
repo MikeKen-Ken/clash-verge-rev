@@ -25,7 +25,8 @@ export const CONNECTION_ORDER_OPTIONS = [
   },
 ] as const;
 
-export type ConnectionOrderKey = (typeof CONNECTION_ORDER_OPTIONS)[number]["id"];
+export type ConnectionOrderKey =
+  (typeof CONNECTION_ORDER_OPTIONS)[number]["id"];
 
 const orderFunctionMap = CONNECTION_ORDER_OPTIONS.reduce<
   Record<ConnectionOrderKey, OrderFunc>

@@ -12,10 +12,7 @@ import {
 } from "@/services/cmds";
 import { showNotice } from "@/services/notice-service";
 import { reloadProxyPricingFromDisk } from "@/services/proxy-pricing";
-import {
-  isHttpsWebdavUrl,
-  isWebdavConfigured,
-} from "@/services/webdav-status";
+import { isHttpsWebdavUrl, isWebdavConfigured } from "@/services/webdav-status";
 
 type TransferAction = "upload" | "download";
 

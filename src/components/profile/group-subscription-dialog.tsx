@@ -24,11 +24,6 @@ import { useProfiles } from "@/hooks/use-profiles";
 import { useAppData } from "@/providers/app-data-context";
 import { showNotice } from "@/services/notice-service";
 import {
-  getProxyPricingConfig,
-  saveProxyPricingConfig,
-  type ProxyPriceTier,
-} from "@/services/proxy-pricing";
-import {
   DEFAULT_DOWNLOAD_SUB_MARK,
   DEFAULT_GROUP_REGION_FILTERS,
   DOWNLOAD_AUTO_GROUP_NAME,
@@ -50,6 +45,11 @@ import {
   saveGroupRegionFilterMap,
   saveGroupSubscriptionInclusionMap,
 } from "@/services/profile-merge";
+import {
+  getProxyPricingConfig,
+  saveProxyPricingConfig,
+  type ProxyPriceTier,
+} from "@/services/proxy-pricing";
 import {
   DEFAULT_CUSTOM_PROXY_ORDER,
   getRegionFlagLabel,
@@ -117,9 +117,11 @@ const GroupSubscriptionDialogBody = ({
   const [regionDraft, setRegionDraft] = useState<GroupRegionFilterMap>(() =>
     loadGroupRegionFilterMap(),
   );
-  const [tierDraft, setTierDraft] = useState<Record<string, ProxyPriceTier>>(() => ({
-    ...getProxyPricingConfig().subscriptionTiers,
-  }));
+  const [tierDraft, setTierDraft] = useState<Record<string, ProxyPriceTier>>(
+    () => ({
+      ...getProxyPricingConfig().subscriptionTiers,
+    }),
+  );
   const [saving, setSaving] = useState(false);
 
   const mergeSources = useMemo(() => {

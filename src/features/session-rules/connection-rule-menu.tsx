@@ -13,10 +13,7 @@ import { showNotice } from "@/services/notice-service";
 
 import { addSessionRule } from "./api";
 import { buildRuleCandidates } from "./build-candidates";
-import {
-  buildPolicyTargets,
-  formatPolicyLabel,
-} from "./policy-targets";
+import { buildPolicyTargets, formatPolicyLabel } from "./policy-targets";
 import type { SessionRuleCandidate } from "./types";
 import { refreshSessionRules } from "./use-session-rules";
 

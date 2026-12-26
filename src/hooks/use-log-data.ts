@@ -312,19 +312,19 @@ export const useLogData = (isActive = true, isWindowVisible = true) => {
   }, [response.data, response.error]);
 
   // 订阅 key 就绪后把上次缓存塞回 SWR，减轻 $sub$ mutate 触发的短暂空白
+  if (subscriptionCacheKey && clearedWhilePaused) {
+    setClearedWhilePaused(false);
+  }
   useEffect(() => {
     if (subscriptionCacheKey) {
       lastCacheKeyRef.current = subscriptionCacheKey;
-      if (clearedWhilePaused) {
-        setClearedWhilePaused(false);
-      }
     }
     if (!subscriptionCacheKey || latestStableLogs.length === 0) return;
     mutate(subscriptionCacheKey, latestStableLogs, {
       revalidate: false,
     });
     debugLog("[日志数据] 已从 latestStableLogs 回填", latestStableLogs.length);
-  }, [subscriptionCacheKey, clearedWhilePaused]);
+  }, [subscriptionCacheKey]);
 
   const refreshGetClashLog = useCallback(
     (clear = false) => {

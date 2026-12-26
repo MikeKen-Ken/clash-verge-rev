@@ -22,7 +22,6 @@ import {
   ConnectionColumnManager,
   type ConnectionColumnOption,
 } from "./connection-column-manager";
-import { ConnectionTableRow } from "./connection-table-row";
 import {
   compareConnectionSortKeys,
   getConnectionSortKey,
@@ -31,6 +30,7 @@ import {
   type ConnectionTableField,
   type ConnectionTableRowSnapshot,
 } from "./connection-table-model";
+import { ConnectionTableRow } from "./connection-table-row";
 
 const ROW_HEIGHT = 40;
 const OVERSCAN_ROWS = 6;
@@ -244,10 +244,10 @@ export const ConnectionTable = (props: Props) => {
     });
   }, [baseFields, setColumnOrder]);
 
-  const skipInitialUiSync = useRef(true);
+  const skipInitialUiSyncRef = useRef(true);
   useEffect(() => {
-    if (skipInitialUiSync.current) {
-      skipInitialUiSync.current = false;
+    if (skipInitialUiSyncRef.current) {
+      skipInitialUiSyncRef.current = false;
       return;
     }
     void syncConnectionTableUiToBackupFile({
@@ -257,7 +257,9 @@ export const ConnectionTable = (props: Props) => {
   }, [columnOrder, columnVisibilityModel]);
 
   const orderedColumns = useMemo(() => {
-    const byField = new Map(baseColumns.map((column) => [column.field, column]));
+    const byField = new Map(
+      baseColumns.map((column) => [column.field, column]),
+    );
     const order = reconcileColumnOrder(
       Array.isArray(columnOrder) ? columnOrder : [],
       baseFields,
@@ -320,8 +322,10 @@ export const ConnectionTable = (props: Props) => {
 
   const handleToggleSort = useCallback((field: ConnectionTableField) => {
     setSorting((prev) => {
-      if (!prev || prev.id !== field) return { id: field, desc: true };
-      if (prev.desc) return { id: field, desc: false };
+      if (!prev) return { id: field, desc: true };
+      const { id, desc } = prev;
+      if (id !== field) return { id: field, desc: true };
+      if (desc) return { id: field, desc: false };
       return null;
     });
   }, []);
@@ -466,8 +470,7 @@ export const ConnectionTable = (props: Props) => {
               <Box
                 sx={{
                   display: "flex",
-                  borderBottom: (theme) =>
-                    `1px solid ${theme.palette.divider}`,
+                  borderBottom: (theme) => `1px solid ${theme.palette.divider}`,
                   backgroundColor: "transparent",
                 }}
               >
@@ -509,7 +512,9 @@ export const ConnectionTable = (props: Props) => {
                           display: "flex",
                           alignItems: "center",
                           justifyContent:
-                            column.align === "right" ? "flex-end" : "flex-start",
+                            column.align === "right"
+                              ? "flex-end"
+                              : "flex-start",
                           gap: 0.5,
                           px: 1,
                           py: 1,
@@ -517,7 +522,11 @@ export const ConnectionTable = (props: Props) => {
                         }}
                       >
                         {header?.headerName}
-                        {sorted === "asc" ? "▲" : sorted === "desc" ? "▼" : null}
+                        {sorted === "asc"
+                          ? "▲"
+                          : sorted === "desc"
+                            ? "▼"
+                            : null}
                       </Box>
                       <Box
                         onClick={(event) => event.stopPropagation()}

@@ -9,9 +9,7 @@ export const ProfileBox = styled(Box)(({
 
   const backgroundColor = mode === "light" ? "#FFFFFF" : "#1B202B";
   const borderColor =
-    mode === "light"
-      ? "rgba(15, 23, 42, 0.08)"
-      : "rgba(255, 255, 255, 0.08)";
+    mode === "light" ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)";
 
   const color = {
     "light-true": text.secondary,

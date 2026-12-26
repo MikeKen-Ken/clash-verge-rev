@@ -11,12 +11,7 @@ const MAX_PROCESS_PATH_CACHE_ENTRIES = 1024;
  * - 已存在则删除后重新插入（移到末尾）；
  * - 超出上限时删除最旧条目（Map 迭代器按插入顺序）。
  */
-const lruSet = <V>(
-  map: Map<string, V>,
-  key: string,
-  value: V,
-  max: number,
-) => {
+const lruSet = <V>(map: Map<string, V>, key: string, value: V, max: number) => {
   if (map.has(key)) {
     map.delete(key);
   }
@@ -54,7 +49,10 @@ const processNameToPathCache = new Map<string, string>();
  * Register a process name to path mapping
  * Called when connection data is received
  */
-export const registerProcessPath = (processName: string, processPath: string) => {
+export const registerProcessPath = (
+  processName: string,
+  processPath: string,
+) => {
   if (processName && processPath) {
     const key = processName.toLowerCase();
     // 使用进程名（不区分大小写）作为 key，并以 LRU 限制总条目数
@@ -74,7 +72,9 @@ export const registerProcessPath = (processName: string, processPath: string) =>
 /**
  * Get process path by process name
  */
-export const getProcessPathByName = (processName: string): string | undefined => {
+export const getProcessPathByName = (
+  processName: string,
+): string | undefined => {
   if (!processName) return undefined;
   return lruGet(processNameToPathCache, processName.toLowerCase());
 };
@@ -84,36 +84,39 @@ export const getProcessPathByName = (processName: string): string | undefined =>
  * Uses caching to avoid repeated requests
  */
 export const useProcessIcon = () => {
-  const getIcon = useCallback(async (processPath: string | undefined): Promise<string | null> => {
-    if (!processPath) return null;
+  const getIcon = useCallback(
+    async (processPath: string | undefined): Promise<string | null> => {
+      if (!processPath) return null;
 
-    // 检查缓存（刷新 LRU 热序）
-    if (iconCache.has(processPath)) {
-      return lruGet(iconCache, processPath) ?? null;
-    }
+      // 检查缓存（刷新 LRU 热序）
+      if (iconCache.has(processPath)) {
+        return lruGet(iconCache, processPath) ?? null;
+      }
 
-    // 检查是否已有请求在进行中
-    if (pendingRequests.has(processPath)) {
-      return pendingRequests.get(processPath)!;
-    }
+      // 检查是否已有请求在进行中
+      if (pendingRequests.has(processPath)) {
+        return pendingRequests.get(processPath)!;
+      }
 
-    // 创建新请求
-    const request = invoke<string | null>("get_process_icon", { processPath })
-      .then((icon) => {
-        lruSet(iconCache, processPath, icon, MAX_ICON_CACHE_ENTRIES);
-        pendingRequests.delete(processPath);
-        return icon;
-      })
-      .catch((err) => {
-        console.warn(`Failed to get icon for ${processPath}:`, err);
-        lruSet(iconCache, processPath, null, MAX_ICON_CACHE_ENTRIES);
-        pendingRequests.delete(processPath);
-        return null;
-      });
+      // 创建新请求
+      const request = invoke<string | null>("get_process_icon", { processPath })
+        .then((icon) => {
+          lruSet(iconCache, processPath, icon, MAX_ICON_CACHE_ENTRIES);
+          pendingRequests.delete(processPath);
+          return icon;
+        })
+        .catch((err) => {
+          console.warn(`Failed to get icon for ${processPath}:`, err);
+          lruSet(iconCache, processPath, null, MAX_ICON_CACHE_ENTRIES);
+          pendingRequests.delete(processPath);
+          return null;
+        });
 
-    pendingRequests.set(processPath, request);
-    return request;
-  }, []);
+      pendingRequests.set(processPath, request);
+      return request;
+    },
+    [],
+  );
 
   return { getIcon };
 };
@@ -135,7 +138,9 @@ const useTrackedIcon = (
   requestKey: string | undefined,
   load: () => Promise<string | null>,
 ) => {
-  const [icon, setIcon] = useState<string | null>(() => cachedIcon(cache, cacheKey));
+  const [icon, setIcon] = useState<string | null>(() =>
+    cachedIcon(cache, cacheKey),
+  );
   const [seenKey, setSeenKey] = useState(cacheKey);
 
   if (seenKey !== cacheKey) {
@@ -146,7 +151,6 @@ const useTrackedIcon = (
   useEffect(() => {
     if (!cacheKey || !requestKey) return;
     if (cache.has(cacheKey)) {
-      setIcon(lruGet(cache, cacheKey) ?? null);
       return;
     }
 
@@ -178,7 +182,7 @@ const useTrackedIcon = (
     };
   }, [cache, cacheKey, load, requestKey]);
 
-  return icon;
+  return cacheKey && cache.has(cacheKey) ? cachedIcon(cache, cacheKey) : icon;
 };
 
 /**

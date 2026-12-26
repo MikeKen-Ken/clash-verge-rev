@@ -1,6 +1,7 @@
-import { Box } from "@mui/material";
 import { TerminalRounded } from "@mui/icons-material";
+import { Box } from "@mui/material";
 import { memo } from "react";
+
 import { useProcessIconSync } from "@/hooks/use-process-icon";
 
 interface Props {

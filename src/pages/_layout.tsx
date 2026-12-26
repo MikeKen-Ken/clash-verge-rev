@@ -22,8 +22,6 @@ import { Outlet, useNavigate } from "react-router";
 import { SWRConfig } from "swr";
 
 import { BaseErrorBoundary } from "@/components/base";
-import { ConnectionDataProvider } from "@/providers/connection-data-provider";
-import { LogDataProvider } from "@/providers/log-data-provider";
 import { AutoUpdateBridge } from "@/components/layout/auto-update-bridge";
 import { GoogleCheckSchedulerBridge } from "@/components/layout/google-check-scheduler-bridge";
 import { LayoutItem } from "@/components/layout/layout-item";
@@ -35,6 +33,8 @@ import { useCloseAllWithDelayCheck } from "@/hooks/use-close-all-with-delay-chec
 import { useFallbackSwitchNotify } from "@/hooks/use-fallback-switch-notify";
 import { useVerge } from "@/hooks/use-verge";
 import { useWindowDecorations } from "@/hooks/use-window";
+import { ConnectionDataProvider } from "@/providers/connection-data-provider";
+import { LogDataProvider } from "@/providers/log-data-provider";
 import { useThemeMode } from "@/services/states";
 import getSystem from "@/utils/get-system";
 
@@ -60,11 +60,7 @@ const SWR_CONFIG = {
   errorRetryInterval: 5000,
   onError: (error: unknown, key: string) => {
     // 启动阶段核心管道可能尚未就绪，这些 key 会重试成功，不刷控制台
-    const silentKeys = [
-      "getVersion",
-      "getClashConfig",
-      "getAutotemProxy",
-    ];
+    const silentKeys = ["getVersion", "getClashConfig", "getAutotemProxy"];
     if (silentKeys.includes(key)) return;
 
     console.error(`SWR Error for ${key}:`, error);
@@ -136,7 +132,6 @@ const OS = getSystem();
 
 const Layout = () => {
   const mode = useThemeMode();
-  const isDark = mode !== "light";
   const { t } = useTranslation();
   const { theme } = useCustomTheme();
   const { verge, mutateVerge, patchVerge } = useVerge();
@@ -318,10 +313,10 @@ const Layout = () => {
             }),
             OS === "linux"
               ? {
-                borderRadius: "8px",
-                width: "100vw",
-                height: "100vh",
-              }
+                  borderRadius: "8px",
+                  width: "100vw",
+                  height: "100vh",
+                }
               : {},
           ]}
         >
@@ -329,138 +324,138 @@ const Layout = () => {
           {customTitlebar}
 
           <ConnectionDataProvider>
-          <div className="layout-content">
-            <div className="layout-content__left">
-              <SidebarBrand />
+            <div className="layout-content">
+              <div className="layout-content__left">
+                <SidebarBrand />
 
-              {menuUnlocked && (
-                <Box
-                  sx={(theme) => ({
-                    px: 1.5,
-                    py: 0.75,
-                    mx: "auto",
-                    mb: 1,
-                    maxWidth: 250,
-                    borderRadius: 1.5,
-                    fontSize: 12,
-                    fontWeight: 600,
-                    textAlign: "center",
-                    color: theme.palette.warning.contrastText,
-                    bgcolor:
-                      theme.palette.mode === "light"
-                        ? theme.palette.warning.main
-                        : theme.palette.warning.dark,
-                  })}
-                >
-                  {t("layout.components.navigation.menu.reorderMode")}
-                </Box>
-              )}
+                {menuUnlocked && (
+                  <Box
+                    sx={(theme) => ({
+                      px: 1.5,
+                      py: 0.75,
+                      mx: "auto",
+                      mb: 1,
+                      maxWidth: 250,
+                      borderRadius: 1.5,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      textAlign: "center",
+                      color: theme.palette.warning.contrastText,
+                      bgcolor:
+                        theme.palette.mode === "light"
+                          ? theme.palette.warning.main
+                          : theme.palette.warning.dark,
+                    })}
+                  >
+                    {t("layout.components.navigation.menu.reorderMode")}
+                  </Box>
+                )}
 
-              {menuUnlocked ? (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleMenuDragEnd}
-                >
-                  <SortableContext items={menuOrder}>
-                    <List
-                      className="the-menu"
-                      onContextMenu={handleMenuContextMenu}
-                    >
-                      {menuOrder.map((path) => {
-                        const item = navItemMap.get(path);
-                        if (!item) {
-                          return null;
-                        }
-                        return (
-                          <SortableNavMenuItem
-                            key={item.path}
-                            item={item}
-                            label={t(item.label)}
-                          />
-                        );
-                      })}
-                    </List>
-                  </SortableContext>
-                </DndContext>
-              ) : (
-                <List
-                  className="the-menu"
-                  onContextMenu={handleMenuContextMenu}
-                >
-                  {menuOrder.map((path) => {
-                    const item = navItemMap.get(path);
-                    if (!item) {
-                      return null;
-                    }
-                    return (
-                      <LayoutItem
-                        key={item.path}
-                        to={item.path}
-                        icon={item.icon}
+                {menuUnlocked ? (
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleMenuDragEnd}
+                  >
+                    <SortableContext items={menuOrder}>
+                      <List
+                        className="the-menu"
+                        onContextMenu={handleMenuContextMenu}
                       >
-                        {t(item.label)}
-                      </LayoutItem>
-                    );
-                  })}
-                </List>
-              )}
+                        {menuOrder.map((path) => {
+                          const item = navItemMap.get(path);
+                          if (!item) {
+                            return null;
+                          }
+                          return (
+                            <SortableNavMenuItem
+                              key={item.path}
+                              item={item}
+                              label={t(item.label)}
+                            />
+                          );
+                        })}
+                      </List>
+                    </SortableContext>
+                  </DndContext>
+                ) : (
+                  <List
+                    className="the-menu"
+                    onContextMenu={handleMenuContextMenu}
+                  >
+                    {menuOrder.map((path) => {
+                      const item = navItemMap.get(path);
+                      if (!item) {
+                        return null;
+                      }
+                      return (
+                        <LayoutItem
+                          key={item.path}
+                          to={item.path}
+                          icon={item.icon}
+                        >
+                          {t(item.label)}
+                        </LayoutItem>
+                      );
+                    })}
+                  </List>
+                )}
 
-              <SidebarStatusCard />
+                <SidebarStatusCard />
 
-              <Menu
-                open={Boolean(menuContextPosition)}
-                onClose={handleMenuContextClose}
-                anchorReference="anchorPosition"
-                anchorPosition={
-                  menuContextPosition
-                    ? {
-                      top: menuContextPosition.top,
-                      left: menuContextPosition.left,
-                    }
-                    : undefined
-                }
-                transitionDuration={200}
-                slotProps={{
-                  list: {
-                    sx: { py: 0.5 },
-                  },
-                }}
-              >
-                <MenuItem onClick={handleToggleNavCollapsed} dense>
-                  {navCollapsed
-                    ? t("layout.components.navigation.menu.expandNavBar")
-                    : t("layout.components.navigation.menu.collapseNavBar")}
-                </MenuItem>
-                <MenuItem
-                  onClick={menuUnlocked ? handleLockMenu : handleUnlockMenu}
-                  dense
+                <Menu
+                  open={Boolean(menuContextPosition)}
+                  onClose={handleMenuContextClose}
+                  anchorReference="anchorPosition"
+                  anchorPosition={
+                    menuContextPosition
+                      ? {
+                          top: menuContextPosition.top,
+                          left: menuContextPosition.left,
+                        }
+                      : undefined
+                  }
+                  transitionDuration={200}
+                  slotProps={{
+                    list: {
+                      sx: { py: 0.5 },
+                    },
+                  }}
                 >
-                  {menuUnlocked
-                    ? t("layout.components.navigation.menu.lock")
-                    : t("layout.components.navigation.menu.unlock")}
-                </MenuItem>
-                <MenuItem
-                  onClick={handleResetMenuOrder}
-                  dense
-                  disabled={isDefaultOrder}
-                >
-                  {t("layout.components.navigation.menu.restoreDefaultOrder")}
-                </MenuItem>
-              </Menu>
-            </div>
+                  <MenuItem onClick={handleToggleNavCollapsed} dense>
+                    {navCollapsed
+                      ? t("layout.components.navigation.menu.expandNavBar")
+                      : t("layout.components.navigation.menu.collapseNavBar")}
+                  </MenuItem>
+                  <MenuItem
+                    onClick={menuUnlocked ? handleLockMenu : handleUnlockMenu}
+                    dense
+                  >
+                    {menuUnlocked
+                      ? t("layout.components.navigation.menu.lock")
+                      : t("layout.components.navigation.menu.unlock")}
+                  </MenuItem>
+                  <MenuItem
+                    onClick={handleResetMenuOrder}
+                    dense
+                    disabled={isDefaultOrder}
+                  >
+                    {t("layout.components.navigation.menu.restoreDefaultOrder")}
+                  </MenuItem>
+                </Menu>
+              </div>
 
-            <div className="layout-content__right">
-              <div className="the-bar"></div>
-              <div className="the-content">
-                <LogDataProvider>
-                  <BaseErrorBoundary>
-                    <Outlet />
-                  </BaseErrorBoundary>
-                </LogDataProvider>
+              <div className="layout-content__right">
+                <div className="the-bar"></div>
+                <div className="the-content">
+                  <LogDataProvider>
+                    <BaseErrorBoundary>
+                      <Outlet />
+                    </BaseErrorBoundary>
+                  </LogDataProvider>
+                </div>
               </div>
             </div>
-          </div>
           </ConnectionDataProvider>
         </Paper>
       </ThemeProvider>

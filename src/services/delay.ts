@@ -5,8 +5,7 @@ import { resolveDelayUpdate } from "./delay-result";
 import { raceProxyDelayWithTimeout } from "./delay-timeout";
 
 /** 默认测速 URL（与 Android `tunnel/connectivity.go` 中空 testURL 一致） */
-export const DEFAULT_DELAY_TEST_URL =
-  "https://www.gstatic.com/generate_204";
+export const DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204";
 
 /** @deprecated 请使用 DEFAULT_DELAY_TEST_URL */
 export const ANDROID_HEALTH_CHECK_FALLBACK_URL = DEFAULT_DELAY_TEST_URL;
@@ -128,7 +127,9 @@ function resolveInitialDelayCheckConcurrency(): number {
       return DEFAULT_DELAY_CHECK_CONCURRENCY;
     }
     const parsed = Number(raw);
-    if ((DELAY_CHECK_CONCURRENCY_PRESETS as readonly number[]).includes(parsed)) {
+    if (
+      (DELAY_CHECK_CONCURRENCY_PRESETS as readonly number[]).includes(parsed)
+    ) {
       return parsed;
     }
     if (LEGACY_DELAY_CHECK_CONCURRENCY.has(parsed)) {
@@ -149,7 +150,9 @@ export function getDelayCheckConcurrency(): number {
 }
 
 export function setDelayCheckConcurrency(value: number) {
-  const normalized = (DELAY_CHECK_CONCURRENCY_PRESETS as readonly number[]).includes(value)
+  const normalized = (
+    DELAY_CHECK_CONCURRENCY_PRESETS as readonly number[]
+  ).includes(value)
     ? value
     : DEFAULT_DELAY_CHECK_CONCURRENCY;
   delayCheckConcurrency = normalized;
@@ -292,7 +295,10 @@ class DelayManager {
       try {
         this.globalListener?.();
       } catch (error) {
-        console.error("[DelayManager] Global delay refresh callback failed", error);
+        console.error(
+          "[DelayManager] Global delay refresh callback failed",
+          error,
+        );
       }
     };
     if (typeof window !== "undefined" && window.setTimeout) {
@@ -312,7 +318,10 @@ class DelayManager {
       }
       this.scheduleGroupFlush();
     };
-    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.setTimeout === "function"
+    ) {
       this.groupListenerBumpTimerId = window.setTimeout(
         run,
         this.GROUP_LISTENER_BUMP_MS,
@@ -473,7 +482,10 @@ class DelayManager {
     name: string,
     group: string,
     delay: number,
-    meta?: { elapsed?: number; /** 为 true 时不触发全量刷新，仅通知该节点的监听器 */ silentGlobal?: boolean },
+    meta?: {
+      elapsed?: number;
+      /** 为 true 时不触发全量刷新，仅通知该节点的监听器 */ silentGlobal?: boolean;
+    },
   ): DelayUpdate {
     debugLog(
       `[DelayManager] Set delay (shared by outbound name), proxy: ${name}, context group: ${group}, delay: ${delay}`,
@@ -537,7 +549,10 @@ class DelayManager {
   }
 
   /// 批量获取一组节点的 getDelayFix 结果，用于过滤/排序时减少重复查 cache
-  getDelaysForGroupFix(groupName: string, proxies: IProxyItem[]): Map<string, number> {
+  getDelaysForGroupFix(
+    groupName: string,
+    proxies: IProxyItem[],
+  ): Map<string, number> {
     const map = new Map<string, number>();
     for (const proxy of proxies) {
       map.set(proxy.name, this.getDelayFix(proxy, groupName));
@@ -617,7 +632,9 @@ class DelayManager {
     const startTime = Date.now();
 
     try {
-      debugLog(`[DelayManager] Calling delay test API, proxy: ${name}, URL: ${url}`);
+      debugLog(
+        `[DelayManager] Calling delay test API, proxy: ${name}, URL: ${url}`,
+      );
       const result = await raceProxyDelayWithTimeout(name, url, timeout);
       if (cancelled()) {
         return (
@@ -666,7 +683,7 @@ class DelayManager {
     const options: CheckListDelayOptions =
       typeof maybeOptions === "number"
         ? { concurrency: maybeOptions }
-        : maybeOptions ?? {};
+        : (maybeOptions ?? {});
     const concurrency = options.concurrency;
     const bulkReuseMap = options.bulkReuseMap;
 
@@ -728,8 +745,7 @@ class DelayManager {
             `[DelayManager] Single-node API completed, proxy:${currName} elapsed:${Date.now() - nodeStart}ms`,
           );
           if (!isCancelled()) {
-            const settled =
-              this.getDelayUpdate(currName, group)?.delay ?? -1;
+            const settled = this.getDelayUpdate(currName, group)?.delay ?? -1;
             options.onNodeSettled?.(currName, settled);
           }
         } catch (error) {
@@ -794,14 +810,15 @@ class DelayManager {
     for (const name of memberNames) {
       if (!name || name === "DIRECT" || name === "REJECT") continue;
       const raw = delays[name];
-      const value =
-        raw != null && Number.isFinite(raw) && raw > 0 ? raw : 0;
+      const value = raw != null && Number.isFinite(raw) && raw > 0 ? raw : 0;
       const update = this.setDelay(name, groupName, value, {
         silentGlobal: true,
       });
       opts?.bulkReuseMap?.set(name, {
         ...update,
-        ...(opts?.timeout && opts.timeout > 0 ? { timeoutMs: opts.timeout } : {}),
+        ...(opts?.timeout && opts.timeout > 0
+          ? { timeoutMs: opts.timeout }
+          : {}),
       });
     }
     if (this.bulkSessionDepth === 0) {

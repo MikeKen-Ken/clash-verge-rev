@@ -38,9 +38,9 @@ export async function selectNodeForGroup(
   const envHint =
     typeof document !== "undefined"
       ? {
-        visibilityState: document.visibilityState,
-        hidden: document.hidden,
-      }
+          visibilityState: document.visibilityState,
+          hidden: document.hidden,
+        }
       : {};
   console.log("[核心切换-前端] invoke 开始", {
     rid,

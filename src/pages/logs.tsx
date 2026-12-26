@@ -18,7 +18,8 @@ import {
   BaseSearchBox,
   BaseStyledSelect,
 } from "@/components/base";
-import LogItem, { compileLogHighlightRegex } from "@/components/log/log-item";
+import { compileLogHighlightRegex } from "@/components/log/log-highlight";
+import LogItem from "@/components/log/log-item";
 import { useClash } from "@/hooks/use-clash";
 import { useClashLog } from "@/hooks/use-clash-log";
 import { usePageSearch } from "@/hooks/use-page-search";
@@ -55,7 +56,8 @@ const LogPage = () => {
   const [clashLog, setClashLog] = useClashLog();
   const enableLog = clashLog.enable;
   const logState = clashLog.logFilter;
-  const kernelLogLevel = toUiLogLevel(clashLog.logLevel) ??
+  const kernelLogLevel =
+    toUiLogLevel(clashLog.logLevel) ??
     toUiLogLevel(clash?.["log-level"]) ??
     "info";
   const logOrder = clashLog.logOrder ?? "asc";

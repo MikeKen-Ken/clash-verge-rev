@@ -32,8 +32,8 @@ import {
   getNextUpdateTime,
   openWebUrl,
 } from "@/services/cmds";
-import { syncCompanionTemplateEditsToPrimary } from "@/services/profile-merge";
 import { showNotice } from "@/services/notice-service";
+import { syncCompanionTemplateEditsToPrimary } from "@/services/profile-merge";
 import { useLoadingCache, useSetLoadingCache } from "@/services/states";
 import { debugLog } from "@/utils/debug";
 import parseTraffic from "@/utils/parse-traffic";
@@ -909,7 +909,12 @@ export const ProfileItem = (props: Props) => {
           </MenuItem>
         ))}
       </Menu>
-      {(fileOpen || rulesOpen || proxiesOpen || groupsOpen || mergeOpen || scriptOpen) && (
+      {(fileOpen ||
+        rulesOpen ||
+        proxiesOpen ||
+        groupsOpen ||
+        mergeOpen ||
+        scriptOpen) && (
         <Suspense fallback={null}>
           {fileOpen && (
             <EditorViewer

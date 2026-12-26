@@ -193,7 +193,8 @@ export const ProxyItem = memo(function ProxyItem(props: Props) {
               backgroundColor: cardBg,
               border: `1px solid ${cardBorder}`,
               color: cardText,
-              transition: "background-color 140ms ease, border-color 140ms ease",
+              transition:
+                "background-color 140ms ease, border-color 140ms ease",
               "&:hover": { backgroundColor: cardHoverBg },
               "&.Mui-selected, &.Mui-selected:hover": {
                 backgroundColor: selectedBg,
@@ -223,7 +224,12 @@ export const ProxyItem = memo(function ProxyItem(props: Props) {
             >
               {showManualIcon && group.type?.toLowerCase() !== "fallback" && (
                 <LabelOutlined
-                  sx={{ fontSize: 14, mr: 0.5, flexShrink: 0, color: "inherit" }}
+                  sx={{
+                    fontSize: 14,
+                    mr: 0.5,
+                    flexShrink: 0,
+                    color: "inherit",
+                  }}
                   titleAccess="manual"
                 />
               )}
@@ -242,7 +248,14 @@ export const ProxyItem = memo(function ProxyItem(props: Props) {
           }
           secondary={
             showType ? (
-              <Box component="span" sx={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center" }}>
+              <Box
+                component="span"
+                sx={{
+                  display: "inline-flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+              >
                 {!!proxy.provider && <TypeBox>{proxy.provider}</TypeBox>}
                 <TypeBox>{proxy.type}</TypeBox>
                 {proxy.udp && <TypeBox>UDP</TypeBox>}
@@ -272,65 +285,65 @@ export const ProxyItem = memo(function ProxyItem(props: Props) {
               alignItems: "flex-end",
             }}
           >
-          {delayValue === -2 && (
-            <Widget>
-              <BaseLoading />
-            </Widget>
-          )}
+            {delayValue === -2 && (
+              <Widget>
+                <BaseLoading />
+              </Widget>
+            )}
 
-          {delayValue !== -2 && (
-            <Widget
-              className="the-check"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDelay();
-              }}
-              sx={({ palette }) => ({
-                display: "none", // hover 时显示
-                ":hover": { bgcolor: alpha(palette.primary.main, 0.15) },
-              })}
-            >
-              Check
-            </Widget>
-          )}
+            {delayValue !== -2 && (
+              <Widget
+                className="the-check"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDelay();
+                }}
+                sx={({ palette }) => ({
+                  display: "none", // hover 时显示
+                  ":hover": { bgcolor: alpha(palette.primary.main, 0.15) },
+                })}
+              >
+                Check
+              </Widget>
+            )}
 
-          {delayValue > 0 && (
-            // 显示延迟
-            <Widget
-              className="the-delay"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDelay();
-              }}
-              color={proxyDelayToneColor(
-                muiTheme.palette.mode,
-                selected,
-                getProxyDelayTone(delayValue, timeout),
-              )}
-              sx={({ palette }) => ({
-                fontWeight: 600,
-                fontVariantNumeric: "tabular-nums",
-                ":hover": { bgcolor: alpha(palette.primary.main, 0.15) },
-              })}
-            >
-              {delayManager.formatDelay(delayValue, timeout)}
-            </Widget>
-          )}
+            {delayValue > 0 && (
+              // 显示延迟
+              <Widget
+                className="the-delay"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDelay();
+                }}
+                color={proxyDelayToneColor(
+                  muiTheme.palette.mode,
+                  selected,
+                  getProxyDelayTone(delayValue, timeout),
+                )}
+                sx={({ palette }) => ({
+                  fontWeight: 600,
+                  fontVariantNumeric: "tabular-nums",
+                  ":hover": { bgcolor: alpha(palette.primary.main, 0.15) },
+                })}
+              >
+                {delayManager.formatDelay(delayValue, timeout)}
+              </Widget>
+            )}
 
-          {delayValue !== -2 && delayValue <= 0 && selected && (
-            // 展示已选择的 icon
-            <CheckCircleOutlineRounded
-              className="the-icon"
-              sx={{ fontSize: 16 }}
+            {delayValue !== -2 && delayValue <= 0 && selected && (
+              // 展示已选择的 icon
+              <CheckCircleOutlineRounded
+                className="the-icon"
+                sx={{ fontSize: 16 }}
+              />
+            )}
+            <EffectiveDelayLabel
+              proxyName={proxy.name}
+              groupName={group.name}
+              selected={selected}
             />
-          )}
-          <EffectiveDelayLabel
-            proxyName={proxy.name}
-            groupName={group.name}
-            selected={selected}
-          />
           </Box>
         </ListItemIcon>
         {showManualIcon && group.type?.toLowerCase()?.includes("fallback") && (

@@ -10,7 +10,8 @@ import {
 
 export const GLOBAL_UPDATE_INTERVAL_OPTIONS = [8, 16, 24, 48, 72, 168] as const;
 
-const GLOBAL_UPDATE_INTERVAL_STORAGE_KEY = "profiles.global.updateIntervalHours";
+const GLOBAL_UPDATE_INTERVAL_STORAGE_KEY =
+  "profiles.global.updateIntervalHours";
 const GLOBAL_UPDATE_NEXT_AT_STORAGE_KEY = "profiles.global.nextUpdateAt";
 const GLOBAL_UPDATE_INTERVAL_APPLIED_STORAGE_KEY =
   "profiles.global.updateIntervalHours.applied";
@@ -29,7 +30,9 @@ let timeoutId: number | undefined;
 let activeHours = 24;
 let updateInFlight: Promise<void> | null = null;
 
-export function bindProfileUpdateLoadingCache(next: ProfileUpdateBinding | null) {
+export function bindProfileUpdateLoadingCache(
+  next: ProfileUpdateBinding | null,
+) {
   binding = next;
 }
 
@@ -51,7 +54,10 @@ function clearTimer() {
 
 function persistSchedule(hours: number, nextUpdateAt: number) {
   localStorage.setItem(GLOBAL_UPDATE_INTERVAL_STORAGE_KEY, String(hours));
-  localStorage.setItem(GLOBAL_UPDATE_INTERVAL_APPLIED_STORAGE_KEY, String(hours));
+  localStorage.setItem(
+    GLOBAL_UPDATE_INTERVAL_APPLIED_STORAGE_KEY,
+    String(hours),
+  );
   localStorage.setItem(GLOBAL_UPDATE_NEXT_AT_STORAGE_KEY, String(nextUpdateAt));
 }
 
@@ -104,9 +110,9 @@ function armTimer(intervalChanged = false) {
 }
 
 export function applyProfileGlobalUpdateHours(hours: number) {
-  const nextHours = (GLOBAL_UPDATE_INTERVAL_OPTIONS as readonly number[]).includes(
-    hours,
-  )
+  const nextHours = (
+    GLOBAL_UPDATE_INTERVAL_OPTIONS as readonly number[]
+  ).includes(hours)
     ? hours
     : 24;
   activeHours = nextHours;
@@ -213,14 +219,9 @@ async function runUpdateAllRemoteAndMerge(source: string) {
 
   await mutate("getProfiles");
   if (failedUpdates > 0) {
-    showNotice.error(
-      `有 ${failedUpdates} 个订阅更新或激活失败，继续执行合并`,
-    );
+    showNotice.error(`有 ${failedUpdates} 个订阅更新或激活失败，继续执行合并`);
   } else {
-    showNotice.success(
-      `${source}：远程规则更新完成，开始合并`,
-      2000,
-    );
+    showNotice.success(`${source}：远程规则更新完成，开始合并`, 2000);
   }
   await generateMergedProfile();
 }

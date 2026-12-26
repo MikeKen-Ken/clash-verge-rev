@@ -74,9 +74,7 @@ export const useCloseAllWithDelayCheck = () => {
     try {
       const currentProxiesData = proxiesDataRef.current;
       if (!currentProxiesData?.groups) {
-        pingDelayCheckNotice(
-          "无代理组数据，直接关闭非 DIRECT 连接…",
-        );
+        pingDelayCheckNotice("无代理组数据，直接关闭非 DIRECT 连接…");
         debugLog(
           "[CloseAll] No proxy groups available, closing connections directly (excluding DIRECT)",
         );
@@ -121,9 +119,7 @@ export const useCloseAllWithDelayCheck = () => {
             healthcheckProxyProvider(provider),
           ),
         );
-        pingDelayCheckNotice(
-          "订阅提供者健康检查已完成，开始按组测速…",
-        );
+        pingDelayCheckNotice("订阅提供者健康检查已完成，开始按组测速…");
       }
 
       let plannedGroupCount = 0;
@@ -340,9 +336,7 @@ export const useCloseAllWithDelayCheck = () => {
       // Close all connections except those using DIRECT
       await closeConnectionsExcludingDirect();
 
-      pingDelayCheckNotice(
-        "连接清理完成，正在发送完成事件…",
-      );
+      pingDelayCheckNotice("连接清理完成，正在发送完成事件…");
       // 发送完成通知
       try {
         await invoke("notify_close_all_completed");

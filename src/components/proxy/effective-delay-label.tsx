@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -10,7 +10,6 @@ import {
   getProxyBadgeMode,
   subscribeProxyBadgeMode,
   subscribeProxyPricing,
-  type ProxyBadgeDisplayMode,
 } from "@/services/proxy-pricing";
 
 interface Props {
@@ -30,35 +29,28 @@ export const EffectiveDelayLabel = memo(function EffectiveDelayLabel({
   selected,
 }: Props) {
   const { t } = useTranslation();
-  const [badgeMode, setBadgeMode] = useState<ProxyBadgeDisplayMode>(() =>
-    getProxyBadgeMode(),
-  );
-  const [scoreInfo, setScoreInfo] = useState(() =>
-    effectiveScoreFor(proxyName, groupName),
-  );
-  const prevKeyRef = useRef({ proxyName, groupName });
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
-    const refreshStats = () => {
-      setScoreInfo(effectiveScoreFor(proxyName, groupName));
-    };
-    const refreshMode = () => setBadgeMode(getProxyBadgeMode());
-    if (
-      prevKeyRef.current.proxyName !== proxyName ||
-      prevKeyRef.current.groupName !== groupName
-    ) {
-      prevKeyRef.current = { proxyName, groupName };
-      refreshStats();
-    }
-    const unsubStats = subscribeConnectivityStats(refreshStats);
-    const unsubPricing = subscribeProxyPricing(refreshStats);
-    const unsubMode = subscribeProxyBadgeMode(refreshMode);
+    const bump = () => setVersion((v) => v + 1);
+    const unsubStats = subscribeConnectivityStats(bump);
+    const unsubPricing = subscribeProxyPricing(bump);
+    const unsubMode = subscribeProxyBadgeMode(bump);
     return () => {
       unsubStats();
       unsubPricing();
       unsubMode();
     };
-  }, [proxyName, groupName]);
+  }, []);
+
+  const badgeMode = useMemo(() => {
+    void version;
+    return getProxyBadgeMode();
+  }, [version]);
+  const scoreInfo = useMemo(() => {
+    void version;
+    return effectiveScoreFor(proxyName, groupName);
+  }, [proxyName, groupName, version]);
 
   if (badgeMode === "delay") {
     const ms = scoreInfo?.effectiveDelayMs ?? null;

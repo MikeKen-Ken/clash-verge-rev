@@ -203,7 +203,9 @@ export const AutoUpdateBridge = () => {
   }, [verge, mutateVerge, patchVerge]);
 
   const autoCheckEnabled = verge ? (verge.auto_check_update ?? true) : false;
-  const autoInstallEnabled = verge ? (verge.auto_install_update ?? true) : false;
+  const autoInstallEnabled = verge
+    ? (verge.auto_install_update ?? true)
+    : false;
 
   const runSilentCheck = useCallback(
     async (cooldownMs: number) => {

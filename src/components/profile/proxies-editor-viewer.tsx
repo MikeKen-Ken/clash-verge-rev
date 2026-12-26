@@ -81,13 +81,11 @@ export const ProxiesEditorViewer = (props: Props) => {
     [prependSeq, match],
   );
   const filteredProxyList = useMemo(
-    () =>
-      proxyList.filter((proxy) => hasValidName(proxy) && match(proxy.name)),
+    () => proxyList.filter((proxy) => hasValidName(proxy) && match(proxy.name)),
     [proxyList, match],
   );
   const filteredAppendSeq = useMemo(
-    () =>
-      appendSeq.filter((proxy) => hasValidName(proxy) && match(proxy.name)),
+    () => appendSeq.filter((proxy) => hasValidName(proxy) && match(proxy.name)),
     [appendSeq, match],
   );
 

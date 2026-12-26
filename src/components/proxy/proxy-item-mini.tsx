@@ -27,11 +27,7 @@ import delayManager, {
 
 export type ProxyItemGroupInfo = Pick<
   IProxyGroupItem,
-  | "name"
-  | "type"
-  | "timeout"
-  | "selectedTimeout"
-  | "fixed"
+  "name" | "type" | "timeout" | "selectedTimeout" | "fixed"
 >;
 
 interface Props {
@@ -84,7 +80,6 @@ function ProxyItemMiniInner(props: Props) {
   }, [isPreset, proxyName, groupName]);
 
   const historyTime = proxy.history?.[proxy.history.length - 1]?.time;
-  const historyDelay = proxy.history?.[proxy.history.length - 1]?.delay;
 
   const updateDelay = useCallback(() => {
     const cachedUpdate = delayManager.getProxyDelayUpdate(proxy, groupName);
@@ -157,9 +152,7 @@ function ProxyItemMiniInner(props: Props) {
         </NameRow>
         {showType && (
           <MetaRow>
-            {proxy.now && !itemDisplayName && (
-              <NowText>{proxy.now}</NowText>
-            )}
+            {proxy.now && !itemDisplayName && <NowText>{proxy.now}</NowText>}
             {!!proxy.provider && <TypeTag>{proxy.provider}</TypeTag>}
             <TypeTag>{proxy.type}</TypeTag>
             {proxy.udp && <TypeTag>UDP</TypeTag>}
@@ -298,9 +291,13 @@ const CellButton = styled("button")(({ theme }) => {
       fontVariantNumeric: "tabular-nums",
     },
     "& [data-tone='fast']": { color: proxyDelayToneColor(mode, false, "fast") },
-    "& [data-tone='medium']": { color: proxyDelayToneColor(mode, false, "medium") },
+    "& [data-tone='medium']": {
+      color: proxyDelayToneColor(mode, false, "medium"),
+    },
     "& [data-tone='slow']": { color: proxyDelayToneColor(mode, false, "slow") },
-    "& [data-tone='error']": { color: proxyDelayToneColor(mode, false, "error") },
+    "& [data-tone='error']": {
+      color: proxyDelayToneColor(mode, false, "error"),
+    },
     "&[data-selected='1'] [data-tone='fast']": {
       color: proxyDelayToneColor(mode, true, "fast"),
     },

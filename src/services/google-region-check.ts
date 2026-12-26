@@ -293,8 +293,8 @@ let suppressDiskMirror = false;
 function isTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&
-    typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !==
-      "undefined"
+    typeof (window as unknown as Record<string, unknown>)
+      .__TAURI_INTERNALS__ !== "undefined"
   );
 }
 
@@ -363,7 +363,10 @@ export async function hydrateGoogleCheckStateFromDisk(): Promise<void> {
         changed = true;
       }
 
-      const diskReport = disk.report as Partial<GoogleCheckReport> | null | undefined;
+      const diskReport = disk.report as
+        | Partial<GoogleCheckReport>
+        | null
+        | undefined;
       const localReport = getGoogleCheckReport();
       const diskFinishedAt =
         diskReport && typeof diskReport.finishedAt === "number"
@@ -591,10 +594,7 @@ export function loadGoogleCheckConfig(): GoogleCheckConfig {
       ) {
         migratedRaw.minCleanNodes = DEFAULT_GOOGLE_CHECK_CONFIG.minCleanNodes;
       }
-      if (
-        storedVersion < 5 &&
-        parsed?.concurrency === LEGACY_V4_CONCURRENCY
-      ) {
+      if (storedVersion < 5 && parsed?.concurrency === LEGACY_V4_CONCURRENCY) {
         migratedRaw.concurrency = DEFAULT_GOOGLE_CHECK_CONFIG.concurrency;
       }
       const normalized = normalizeGoogleCheckConfig(migratedRaw);
@@ -1159,7 +1159,10 @@ export async function resolveGoogleCandidateNodes(): Promise<
     }
     const filteredFallback = googleRegionRule
       ? fallbackNodes.filter((node) =>
-          isProxyAllowedByRegionRule({ name: node.proxyName }, googleRegionRule),
+          isProxyAllowedByRegionRule(
+            { name: node.proxyName },
+            googleRegionRule,
+          ),
         )
       : fallbackNodes;
     const finalFallback =
@@ -1249,528 +1252,533 @@ export async function runGoogleRegionCheck(
 
   try {
     const nowFn = options.nowFn ?? Date.now;
-  const effectiveConfig = options.config
-    ? normalizeGoogleCheckConfig(options.config)
-    : loadGoogleCheckConfig();
-  const concurrency = clampInt(
-    options.concurrency ?? effectiveConfig.concurrency,
-    effectiveConfig.concurrency,
-    1,
-    MAX_GLOBAL_CONCURRENCY,
-  );
-  const probesPerNode = effectiveConfig.probesPerNode;
-  const quarantineDays = effectiveConfig.quarantineDays;
-  const targetCleanCount = effectiveConfig.targetCleanCount;
-  const minCleanNodes = effectiveConfig.minCleanNodes;
-  const pacingMs = Math.max(
-    0,
-    options.pacingMs ?? computeEffectivePacingMs(effectiveConfig),
-  );
-  const rateLimitBackoffMs = Math.max(
-    0,
-    options.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS,
-  );
-  const timeoutMs = options.timeoutMs ?? 8000;
-  const triggeredBy = options.triggeredBy ?? "manual";
-  const probeOptions = buildProbeOptionsFromConfig(effectiveConfig, timeoutMs);
-  const probeFn = options.probeFn ?? checkProxyGoogleRegion;
+    const effectiveConfig = options.config
+      ? normalizeGoogleCheckConfig(options.config)
+      : loadGoogleCheckConfig();
+    const concurrency = clampInt(
+      options.concurrency ?? effectiveConfig.concurrency,
+      effectiveConfig.concurrency,
+      1,
+      MAX_GLOBAL_CONCURRENCY,
+    );
+    const probesPerNode = effectiveConfig.probesPerNode;
+    const quarantineDays = effectiveConfig.quarantineDays;
+    const targetCleanCount = effectiveConfig.targetCleanCount;
+    const minCleanNodes = effectiveConfig.minCleanNodes;
+    const pacingMs = Math.max(
+      0,
+      options.pacingMs ?? computeEffectivePacingMs(effectiveConfig),
+    );
+    const rateLimitBackoffMs = Math.max(
+      0,
+      options.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS,
+    );
+    const timeoutMs = options.timeoutMs ?? 8000;
+    const triggeredBy = options.triggeredBy ?? "manual";
+    const probeOptions = buildProbeOptionsFromConfig(
+      effectiveConfig,
+      timeoutMs,
+    );
+    const probeFn = options.probeFn ?? checkProxyGoogleRegion;
 
-  const previousOkByFingerprint = new Map<string, NodeGoogleCheckItem>();
-  const previousOkByName = new Map<string, NodeGoogleCheckItem>();
-  if (options.onlyRetestFailedOrUntested) {
-    const previousReport = getGoogleCheckReport();
-    for (const prev of previousReport?.nodes ?? []) {
-      if (prev.status !== "ok") continue;
-      if ((prev.roundsPassed ?? prev.roundsRequired ?? 1) < probesPerNode) {
-        continue;
-      }
-      if (prev.fingerprint) {
-        previousOkByFingerprint.set(prev.fingerprint, prev);
-      }
-      previousOkByName.set(prev.proxyName, prev);
-    }
-  }
-
-  const rawCandidates = options.candidates
-    ? options.candidates.map((c) => ({
-        proxyName: c.proxyName,
-        fingerprint: c.fingerprint ?? "",
-        flag: c.flag,
-        subscriptionUid: c.subscriptionUid,
-        subscriptionName: c.subscriptionName,
-      }))
-    : await resolveGoogleCandidateNodes();
-
-  const isOwnedRun = () =>
-    activeAbortController === controller && !controller.signal.aborted;
-
-  if (controller.signal.aborted || activeAbortController !== controller) {
-    return {
-      version: 2,
-      startedAt: nowFn(),
-      finishedAt: nowFn(),
-      running: false,
-      aborted: true,
-      triggeredBy,
-      currentRound: 0,
-      totalRounds: probesPerNode,
-      targetCleanCount,
-      nodes: [],
-    };
-  }
-
-  const startNow = nowFn();
-  const quarantineMap =
-    quarantineDays > 0 && !options.ignoreQuarantine
-      ? loadGoogleNodeQuarantine(startNow)
-      : {};
-
-  // Persist pruned quarantine map if expired entries were filtered out.
-  if (quarantineDays > 0 && !options.ignoreQuarantine) {
-    saveGoogleNodeQuarantine(quarantineMap);
-  }
-
-  const initialNodes: NodeGoogleCheckItem[] = rawCandidates.map((candidate) => {
-    const key = buildNodeKey(candidate);
-    const qEntry = quarantineMap[key];
-    if (qEntry) {
-      return {
-        ...candidate,
-        status: "quarantined",
-        roundsPassed: 0,
-        roundsRequired: probesPerNode,
-        quarantineUntil: qEntry.expiresAt,
-        result: {
-          status: qEntry.status,
-          supported: false,
-          region: qEntry.region,
-          reason: qEntry.reason,
-          latencyMs: 0,
-        },
-      };
-    }
-
-    const prevOk = options.onlyRetestFailedOrUntested
-      ? ((candidate.fingerprint
-          ? previousOkByFingerprint.get(candidate.fingerprint)
-          : undefined) ?? previousOkByName.get(candidate.proxyName))
-      : undefined;
-
-    if (prevOk) {
-      return {
-        ...candidate,
-        status: "ok",
-        roundsPassed: prevOk.roundsPassed ?? probesPerNode,
-        roundsRequired: probesPerNode,
-        result: prevOk.result,
-      };
-    }
-
-    return {
-      ...candidate,
-      status: "pending",
-      roundsPassed: 0,
-      roundsRequired: probesPerNode,
-    };
-  });
-
-  const report: GoogleCheckReport = {
-    version: 2,
-    startedAt: startNow,
-    finishedAt: null,
-    running: true,
-    aborted: false,
-    triggeredBy,
-    currentRound: 1,
-    totalRounds: probesPerNode,
-    targetCleanCount,
-    nodes: initialNodes,
-  };
-
-  let lastPublishAt = 0;
-  const publish = (force = false) => {
-    // Never let a superseded/aborted run overwrite a newer run's report or storage.
-    if (activeAbortController !== controller) {
-      return;
-    }
-    const now = Date.now();
-    if (!force && now - lastPublishAt < PUBLISH_THROTTLE_MS) {
-      return;
-    }
-    lastPublishAt = now;
-    saveGoogleCheckReport({
-      ...report,
-      nodes: report.nodes.map((node) => ({ ...node })),
-    });
-  };
-
-  // Deduplicate by non-empty fingerprint so identical exit configs are probed once.
-  const dedupKeyOf = (idx: number): string => {
-    const fp = report.nodes[idx].fingerprint;
-    return fp ? `fp:${fp}` : `idx:${idx}`;
-  };
-  const repByDedupKey = new Map<string, number>();
-  const siblingsByRep = new Map<number, number[]>();
-  const allRepIndexes: number[] = [];
-
-  for (let i = 0; i < report.nodes.length; i++) {
-    const dKey = dedupKeyOf(i);
-    const existingRep = repByDedupKey.get(dKey);
-    if (existingRep === undefined) {
-      repByDedupKey.set(dKey, i);
-      siblingsByRep.set(i, []);
-      allRepIndexes.push(i);
-    } else {
-      siblingsByRep.get(existingRep)?.push(i);
-    }
-  }
-
-  const mirrorRepToSiblings = (repIdx: number) => {
-    const rep = report.nodes[repIdx];
-    const siblings = siblingsByRep.get(repIdx);
-    if (!siblings || siblings.length === 0) return;
-    for (const sibIdx of siblings) {
-      const sib = report.nodes[sibIdx];
-      sib.status = rep.status;
-      sib.result = rep.result;
-      sib.roundsPassed = rep.roundsPassed;
-      sib.roundsRequired = rep.roundsRequired;
-      sib.quarantineUntil = rep.quarantineUntil;
-    }
-  };
-
-  const countUniqueOk = (): number => {
-    let count = 0;
-    for (const repIdx of allRepIndexes) {
-      if (report.nodes[repIdx].status === "ok") {
-        count += 1;
-      }
-    }
-    return count;
-  };
-
-  publish(true);
-
-  const activeSubCounts = new Map<string, number>();
-  const subNextAllowedAt = new Map<string, number>();
-  const releaseSub = (subUid: string) => {
-    const nextCount = (activeSubCounts.get(subUid) ?? 0) - 1;
-    if (nextCount > 0) {
-      activeSubCounts.set(subUid, nextCount);
-    } else {
-      activeSubCounts.delete(subUid);
-    }
-  };
-
-  const runSingleRound = async (
-    repIndexes: number[],
-    stopAtUniqueOk: number,
-  ): Promise<void> => {
-    const queue = [...repIndexes];
-    if (queue.length === 0) return;
-
-    const wakeWaiters = new Set<() => void>();
-    const notifyWaiters = () => {
-      if (wakeWaiters.size === 0) return;
-      const pending = Array.from(wakeWaiters);
-      wakeWaiters.clear();
-      for (const fn of pending) {
-        fn();
-      }
-    };
-    const waitBriefly = (ms: number) =>
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          wakeWaiters.delete(done);
-          resolve();
-        }, ms);
-        const done = () => {
-          clearTimeout(timer);
-          wakeWaiters.delete(done);
-          resolve();
-        };
-        wakeWaiters.add(done);
-      });
-
-    const worker = async () => {
-      while (!controller.signal.aborted) {
-        if (stopAtUniqueOk > 0 && countUniqueOk() >= stopAtUniqueOk) {
-          return;
-        }
-
-        const now = nowFn();
-        let pickedPos = -1;
-        let soonestWait = Infinity;
-
-        for (let i = 0; i < queue.length; i++) {
-          const idx = queue[i];
-          const subUid = report.nodes[idx].subscriptionUid;
-          if (
-            (activeSubCounts.get(subUid) ?? 0) >=
-            MAX_PER_SUBSCRIPTION_CONCURRENCY
-          ) {
-            continue;
-          }
-          const allowedAt = subNextAllowedAt.get(subUid) ?? 0;
-          if (allowedAt <= now) {
-            pickedPos = i;
-            break;
-          }
-          soonestWait = Math.min(soonestWait, allowedAt - now);
-        }
-
-        if (pickedPos === -1) {
-          if (queue.length === 0) {
-            return;
-          }
-          const waitMs =
-            soonestWait < Infinity
-              ? Math.max(1, Math.min(25, soonestWait))
-              : 15;
-          await waitBriefly(waitMs);
+    const previousOkByFingerprint = new Map<string, NodeGoogleCheckItem>();
+    const previousOkByName = new Map<string, NodeGoogleCheckItem>();
+    if (options.onlyRetestFailedOrUntested) {
+      const previousReport = getGoogleCheckReport();
+      for (const prev of previousReport?.nodes ?? []) {
+        if (prev.status !== "ok") continue;
+        if ((prev.roundsPassed ?? prev.roundsRequired ?? 1) < probesPerNode) {
           continue;
         }
-
-        const [repIdx] = queue.splice(pickedPos, 1);
-        const node = report.nodes[repIdx];
-        const subUid = node.subscriptionUid;
-        activeSubCounts.set(subUid, (activeSubCounts.get(subUid) ?? 0) + 1);
-        if (pacingMs > 0) {
-          subNextAllowedAt.set(
-            subUid,
-            Math.max(subNextAllowedAt.get(subUid) ?? 0, now + pacingMs),
-          );
+        if (prev.fingerprint) {
+          previousOkByFingerprint.set(prev.fingerprint, prev);
         }
-        node.status = "running";
-        publish();
+        previousOkByName.set(prev.proxyName, prev);
+      }
+    }
 
-        let result: ProxyGoogleCheckResult;
-        try {
-          result = await probeFn(node.proxyName, probeOptions);
-        } catch (err: any) {
-          const message = String(err?.message || err);
-          if (message.includes("UNSUPPORTED_MIHOMO_GOOGLE_CHECK")) {
-            report.error =
-              "当前 Mihomo 内核不支持 /google-check 接口，请更新内核后再试";
-            report.aborted = true;
-            controller.abort();
-            if (triggeredBy === "manual") {
-              showNotice.error(report.error);
-            }
-            releaseSub(subUid);
-            notifyWaiters();
-            return;
-          }
-          result = {
-            status: "unreachable",
-            supported: false,
-            error: message,
-            latencyMs: 0,
+    const rawCandidates = options.candidates
+      ? options.candidates.map((c) => ({
+          proxyName: c.proxyName,
+          fingerprint: c.fingerprint ?? "",
+          flag: c.flag,
+          subscriptionUid: c.subscriptionUid,
+          subscriptionName: c.subscriptionName,
+        }))
+      : await resolveGoogleCandidateNodes();
+
+    const isOwnedRun = () =>
+      activeAbortController === controller && !controller.signal.aborted;
+
+    if (controller.signal.aborted || activeAbortController !== controller) {
+      return {
+        version: 2,
+        startedAt: nowFn(),
+        finishedAt: nowFn(),
+        running: false,
+        aborted: true,
+        triggeredBy,
+        currentRound: 0,
+        totalRounds: probesPerNode,
+        targetCleanCount,
+        nodes: [],
+      };
+    }
+
+    const startNow = nowFn();
+    const quarantineMap =
+      quarantineDays > 0 && !options.ignoreQuarantine
+        ? loadGoogleNodeQuarantine(startNow)
+        : {};
+
+    // Persist pruned quarantine map if expired entries were filtered out.
+    if (quarantineDays > 0 && !options.ignoreQuarantine) {
+      saveGoogleNodeQuarantine(quarantineMap);
+    }
+
+    const initialNodes: NodeGoogleCheckItem[] = rawCandidates.map(
+      (candidate) => {
+        const key = buildNodeKey(candidate);
+        const qEntry = quarantineMap[key];
+        if (qEntry) {
+          return {
+            ...candidate,
+            status: "quarantined",
+            roundsPassed: 0,
+            roundsRequired: probesPerNode,
+            quarantineUntil: qEntry.expiresAt,
+            result: {
+              status: qEntry.status,
+              supported: false,
+              region: qEntry.region,
+              reason: qEntry.reason,
+              latencyMs: 0,
+            },
           };
         }
 
-        const finishNow = nowFn();
-        const cooldownMs = isRateLimitResult(result)
-          ? rateLimitBackoffMs
-          : pacingMs;
-        subNextAllowedAt.set(
-          subUid,
-          Math.max(subNextAllowedAt.get(subUid) ?? 0, finishNow + cooldownMs),
-        );
-        releaseSub(subUid);
+        const prevOk = options.onlyRetestFailedOrUntested
+          ? ((candidate.fingerprint
+              ? previousOkByFingerprint.get(candidate.fingerprint)
+              : undefined) ?? previousOkByName.get(candidate.proxyName))
+          : undefined;
 
-        if (controller.signal.aborted) {
-          if (node.status === "running") {
-            node.status = "skipped";
-            mirrorRepToSiblings(repIdx);
-          }
-          notifyWaiters();
-          return;
+        if (prevOk) {
+          return {
+            ...candidate,
+            status: "ok",
+            roundsPassed: prevOk.roundsPassed ?? probesPerNode,
+            roundsRequired: probesPerNode,
+            result: prevOk.result,
+          };
         }
 
-        node.result = result;
-        if (result.status === "ok") {
-          node.roundsPassed = (node.roundsPassed ?? 0) + 1;
-          if (node.roundsPassed >= probesPerNode) {
-            node.status = "ok";
-            delete node.quarantineUntil;
-            const nodeKey = buildNodeKey(node);
-            if (Object.hasOwn(quarantineMap, nodeKey)) {
-              delete quarantineMap[nodeKey];
-              saveGoogleNodeQuarantine(quarantineMap);
-            }
-          } else {
-            node.status = "pending";
-          }
-        } else if (
-          result.status === "cn_blocked" ||
-          result.status === "geo_blocked"
-        ) {
-          node.status = result.status;
-          if (quarantineDays > 0) {
-            const nodeKey = buildNodeKey(node);
-            const expiresAt = finishNow + quarantineDays * DAY_MS;
-            quarantineMap[nodeKey] = {
-              key: nodeKey,
-              proxyName: node.proxyName,
-              fingerprint: node.fingerprint,
-              status: result.status,
-              region: result.region,
-              reason: result.reason,
-              quarantinedAt: finishNow,
-              expiresAt,
-            };
-            if (isOwnedRun()) {
-              saveGoogleNodeQuarantine(quarantineMap);
-            }
-            node.quarantineUntil = expiresAt;
-          }
-        } else {
-          node.status = result.status;
-        }
+        return {
+          ...candidate,
+          status: "pending",
+          roundsPassed: 0,
+          roundsRequired: probesPerNode,
+        };
+      },
+    );
 
-        mirrorRepToSiblings(repIdx);
-        publish();
-        notifyWaiters();
+    const report: GoogleCheckReport = {
+      version: 2,
+      startedAt: startNow,
+      finishedAt: null,
+      running: true,
+      aborted: false,
+      triggeredBy,
+      currentRound: 1,
+      totalRounds: probesPerNode,
+      targetCleanCount,
+      nodes: initialNodes,
+    };
+
+    let lastPublishAt = 0;
+    const publish = (force = false) => {
+      // Never let a superseded/aborted run overwrite a newer run's report or storage.
+      if (activeAbortController !== controller) {
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastPublishAt < PUBLISH_THROTTLE_MS) {
+        return;
+      }
+      lastPublishAt = now;
+      saveGoogleCheckReport({
+        ...report,
+        nodes: report.nodes.map((node) => ({ ...node })),
+      });
+    };
+
+    // Deduplicate by non-empty fingerprint so identical exit configs are probed once.
+    const dedupKeyOf = (idx: number): string => {
+      const fp = report.nodes[idx].fingerprint;
+      return fp ? `fp:${fp}` : `idx:${idx}`;
+    };
+    const repByDedupKey = new Map<string, number>();
+    const siblingsByRep = new Map<number, number[]>();
+    const allRepIndexes: number[] = [];
+
+    for (let i = 0; i < report.nodes.length; i++) {
+      const dKey = dedupKeyOf(i);
+      const existingRep = repByDedupKey.get(dKey);
+      if (existingRep === undefined) {
+        repByDedupKey.set(dKey, i);
+        siblingsByRep.set(i, []);
+        allRepIndexes.push(i);
+      } else {
+        siblingsByRep.get(existingRep)?.push(i);
+      }
+    }
+
+    const mirrorRepToSiblings = (repIdx: number) => {
+      const rep = report.nodes[repIdx];
+      const siblings = siblingsByRep.get(repIdx);
+      if (!siblings || siblings.length === 0) return;
+      for (const sibIdx of siblings) {
+        const sib = report.nodes[sibIdx];
+        sib.status = rep.status;
+        sib.result = rep.result;
+        sib.roundsPassed = rep.roundsPassed;
+        sib.roundsRequired = rep.roundsRequired;
+        sib.quarantineUntil = rep.quarantineUntil;
       }
     };
 
-    const workerCount = Math.min(concurrency, queue.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  };
-
-  const runWaveMultiRound = async (
-    repQueue: number[],
-    stopTarget: number,
-  ): Promise<void> => {
-    const pendingQueue = [...repQueue];
-    while (pendingQueue.length > 0 && !controller.signal.aborted) {
-      if (stopTarget > 0 && countUniqueOk() >= stopTarget) {
-        break;
+    const countUniqueOk = (): number => {
+      let count = 0;
+      for (const repIdx of allRepIndexes) {
+        if (report.nodes[repIdx].status === "ok") {
+          count += 1;
+        }
       }
+      return count;
+    };
 
-      const waveSize =
-        stopTarget === 0
-          ? pendingQueue.length
-          : Math.max(
-              Math.ceil((stopTarget - countUniqueOk()) * 1.5),
-              concurrency,
+    publish(true);
+
+    const activeSubCounts = new Map<string, number>();
+    const subNextAllowedAt = new Map<string, number>();
+    const releaseSub = (subUid: string) => {
+      const nextCount = (activeSubCounts.get(subUid) ?? 0) - 1;
+      if (nextCount > 0) {
+        activeSubCounts.set(subUid, nextCount);
+      } else {
+        activeSubCounts.delete(subUid);
+      }
+    };
+
+    const runSingleRound = async (
+      repIndexes: number[],
+      stopAtUniqueOk: number,
+    ): Promise<void> => {
+      const queue = [...repIndexes];
+      if (queue.length === 0) return;
+
+      const wakeWaiters = new Set<() => void>();
+      const notifyWaiters = () => {
+        if (wakeWaiters.size === 0) return;
+        const pending = Array.from(wakeWaiters);
+        wakeWaiters.clear();
+        for (const fn of pending) {
+          fn();
+        }
+      };
+      const waitBriefly = (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            wakeWaiters.delete(done);
+            resolve();
+          }, ms);
+          const done = () => {
+            clearTimeout(timer);
+            wakeWaiters.delete(done);
+            resolve();
+          };
+          wakeWaiters.add(done);
+        });
+
+      const worker = async () => {
+        while (!controller.signal.aborted) {
+          if (stopAtUniqueOk > 0 && countUniqueOk() >= stopAtUniqueOk) {
+            return;
+          }
+
+          const now = nowFn();
+          let pickedPos = -1;
+          let soonestWait = Infinity;
+
+          for (let i = 0; i < queue.length; i++) {
+            const idx = queue[i];
+            const subUid = report.nodes[idx].subscriptionUid;
+            if (
+              (activeSubCounts.get(subUid) ?? 0) >=
+              MAX_PER_SUBSCRIPTION_CONCURRENCY
+            ) {
+              continue;
+            }
+            const allowedAt = subNextAllowedAt.get(subUid) ?? 0;
+            if (allowedAt <= now) {
+              pickedPos = i;
+              break;
+            }
+            soonestWait = Math.min(soonestWait, allowedAt - now);
+          }
+
+          if (pickedPos === -1) {
+            if (queue.length === 0) {
+              return;
+            }
+            const waitMs =
+              soonestWait < Infinity
+                ? Math.max(1, Math.min(25, soonestWait))
+                : 15;
+            await waitBriefly(waitMs);
+            continue;
+          }
+
+          const [repIdx] = queue.splice(pickedPos, 1);
+          const node = report.nodes[repIdx];
+          const subUid = node.subscriptionUid;
+          activeSubCounts.set(subUid, (activeSubCounts.get(subUid) ?? 0) + 1);
+          if (pacingMs > 0) {
+            subNextAllowedAt.set(
+              subUid,
+              Math.max(subNextAllowedAt.get(subUid) ?? 0, now + pacingMs),
             );
-      let survivors = pendingQueue.splice(0, waveSize);
+          }
+          node.status = "running";
+          publish();
 
-      for (let round = 1; round <= probesPerNode; round++) {
-        if (
-          survivors.length === 0 ||
-          controller.signal.aborted ||
-          (stopTarget > 0 && countUniqueOk() >= stopTarget)
-        ) {
+          let result: ProxyGoogleCheckResult;
+          try {
+            result = await probeFn(node.proxyName, probeOptions);
+          } catch (err: any) {
+            const message = String(err?.message || err);
+            if (message.includes("UNSUPPORTED_MIHOMO_GOOGLE_CHECK")) {
+              report.error =
+                "当前 Mihomo 内核不支持 /google-check 接口，请更新内核后再试";
+              report.aborted = true;
+              controller.abort();
+              if (triggeredBy === "manual") {
+                showNotice.error(report.error);
+              }
+              releaseSub(subUid);
+              notifyWaiters();
+              return;
+            }
+            result = {
+              status: "unreachable",
+              supported: false,
+              error: message,
+              latencyMs: 0,
+            };
+          }
+
+          const finishNow = nowFn();
+          const cooldownMs = isRateLimitResult(result)
+            ? rateLimitBackoffMs
+            : pacingMs;
+          subNextAllowedAt.set(
+            subUid,
+            Math.max(subNextAllowedAt.get(subUid) ?? 0, finishNow + cooldownMs),
+          );
+          releaseSub(subUid);
+
+          if (controller.signal.aborted) {
+            if (node.status === "running") {
+              node.status = "skipped";
+              mirrorRepToSiblings(repIdx);
+            }
+            notifyWaiters();
+            return;
+          }
+
+          node.result = result;
+          if (result.status === "ok") {
+            node.roundsPassed = (node.roundsPassed ?? 0) + 1;
+            if (node.roundsPassed >= probesPerNode) {
+              node.status = "ok";
+              delete node.quarantineUntil;
+              const nodeKey = buildNodeKey(node);
+              if (Object.hasOwn(quarantineMap, nodeKey)) {
+                delete quarantineMap[nodeKey];
+                saveGoogleNodeQuarantine(quarantineMap);
+              }
+            } else {
+              node.status = "pending";
+            }
+          } else if (
+            result.status === "cn_blocked" ||
+            result.status === "geo_blocked"
+          ) {
+            node.status = result.status;
+            if (quarantineDays > 0) {
+              const nodeKey = buildNodeKey(node);
+              const expiresAt = finishNow + quarantineDays * DAY_MS;
+              quarantineMap[nodeKey] = {
+                key: nodeKey,
+                proxyName: node.proxyName,
+                fingerprint: node.fingerprint,
+                status: result.status,
+                region: result.region,
+                reason: result.reason,
+                quarantinedAt: finishNow,
+                expiresAt,
+              };
+              if (isOwnedRun()) {
+                saveGoogleNodeQuarantine(quarantineMap);
+              }
+              node.quarantineUntil = expiresAt;
+            }
+          } else {
+            node.status = result.status;
+          }
+
+          mirrorRepToSiblings(repIdx);
+          publish();
+          notifyWaiters();
+        }
+      };
+
+      const workerCount = Math.min(concurrency, queue.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    };
+
+    const runWaveMultiRound = async (
+      repQueue: number[],
+      stopTarget: number,
+    ): Promise<void> => {
+      const pendingQueue = [...repQueue];
+      while (pendingQueue.length > 0 && !controller.signal.aborted) {
+        if (stopTarget > 0 && countUniqueOk() >= stopTarget) {
           break;
         }
-        report.currentRound = round;
-        report.totalRounds = probesPerNode;
-        publish(true);
 
-        await runSingleRound(survivors, stopTarget);
-        survivors = survivors.filter(
-          (idx) => report.nodes[idx].status === "pending",
-        );
-      }
+        const waveSize =
+          stopTarget === 0
+            ? pendingQueue.length
+            : Math.max(
+                Math.ceil((stopTarget - countUniqueOk()) * 1.5),
+                concurrency,
+              );
+        let survivors = pendingQueue.splice(0, waveSize);
 
-      // Any survivor left pending because stopTarget was hit mid-wave is unverified.
-      for (const idx of survivors) {
-        if (report.nodes[idx].status === "pending") {
-          report.nodes[idx].status = "skipped";
-          mirrorRepToSiblings(idx);
+        for (let round = 1; round <= probesPerNode; round++) {
+          if (
+            survivors.length === 0 ||
+            controller.signal.aborted ||
+            (stopTarget > 0 && countUniqueOk() >= stopTarget)
+          ) {
+            break;
+          }
+          report.currentRound = round;
+          report.totalRounds = probesPerNode;
+          publish(true);
+
+          await runSingleRound(survivors, stopTarget);
+          survivors = survivors.filter(
+            (idx) => report.nodes[idx].status === "pending",
+          );
+        }
+
+        // Any survivor left pending because stopTarget was hit mid-wave is unverified.
+        for (const idx of survivors) {
+          if (report.nodes[idx].status === "pending") {
+            report.nodes[idx].status = "skipped";
+            mirrorRepToSiblings(idx);
+          }
         }
       }
-    }
-  };
+    };
 
-  // Phase 1: Wave multi-round check on non-quarantined pending representatives,
-  // prioritized by current Google connectivity score so fast/low-loss nodes are probed first.
-  const scoreContext = buildConnectivityScoreContext();
-  const initialPendingReps = allRepIndexes
-    .filter((idx) => report.nodes[idx].status === "pending")
-    .sort((a, b) => {
-      const sa = scoreContext.scoreFor(report.nodes[a].proxyName, "Google");
-      const sb = scoreContext.scoreFor(report.nodes[b].proxyName, "Google");
-      if (sb !== sa) return sb - sa;
-      return a - b;
-    });
-  await runWaveMultiRound(initialPendingReps, targetCleanCount);
-
-  // Mark any unprobed pending nodes (e.g., stopped early after hitting targetCleanCount) as skipped.
-  for (const repIdx of allRepIndexes) {
-    if (
-      report.nodes[repIdx].status === "pending" ||
-      report.nodes[repIdx].status === "running"
-    ) {
-      report.nodes[repIdx].status = "skipped";
-      mirrorRepToSiblings(repIdx);
-    }
-  }
-
-  // Phase 2: Minimum floor rescue — if clean count is below minCleanNodes,
-  // re-probe oldest quarantined nodes first until effectiveMin is met or exhausted.
-  const effectiveMin =
-    targetCleanCount > 0
-      ? Math.min(minCleanNodes, targetCleanCount)
-      : minCleanNodes;
-
-  if (
-    !controller.signal.aborted &&
-    !report.error &&
-    countUniqueOk() < effectiveMin
-  ) {
-    const quarantinedReps = allRepIndexes
-      .filter((idx) => report.nodes[idx].status === "quarantined")
+    // Phase 1: Wave multi-round check on non-quarantined pending representatives,
+    // prioritized by current Google connectivity score so fast/low-loss nodes are probed first.
+    const scoreContext = buildConnectivityScoreContext();
+    const initialPendingReps = allRepIndexes
+      .filter((idx) => report.nodes[idx].status === "pending")
       .sort((a, b) => {
-        const qa =
-          quarantineMap[buildNodeKey(report.nodes[a])]?.quarantinedAt ?? 0;
-        const qb =
-          quarantineMap[buildNodeKey(report.nodes[b])]?.quarantinedAt ?? 0;
-        return qa - qb;
+        const sa = scoreContext.scoreFor(report.nodes[a].proxyName, "Google");
+        const sb = scoreContext.scoreFor(report.nodes[b].proxyName, "Google");
+        if (sb !== sa) return sb - sa;
+        return a - b;
       });
+    await runWaveMultiRound(initialPendingReps, targetCleanCount);
 
-    if (quarantinedReps.length > 0) {
-      report.rescueAttempted = true;
-      const savedQuarantineSnapshot = new Map<
-        number,
-        {
-          quarantineUntil?: number;
-          result?: ProxyGoogleCheckResult;
-        }
-      >();
-      for (const repIdx of quarantinedReps) {
-        savedQuarantineSnapshot.set(repIdx, {
-          quarantineUntil: report.nodes[repIdx].quarantineUntil,
-          result: report.nodes[repIdx].result,
-        });
-        report.nodes[repIdx].status = "pending";
-        report.nodes[repIdx].roundsPassed = 0;
+    // Mark any unprobed pending nodes (e.g., stopped early after hitting targetCleanCount) as skipped.
+    for (const repIdx of allRepIndexes) {
+      if (
+        report.nodes[repIdx].status === "pending" ||
+        report.nodes[repIdx].status === "running"
+      ) {
+        report.nodes[repIdx].status = "skipped";
         mirrorRepToSiblings(repIdx);
       }
+    }
 
-      await runWaveMultiRound(quarantinedReps, effectiveMin);
+    // Phase 2: Minimum floor rescue — if clean count is below minCleanNodes,
+    // re-probe oldest quarantined nodes first until effectiveMin is met or exhausted.
+    const effectiveMin =
+      targetCleanCount > 0
+        ? Math.min(minCleanNodes, targetCleanCount)
+        : minCleanNodes;
 
-      // Restore "quarantined" status for any rescue candidate that was not probed
-      // (either because effectiveMin was already met or rescue was aborted).
-      for (const repIdx of quarantinedReps) {
-        const node = report.nodes[repIdx];
-        if (
-          node.status === "pending" ||
-          node.status === "running" ||
-          node.status === "skipped"
-        ) {
-          const snap = savedQuarantineSnapshot.get(repIdx);
-          node.status = "quarantined";
-          node.quarantineUntil = snap?.quarantineUntil;
-          node.result = snap?.result;
+    if (
+      !controller.signal.aborted &&
+      !report.error &&
+      countUniqueOk() < effectiveMin
+    ) {
+      const quarantinedReps = allRepIndexes
+        .filter((idx) => report.nodes[idx].status === "quarantined")
+        .sort((a, b) => {
+          const qa =
+            quarantineMap[buildNodeKey(report.nodes[a])]?.quarantinedAt ?? 0;
+          const qb =
+            quarantineMap[buildNodeKey(report.nodes[b])]?.quarantinedAt ?? 0;
+          return qa - qb;
+        });
+
+      if (quarantinedReps.length > 0) {
+        report.rescueAttempted = true;
+        const savedQuarantineSnapshot = new Map<
+          number,
+          {
+            quarantineUntil?: number;
+            result?: ProxyGoogleCheckResult;
+          }
+        >();
+        for (const repIdx of quarantinedReps) {
+          savedQuarantineSnapshot.set(repIdx, {
+            quarantineUntil: report.nodes[repIdx].quarantineUntil,
+            result: report.nodes[repIdx].result,
+          });
+          report.nodes[repIdx].status = "pending";
+          report.nodes[repIdx].roundsPassed = 0;
           mirrorRepToSiblings(repIdx);
+        }
+
+        await runWaveMultiRound(quarantinedReps, effectiveMin);
+
+        // Restore "quarantined" status for any rescue candidate that was not probed
+        // (either because effectiveMin was already met or rescue was aborted).
+        for (const repIdx of quarantinedReps) {
+          const node = report.nodes[repIdx];
+          if (
+            node.status === "pending" ||
+            node.status === "running" ||
+            node.status === "skipped"
+          ) {
+            const snap = savedQuarantineSnapshot.get(repIdx);
+            node.status = "quarantined";
+            node.quarantineUntil = snap?.quarantineUntil;
+            node.result = snap?.result;
+            mirrorRepToSiblings(repIdx);
+          }
         }
       }
     }
-  }
 
     if (controller.signal.aborted && !report.error) {
       report.aborted = true;
@@ -1799,7 +1807,9 @@ export async function runGoogleRegionCheck(
             }
           }
         } else if (triggeredBy === "manual") {
-          showNotice.error("本次未检测到通过的节点，已保留原有 Google 组白名单");
+          showNotice.error(
+            "本次未检测到通过的节点，已保留原有 Google 组白名单",
+          );
         }
       }
     }

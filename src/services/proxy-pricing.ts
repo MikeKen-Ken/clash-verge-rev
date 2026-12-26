@@ -3,11 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ConnectivityScoreProfile } from "@/services/proxy-connectivity-stats";
 
 export type ProxyPriceTier = "cheap" | "normal" | "expensive";
-export type ProxyPriceSensitivity =
-  | "off"
-  | "light"
-  | "balanced"
-  | "aggressive";
+export type ProxyPriceSensitivity = "off" | "light" | "balanced" | "aggressive";
 export type ProxyBadgeDisplayMode = "score" | "delay";
 
 export interface ProxyPricingConfig {
@@ -186,7 +182,11 @@ export function extractNodeTrafficMultiplier(rawName: string): number {
   const normalize = (numStr: string | undefined): number | null => {
     if (!numStr) return null;
     const val = Number.parseFloat(numStr);
-    if (!Number.isFinite(val) || val < MIN_MULTIPLIER || val > MAX_NODE_MULTIPLIER) {
+    if (
+      !Number.isFinite(val) ||
+      val < MIN_MULTIPLIER ||
+      val > MAX_NODE_MULTIPLIER
+    ) {
       return null;
     }
     const rounded = Math.round(val * 100) / 100;
@@ -307,7 +307,8 @@ export function applyCostAdjustment(
   ) {
     return qualityDelayMs;
   }
-  const beta = sensitivityBaseBeta(config.sensitivity) * profileBetaScale(profile);
+  const beta =
+    sensitivityBaseBeta(config.sensitivity) * profileBetaScale(profile);
   if (beta <= 0) return qualityDelayMs;
 
   let adj = Math.pow(costFactor, beta);
@@ -457,9 +458,7 @@ export async function setSubscriptionPriceTier(
     if (trimmedName) {
       const needsSubstringDisambiguation = Object.entries(nextNameTiers).some(
         ([mark, t]) =>
-          mark !== trimmedName &&
-          t !== "normal" &&
-          trimmedName.includes(mark),
+          mark !== trimmedName && t !== "normal" && trimmedName.includes(mark),
       );
       if (needsSubstringDisambiguation) {
         nextNameTiers[trimmedName] = "normal";

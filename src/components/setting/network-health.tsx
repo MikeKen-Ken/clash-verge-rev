@@ -11,6 +11,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import useSWR from "swr";
+
 import { useVisibility } from "@/hooks/use-visibility";
 import { recoveryLabels, sanitizeNetworkHealth } from "@/utils/network-health";
 
@@ -47,9 +48,7 @@ export function NetworkHealthPanel() {
               无法读取连接状态，请启动核心后刷新重试。
             </Alert>
           ) : data === null ? (
-            <Alert severity="warning">
-              当前核心不支持恢复诊断。
-            </Alert>
+            <Alert severity="warning">当前核心不支持恢复诊断。</Alert>
           ) : !data ? (
             <Typography>正在读取连接状态…</Typography>
           ) : (
@@ -59,10 +58,14 @@ export function NetworkHealthPanel() {
                 最近收到应用回复：{displayTime(data.lastTrafficAt)}
               </Typography>
               <Typography>
-                切换：{data.switches} · 备用搜索失败：{data.failedSearches} · 流量否决切换：{data.trafficVetoes}
+                切换：{data.switches} · 备用搜索失败：{data.failedSearches} ·
+                流量否决切换：{data.trafficVetoes}
               </Typography>
-              {[...data.events].reverse().map((event, index) => (
-                <Typography key={index} sx={{ mt: 1 }}>
+              {[...data.events].reverse().map((event) => (
+                <Typography
+                  key={`${event.at ?? ""}-${event.action}`}
+                  sx={{ mt: 1 }}
+                >
                   {displayTime(event.at)} · {recoveryLabels[event.action]}
                 </Typography>
               ))}

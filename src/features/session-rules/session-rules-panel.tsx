@@ -1,4 +1,7 @@
-import { DeleteForeverRounded, DeleteOutlineRounded } from "@mui/icons-material";
+import {
+  DeleteForeverRounded,
+  DeleteOutlineRounded,
+} from "@mui/icons-material";
 import {
   Box,
   Button,

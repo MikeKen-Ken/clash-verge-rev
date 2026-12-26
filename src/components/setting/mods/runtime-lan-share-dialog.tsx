@@ -36,10 +36,14 @@ type ShareMode = "lan" | "ipv6";
 /** Dialog that shows QR + LAN IPv4 / Public IPv6 URLs + Windows Firewall controls. */
 export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
   const { t } = useTranslation();
-  const [consumed, setConsumed] = useState(false);
-  const [mode, setMode] = useState<ShareMode>("lan");
-  const [selectedUrl, setSelectedUrl] = useState<string>("");
-  const [firewallState, setFirewallState] = useState<WindowsFirewallState | null>(null);
+  const [consumedKey, setConsumedKey] = useState<string | null>(null);
+  const [selectionOverride, setSelectionOverride] = useState<{
+    key: string | null;
+    mode: ShareMode;
+    url: string;
+  } | null>(null);
+  const [firewallState, setFirewallState] =
+    useState<WindowsFirewallState | null>(null);
   const [firewallBusy, setFirewallBusy] = useState(false);
 
   const lanUrls = useMemo(() => {
@@ -54,28 +58,27 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
     return info.urls.filter((u) => u.includes("://["));
   }, [info]);
 
-  useEffect(() => {
-    if (!open || !info) {
-      setConsumed(false);
-      setSelectedUrl("");
-      return;
-    }
+  const sessionKey = open && info ? info.primaryUrl : null;
+  const defaultMode: ShareMode =
+    lanUrls.length > 0 ? "lan" : ipv6Urls.length > 0 ? "ipv6" : "lan";
+  const defaultUrl =
+    lanUrls.length > 0
+      ? lanUrls[0]
+      : ipv6Urls.length > 0
+        ? ipv6Urls[0]
+        : (info?.primaryUrl ?? "");
+  const consumed = Boolean(sessionKey && consumedKey === sessionKey);
+  const mode: ShareMode =
+    selectionOverride && selectionOverride.key === sessionKey
+      ? selectionOverride.mode
+      : defaultMode;
+  const selectedUrl =
+    selectionOverride && selectionOverride.key === sessionKey
+      ? selectionOverride.url
+      : defaultUrl;
 
-    if (lanUrls.length > 0) {
-      setMode("lan");
-      setSelectedUrl(lanUrls[0]);
-    } else if (ipv6Urls.length > 0) {
-      setMode("ipv6");
-      setSelectedUrl(ipv6Urls[0]);
-    } else {
-      setMode("lan");
-      setSelectedUrl(info.primaryUrl);
-    }
-  }, [open, info, lanUrls, ipv6Urls]);
-
   useEffect(() => {
-    if (!open || !info?.primaryUrl) {
-      setConsumed(false);
+    if (!sessionKey) {
       return;
     }
 
@@ -83,7 +86,7 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
     let active = true;
 
     void listen("verge://runtime-lan-share-consumed", () => {
-      if (active) setConsumed(true);
+      if (active) setConsumedKey(sessionKey);
     }).then((fn) => {
       if (!active) {
         fn();
@@ -96,7 +99,7 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
       active = false;
       if (unlisten) unlisten();
     };
-  }, [open, info?.primaryUrl]);
+  }, [sessionKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -114,18 +117,16 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
   }, [open]);
 
   const currentModeUrls = mode === "ipv6" ? ipv6Urls : lanUrls;
-  const activeUrl =
-    selectedUrl ||
-    currentModeUrls[0] ||
-    info?.primaryUrl ||
-    "";
+  const activeUrl = selectedUrl || currentModeUrls[0] || info?.primaryUrl || "";
 
-  const handleModeChange = (_: React.MouseEvent<HTMLElement>, next: ShareMode | null) => {
+  const handleModeChange = (
+    _: React.MouseEvent<HTMLElement>,
+    next: ShareMode | null,
+  ) => {
     if (!next) return;
     const candidates = next === "ipv6" ? ipv6Urls : lanUrls;
     if (candidates.length === 0) return;
-    setMode(next);
-    setSelectedUrl(candidates[0]);
+    setSelectionOverride({ key: sessionKey, mode: next, url: candidates[0] });
   };
 
   const finishClose = async () => {
@@ -179,7 +180,9 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
       const next = await removeWindowsFirewallRules();
       setFirewallState(next);
       if (next.status === "not_configured") {
-        showNotice.success(t("profiles.modals.runtimeShare.firewallRemoveDone"));
+        showNotice.success(
+          t("profiles.modals.runtimeShare.firewallRemoveDone"),
+        );
       } else {
         showNotice.error(
           "profiles.modals.runtimeShare.firewallActionFailed",
@@ -196,7 +199,8 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
     }
   };
 
-  const showFirewallBar = firewallState != null && firewallState.status !== "unsupported";
+  const showFirewallBar =
+    firewallState != null && firewallState.status !== "unsupported";
 
   const firewallChipLabel =
     firewallState?.status === "allowed"
@@ -222,7 +226,12 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
   };
 
   return (
-    <Dialog open={open} onClose={() => void finishClose()} maxWidth="sm" fullWidth>
+    <Dialog
+      open={open}
+      onClose={() => void finishClose()}
+      maxWidth="sm"
+      fullWidth
+    >
       <DialogTitle>{t("profiles.modals.runtimeShare.title")}</DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -262,7 +271,11 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
               <Typography variant="body2">
                 {t("profiles.modals.runtimeShare.firewallLabel")}
               </Typography>
-              <Chip size="small" label={firewallChipLabel} color={firewallChipColor} />
+              <Chip
+                size="small"
+                label={firewallChipLabel}
+                color={firewallChipColor}
+              />
             </Stack>
             {firewallState?.status === "allowed" ? (
               <Button
@@ -325,7 +338,9 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
                 color={activeUrl === url ? "primary" : "default"}
                 variant={activeUrl === url ? "filled" : "outlined"}
                 disabled={consumed}
-                onClick={() => setSelectedUrl(url)}
+                onClick={() =>
+                  setSelectionOverride({ key: sessionKey, mode, url })
+                }
               />
             ))}
           </Stack>
@@ -351,7 +366,12 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
                 opacity: consumed ? 0.6 : 1,
               }}
             >
-              <QRCode value={activeUrl} size={220} fgColor="#111111" bgColor="#ffffff" />
+              <QRCode
+                value={activeUrl}
+                size={220}
+                fgColor="#111111"
+                bgColor="#ffffff"
+              />
             </Box>
             <Typography
               variant="caption"
@@ -370,7 +390,10 @@ export function RuntimeLanShareDialog({ open, info, onClosed }: Props) {
         ) : null}
       </DialogContent>
       <DialogActions>
-        <Button onClick={() => void handleCopyAddress()} disabled={!activeUrl || consumed}>
+        <Button
+          onClick={() => void handleCopyAddress()}
+          disabled={!activeUrl || consumed}
+        >
           {t("profiles.modals.runtimeShare.copyPrimary")}
         </Button>
         <Button variant="contained" onClick={() => void finishClose()}>

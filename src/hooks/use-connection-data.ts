@@ -23,16 +23,16 @@ import {
   upsertRejectClosedBatch,
 } from "@/utils/reject-closed-dedupe";
 
-import { registerProcessPath } from "./use-process-icon";
-import { useMihomoWsSubscription } from "./use-mihomo-ws-subscription";
-import { useSystemState } from "./use-system-state";
-import { useVerge } from "./use-verge";
-import { useVisibility } from "./use-visibility";
 import {
   DEFAULT_CLOSED_CONNECTIONS_LIMIT,
   type ClosedConnectionsLimit,
   useConnectionSetting,
 } from "./use-connection-setting";
+import { useMihomoWsSubscription } from "./use-mihomo-ws-subscription";
+import { registerProcessPath } from "./use-process-icon";
+import { useSystemState } from "./use-system-state";
+import { useVerge } from "./use-verge";
+import { useVisibility } from "./use-visibility";
 
 const EMPTY_SNAPSHOT_GRACE_MS = 1200;
 /** 连接页 WS 刷新间隔：500ms 合并突发快照 */
@@ -90,7 +90,9 @@ const setLatestStableConnData = (next: ConnectionMonitorData) => {
 };
 let hasHydratedFromStorage = false;
 let hydrationInFlight: Promise<{
-  snapshot: import("@/utils/closed-connections-storage").ConnectionSnapshot | null;
+  snapshot:
+    | import("@/utils/closed-connections-storage").ConnectionSnapshot
+    | null;
   closed: IConnectionsItem[];
 }> | null = null;
 let lastObservedTunEnabled: boolean | null = null;
@@ -128,7 +130,10 @@ const metadataShallowEqual = (
   );
 };
 
-const chainsShallowEqual = (left: string[] | undefined, right: string[] | undefined) => {
+const chainsShallowEqual = (
+  left: string[] | undefined,
+  right: string[] | undefined,
+) => {
   if (left === right) return true;
   if (!left || !right || left.length !== right.length) return false;
   return left.every((name, index) => name === right[index]);
@@ -362,9 +367,8 @@ export const useConnectionDataController = (fullMode: boolean) => {
     setting?.closedConnectionsLimit ?? DEFAULT_CLOSED_CONNECTIONS_LIMIT;
 
   const [sessionStartMs, setSessionStartMs] = useState(currentSessionStartMs);
-  const [summary, setSummary] = useState<ConnectionSummarySnapshot>(
-    initSummaryData,
-  );
+  const [summary, setSummary] =
+    useState<ConnectionSummarySnapshot>(initSummaryData);
   const emptySnapshotStartedAtRef = useRef<number | null>(null);
   const prevFullModeRef = useRef(fullMode);
 
@@ -377,20 +381,22 @@ export const useConnectionDataController = (fullMode: boolean) => {
   }, [fullMode]);
 
   useEffect(() => {
-    sessionListeners.add(setSessionStartMs);
+    const onSessionChange = (nextSessionStartMs: number) => {
+      setSessionStartMs(nextSessionStartMs);
+      if (summaryTrackerRef.current) {
+        const next = summaryTrackerRef.current.reset(nextSessionStartMs);
+        setSummary((prev) => (summaryEquals(prev, next) ? prev : next));
+      }
+    };
+    sessionListeners.add(onSessionChange);
     return () => {
-      sessionListeners.delete(setSessionStartMs);
+      sessionListeners.delete(onSessionChange);
     };
   }, []);
 
   useEffect(() => {
     if (!summaryTrackerRef.current) {
       summaryTrackerRef.current = new ConnectionSummaryTracker(sessionStartMs);
-      return;
-    }
-    if (summaryTrackerRef.current.getSessionStartMs() !== sessionStartMs) {
-      const next = summaryTrackerRef.current.reset(sessionStartMs);
-      setSummary((prev) => (summaryEquals(prev, next) ? prev : next));
     }
   }, [sessionStartMs]);
 
@@ -411,7 +417,9 @@ export const useConnectionDataController = (fullMode: boolean) => {
     }
   }, [tunEnabled]);
 
-  const normalizeTotals = (data: ConnectionMonitorData): ConnectionMonitorData => {
+  const normalizeTotals = (
+    data: ConnectionMonitorData,
+  ): ConnectionMonitorData => {
     const baseline = globalTrafficBaseline;
     if (
       !baseline ||
@@ -587,13 +595,23 @@ export const useConnectionDataController = (fullMode: boolean) => {
     if (prevFull && !fullMode) {
       void flushConnectionPersist();
       if (!summaryTrackerRef.current) {
-        summaryTrackerRef.current = new ConnectionSummaryTracker(sessionStartMs);
+        summaryTrackerRef.current = new ConnectionSummaryTracker(
+          sessionStartMs,
+        );
       }
       const seeded = summaryTrackerRef.current.seedFromFullData(
         latestStableConnData,
         sessionStartMs,
       );
-      setSummary((prev) => (summaryEquals(prev, seeded) ? prev : seeded));
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSummary((prev) => (summaryEquals(prev, seeded) ? prev : seeded));
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     } else if (!prevFull && fullMode) {
       flushNowRef.current?.();
     }

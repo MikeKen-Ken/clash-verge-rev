@@ -77,7 +77,8 @@ const initialDelays = (): Record<SiteId, DelayState> => ({
 });
 
 export const ProxySiteTestButtons = ({ mode, selection }: Props) => {
-  const [delays, setDelays] = useState<Record<SiteId, DelayState>>(initialDelays);
+  const [delays, setDelays] =
+    useState<Record<SiteId, DelayState>>(initialDelays);
   const [testing, setTesting] = useState(false);
 
   const runAllTests = useLockFn(async () => {

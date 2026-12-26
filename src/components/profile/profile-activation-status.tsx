@@ -1,13 +1,14 @@
 import { Alert, Button } from "@mui/material";
 import { useState } from "react";
 import useSWR from "swr";
-import { useVisibility } from "@/hooks/use-visibility";
+
 import { useProfiles } from "@/hooks/use-profiles";
+import { useVisibility } from "@/hooks/use-visibility";
+import { showNotice } from "@/services/notice-service";
 import {
   getProfileActivation,
   retryProfileActivation,
 } from "@/services/profile-activation";
-import { showNotice } from "@/services/notice-service";
 
 export function ProfileActivationStatus() {
   const visible = useVisibility();
@@ -20,8 +21,7 @@ export function ProfileActivationStatus() {
       refreshInterval: visible ? 5000 : 0,
     },
   );
-  if (error)
-    return <Alert severity="warning">无法获取订阅激活状态。</Alert>;
+  if (error) return <Alert severity="warning">无法获取订阅激活状态。</Alert>;
   if (!data || data.uid !== current?.uid) return null;
   const pending =
     data.outcome === "activationFailed" || data.outcome === "downloadSucceeded";
@@ -40,7 +40,9 @@ export function ProfileActivationStatus() {
               } catch (err) {
                 const raw = String(err);
                 if (raw.includes("activation failed")) {
-                  showNotice.error("订阅已下载，但激活失败，请在订阅页重试激活。");
+                  showNotice.error(
+                    "订阅已下载，但激活失败，请在订阅页重试激活。",
+                  );
                 } else if (raw.includes("download failed")) {
                   showNotice.error("订阅下载失败。");
                 } else {

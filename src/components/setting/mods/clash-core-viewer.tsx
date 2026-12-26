@@ -157,9 +157,10 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
       <List component="nav">
         {VALID_CORE.map((each) => {
           const isCustom = each.core === "verge-mihomo-custom";
-          const displayName = isCustom && clashVersion && clashVersion !== "-"
-            ? `${clashVersion} (${t(each.chipKey)})`
-            : each.name;
+          const displayName =
+            isCustom && clashVersion && clashVersion !== "-"
+              ? `${clashVersion} (${t(each.chipKey)})`
+              : each.name;
 
           return (
             <ListItemButton

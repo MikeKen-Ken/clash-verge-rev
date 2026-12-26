@@ -1,4 +1,5 @@
 import useSWR, { mutate } from "swr";
+
 import {
   calcuProxies,
   getProfiles,
@@ -68,7 +69,9 @@ export const useProfiles = () => {
   // 重新打开代理时只刷新数据，不清除用户的固定（只有用户手动取消才会清除）
   const activateSelected = async () => {
     try {
-      debugLog("[ActivateSelected] Refreshing proxies; pinned selections are kept");
+      debugLog(
+        "[ActivateSelected] Refreshing proxies; pinned selections are kept",
+      );
       mutateProfiles();
       setTimeout(() => {
         mutate("getProxies", calcuProxies());

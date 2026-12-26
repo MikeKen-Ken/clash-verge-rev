@@ -34,8 +34,8 @@ export const isWebdavConfigured = (
 ) =>
   Boolean(
     verge?.webdav_url?.trim() &&
-      verge.webdav_username?.trim() &&
-      verge.webdav_password,
+    verge.webdav_username?.trim() &&
+    verge.webdav_password,
   );
 
 const canUseStorage = () => typeof localStorage !== "undefined";

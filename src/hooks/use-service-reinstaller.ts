@@ -27,10 +27,7 @@ export const useServiceReinstaller = () => {
 
   const reinstallServiceAndRestartCore = useCallback(async () => {
     try {
-      await executeWithErrorHandling(
-        () => stopCore(),
-        "正在停止核心...",
-      );
+      await executeWithErrorHandling(() => stopCore(), "正在停止核心...");
       await executeWithErrorHandling(
         () => reinstallService(),
         "正在重新安装服务...",

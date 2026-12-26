@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
 
-import delayManager, {
-  DEFAULT_GROUP_TIMEOUT_MS,
-} from "@/services/delay";
+import delayManager, { DEFAULT_GROUP_TIMEOUT_MS } from "@/services/delay";
 import {
   buildConnectivityScoreContext,
   type ConnectivityScoreContext,
@@ -174,10 +172,7 @@ function filterProxies(
 ) {
   let list = proxies;
 
-  if (
-    regionFilter &&
-    !isSelectorGroupType(groupType)
-  ) {
+  if (regionFilter && !isSelectorGroupType(groupType)) {
     list = list.filter(
       (proxy) => resolveRegionFlag(proxy.name) === regionFilter,
     );

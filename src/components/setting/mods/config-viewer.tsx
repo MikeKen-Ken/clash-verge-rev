@@ -1,6 +1,13 @@
 import { QrCode2 } from "@mui/icons-material";
 import { Box, Chip, IconButton } from "@mui/material";
-import { forwardRef, Fragment, lazy, Suspense, useImperativeHandle, useState } from "react";
+import {
+  forwardRef,
+  Fragment,
+  lazy,
+  Suspense,
+  useImperativeHandle,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { DialogRef } from "@/components/base";

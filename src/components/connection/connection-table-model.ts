@@ -125,11 +125,10 @@ export const createTableRowSnapshot = (
       sameStatic && previous
         ? previous.chainsText
         : formatConnectionChains(row.chains),
-    ruleText: sameStatic && previous ? previous.ruleText : getConnectionRule(row),
+    ruleText:
+      sameStatic && previous ? previous.ruleText : getConnectionRule(row),
     typeLabel:
-      sameStatic && previous
-        ? previous.typeLabel
-        : getConnectionTypeLabel(row),
+      sameStatic && previous ? previous.typeLabel : getConnectionTypeLabel(row),
     startTime:
       sameStatic && previous ? previous.startTime : getConnectionStartTime(row),
     uploadText:

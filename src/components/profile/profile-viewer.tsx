@@ -408,7 +408,6 @@ export function ProfileViewer({ onChange, ref }: ProfileViewerProps) {
               </StyledBox>
             )}
           />
-
         </>
       )}
     </BaseDialog>

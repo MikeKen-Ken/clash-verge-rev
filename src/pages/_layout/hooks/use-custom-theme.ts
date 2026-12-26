@@ -224,7 +224,9 @@ export const useCustomTheme = () => {
       );
       rootEle.style.setProperty(
         "--window-border-color",
-        mode === "light" ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)",
+        mode === "light"
+          ? "rgba(15, 23, 42, 0.08)"
+          : "rgba(255, 255, 255, 0.08)",
       );
       rootEle.style.setProperty(
         "--scrollbar-bg",
@@ -235,7 +237,10 @@ export const useCustomTheme = () => {
         mode === "light" ? "#CBD5E1" : "#334155",
       );
       rootEle.setAttribute("data-css-injection-root", "true");
-      rootEle.setAttribute("data-theme-mode", mode === "light" ? "light" : "dark");
+      rootEle.setAttribute(
+        "data-theme-mode",
+        mode === "light" ? "light" : "dark",
+      );
       rootEle.removeAttribute("data-liquid-glass");
     }
 

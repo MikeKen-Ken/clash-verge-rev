@@ -1,13 +1,13 @@
 import { Box } from "@mui/material";
 import { memo, type MouseEvent, type ReactNode } from "react";
 
-import { ProcessIcon } from "./process-icon";
 import { RelativeTime } from "./connection-relative-time";
 import {
   getConnectionCellValue,
   type ConnectionTableDisplayColumn,
   type ConnectionTableRowSnapshot,
 } from "./connection-table-model";
+import { ProcessIcon } from "./process-icon";
 
 interface ConnectionTableRowProps {
   row: IConnectionsItem;
@@ -29,7 +29,9 @@ const renderCellContent = (
   }
   if (column.field === "process") {
     return (
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}
+      >
         <ProcessIcon processPath={row.metadata.processPath} size={16} />
         <span
           style={{
@@ -92,7 +94,8 @@ export const ConnectionTableRow = memo(function ConnectionTableRow({
             fontSize: 13,
             display: "flex",
             alignItems: "center",
-            justifyContent: column.align === "right" ? "flex-end" : "flex-start",
+            justifyContent:
+              column.align === "right" ? "flex-end" : "flex-start",
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",

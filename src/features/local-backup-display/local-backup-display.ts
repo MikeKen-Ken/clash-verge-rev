@@ -63,11 +63,9 @@ export const getLocalBackupDisplayInfo = (
 
   if (!match?.groups) {
     const stem = filename.replace(/\.zip$/i, "");
-    const detailParts = [
-      "导入或外部备份文件",
-      timeText,
-      fileSize,
-    ].filter(Boolean);
+    const detailParts = ["导入或外部备份文件", timeText, fileSize].filter(
+      Boolean,
+    );
 
     return {
       displayName: stem || filename,

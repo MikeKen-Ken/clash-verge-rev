@@ -8,19 +8,14 @@ import {
   Typography,
 } from "@mui/material";
 import Button from "@mui/material/Button";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 
 import { BaseSearchBox } from "@/components/base";
 import { getRuleProviderPreview } from "@/services/cmds";
-import type { RulesetPreviewFlatRow } from "@/services/rule-provider-preview";
 import { showNotice } from "@/services/notice-service";
+import type { RulesetPreviewFlatRow } from "@/services/rule-provider-preview";
 
 export type RulesetPreviewMode = "single" | "all";
 
@@ -45,7 +40,9 @@ export function RulesetPreviewDialog(props: Props) {
     titleHint?: string;
   }>({});
 
-  const [match, setMatch] = useState<(line: string) => boolean>(() => () => true);
+  const [match, setMatch] = useState<(line: string) => boolean>(
+    () => () => true,
+  );
 
   const loadPreview = useCallback(async () => {
     if (!open) return;
@@ -67,7 +64,8 @@ export function RulesetPreviewDialog(props: Props) {
         });
       } else {
         // 串行请求：对 Windows named pipe / Unix socket IPC 并发多连接易导致 send 失败，按顺序预览全部时改为逐个拉取。
-        const results: Awaited<ReturnType<typeof getRuleProviderPreview>>[] = [];
+        const results: Awaited<ReturnType<typeof getRuleProviderPreview>>[] =
+          [];
         for (const name of allNamesOrdered) {
           results.push(await getRuleProviderPreview(name));
         }
@@ -93,14 +91,20 @@ export function RulesetPreviewDialog(props: Props) {
     }
   }, [open, mode, singleName, allNamesOrdered, t]);
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
     if (!open) {
       setRows([]);
       setMeta({});
       setMatch(() => () => true);
-      return;
     }
-    void loadPreview();
+  }
+
+  useEffect(() => {
+    if (open) {
+      void loadPreview();
+    }
   }, [open, loadPreview]);
 
   const title =
@@ -113,18 +117,35 @@ export function RulesetPreviewDialog(props: Props) {
       <DialogTitle sx={{ pb: 0.5 }}>
         <Typography variant="h6">{title}</Typography>
         {meta.titleHint ? (
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            display="block"
+            sx={{ mt: 0.5 }}
+          >
             {meta.titleHint}
           </Typography>
         ) : null}
         {!loading ? (
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            display="block"
+            sx={{ mt: 0.5 }}
+          >
             {t("rules.page.provider.preview.ruleCount", { count: rows.length })}
           </Typography>
         ) : null}
       </DialogTitle>
 
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1, minHeight: 400 }}>
+      <DialogContent
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 1,
+          minHeight: 400,
+        }}
+      >
         <BaseSearchBox
           placeholder={t("rules.page.provider.preview.searchPlaceholder")}
           onSearch={(matcher, _state) => {
@@ -155,9 +176,7 @@ function PreviewList({
   const filtered = useMemo(
     () =>
       rows.filter((r) =>
-        match(
-          `${r.rulesetName}\t${r.ruleType}\t${r.payload}\t${r.policy}`,
-        ),
+        match(`${r.rulesetName}\t${r.ruleType}\t${r.payload}\t${r.policy}`),
       ),
     [rows, match],
   );
@@ -198,13 +217,28 @@ function PreviewList({
       >
         {row.rulesetName}
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ flex: "0 0 160px" }} noWrap>
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        sx={{ flex: "0 0 160px" }}
+        noWrap
+      >
         {row.ruleType}
       </Typography>
-      <Typography variant="body2" sx={{ flex: "1 1 auto", minWidth: 0 }} noWrap title={row.payload}>
+      <Typography
+        variant="body2"
+        sx={{ flex: "1 1 auto", minWidth: 0 }}
+        noWrap
+        title={row.payload}
+      >
         {row.payload}
       </Typography>
-      <Typography variant="body2" color="primary.main" sx={{ flex: "0 0 120px" }} noWrap>
+      <Typography
+        variant="body2"
+        color="primary.main"
+        sx={{ flex: "0 0 120px" }}
+        noWrap
+      >
         {row.policy || "—"}
       </Typography>
     </Box>

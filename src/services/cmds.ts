@@ -1,17 +1,18 @@
-import { checkProfileOutcome, type ProfileUpdateOutcome } from "./profile-activation";
-import { mutate } from "swr";
 import { invoke } from "@tauri-apps/api/core";
 import dayjs from "dayjs";
+import { mutate } from "swr";
 import { getProxies, getProxyProviders } from "tauri-plugin-mihomo-api";
 
-import type { IRuleProviderPreview } from "@/services/rule-provider-preview";
-
+import { DEFAULT_DELAY_TEST_URL } from "@/services/delay";
 import { showNotice } from "@/services/notice-service";
-import {
-  DEFAULT_DELAY_TEST_URL,
-} from "@/services/delay";
-import { debugLog } from "@/utils/debug";
 import { flushConnectivityPersistenceSync } from "@/services/proxy-connectivity-sync";
+import type { IRuleProviderPreview } from "@/services/rule-provider-preview";
+import { debugLog } from "@/utils/debug";
+
+import {
+  checkProfileOutcome,
+  type ProfileUpdateOutcome,
+} from "./profile-activation";
 
 export async function copyClashEnv() {
   return invoke<void>("copy_clash_env");
@@ -70,7 +71,10 @@ export async function updateProfile(index: string, option?: IProfileOption) {
   invalidateRuntimeConfigCache();
   await flushConnectivityPersistenceSync();
   try {
-    const outcome = await invoke<ProfileUpdateOutcome>("update_profile", { index, option });
+    const outcome = await invoke<ProfileUpdateOutcome>("update_profile", {
+      index,
+      option,
+    });
     checkProfileOutcome(outcome);
     return outcome;
   } finally {
@@ -261,9 +265,7 @@ export async function checkProxyGoogleRegion(
 }
 
 export async function readGoogleCheckDiskState() {
-  return invoke<Record<string, unknown> | null>(
-    "read_google_check_disk_state",
-  );
+  return invoke<Record<string, unknown> | null>("read_google_check_disk_state");
 }
 
 export async function writeGoogleCheckDiskState(
@@ -494,7 +496,7 @@ function extractProcessName(payload: string): string | undefined {
   if (linuxMatch) {
     const name = linuxMatch[1];
     // Filter out common non-process patterns
-    if (name.length > 2 && !name.includes('.') && !/^\d+$/.test(name)) {
+    if (name.length > 2 && !name.includes(".") && !/^\d+$/.test(name)) {
       return name;
     }
   }

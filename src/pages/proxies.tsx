@@ -25,58 +25,55 @@ import {
 } from "tauri-plugin-mihomo-api";
 
 import { BasePage, ToolbarControlTooltip } from "@/components/base";
-import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
-import { useClash } from "@/hooks/use-clash";
-import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
-import { useUpdate } from "@/hooks/use-update";
-import { useVerge } from "@/hooks/use-verge";
-import { useVisibility } from "@/hooks/use-visibility";
-import {
-  useAppProxies,
-  useAppStaticData,
-} from "@/providers/app-data-context";
-import { dispatchOpenUpdateDialog } from "@/services/auto-update-policy";
-import {
-  patchClashMode,
-  patchRuntimeConfig,
-} from "@/services/cmds";
-import {
-  getDelayCheckConcurrency,
-  setDelayCheckConcurrency,
-} from "@/services/delay";
-import { showNotice } from "@/services/notice-service";
-import { useUpdateState } from "@/services/states";
-import {
-  getRegionFlagLabel,
-  listAvailableRegionsFromProxyGroups,
-} from "@/services/proxy-region-sort";
-import {
-  getProxyBadgeMode,
-  setProxyBadgeMode,
-  subscribeProxyBadgeMode,
-  type ProxyBadgeDisplayMode,
-} from "@/services/proxy-pricing";
 import { ConnectivityStatsDialog } from "@/components/proxy/connectivity-stats-dialog";
 import { HideUnavailableNodesControl } from "@/components/proxy/hide-unavailable-nodes-control";
 import { ProviderButton } from "@/components/proxy/provider-button";
-import { ProviderButton as RuleProviderButton } from "@/components/rule/provider-button";
 import { ProxyGroups } from "@/components/proxy/proxy-groups";
 import { ProxySearchInput } from "@/components/proxy/proxy-search-input";
 import { ProxySiteTestButtons } from "@/components/proxy/proxy-site-test-buttons";
 import type { ProxySiteTestSelection } from "@/components/proxy/proxy-site-test-buttons";
 import { ProxyToolsPopover } from "@/components/proxy/proxy-tools-popover";
 import { useHideUnavailableNodes } from "@/components/proxy/use-hide-unavailable-nodes";
+import { ProviderButton as RuleProviderButton } from "@/components/rule/provider-button";
+import { useClash } from "@/hooks/use-clash";
+import { markProxyModeChanged } from "@/hooks/use-fallback-switch-notify";
+import { useLanEndpoints } from "@/hooks/use-lan-endpoints";
+import { useUpdate } from "@/hooks/use-update";
+import { useVerge } from "@/hooks/use-verge";
+import { useVisibility } from "@/hooks/use-visibility";
+import { useAppProxies, useAppStaticData } from "@/providers/app-data-context";
+import { dispatchOpenUpdateDialog } from "@/services/auto-update-policy";
+import { patchClashMode, patchRuntimeConfig } from "@/services/cmds";
+import {
+  getDelayCheckConcurrency,
+  setDelayCheckConcurrency,
+} from "@/services/delay";
+import { showNotice } from "@/services/notice-service";
+import {
+  getProxyBadgeMode,
+  setProxyBadgeMode,
+  subscribeProxyBadgeMode,
+  type ProxyBadgeDisplayMode,
+} from "@/services/proxy-pricing";
+import {
+  getRegionFlagLabel,
+  listAvailableRegionsFromProxyGroups,
+} from "@/services/proxy-region-sort";
+import { useUpdateState } from "@/services/states";
 
 const MODES = ["rule", "global", "direct", "script", "offline"] as const;
 type Mode = (typeof MODES)[number];
-const MODE_BUTTONS = ["rule", "global", "direct", "offline"] as const satisfies readonly Mode[];
+const MODE_BUTTONS = [
+  "rule",
+  "global",
+  "direct",
+  "offline",
+] as const satisfies readonly Mode[];
 const MODE_SET = new Set<string>(MODES);
 const isMode = (value: unknown): value is Mode =>
   typeof value === "string" && MODE_SET.has(value);
 
 const DEFAULT_AUTO_REFRESH_INTERVAL_SECONDS = 5;
-
-const DEFAULT_HEALTH_TIMEOUT_MS = 2000;
 
 /** 健康检测相关下拉预设（ms） */
 const HEALTH_CHECK_PRESETS = [500, 1000, 2000, 3000, 5000] as const;
@@ -136,8 +133,9 @@ const ProxyPage = () => {
     null,
   );
   const checkAllDelayRunnerRef = useRef<(() => void) | null>(null);
-  const [healthCheckConcurrency, setHealthCheckConcurrencyState] =
-    useState<number>(() => getDelayCheckConcurrency());
+  const [healthCheckConcurrency, setHealthCheckConcurrency] = useState<number>(
+    () => getDelayCheckConcurrency(),
+  );
   const [siteTestSelection, setSiteTestSelection] =
     useState<ProxySiteTestSelection | null>(null);
   const [regionFilter, setRegionFilter] = useState("");
@@ -152,10 +150,13 @@ const ProxyPage = () => {
       return true;
     }
   });
-  const [badgeMode, setBadgeModeState] = useState<ProxyBadgeDisplayMode>(() =>
+  const [badgeMode, setBadgeMode] = useState<ProxyBadgeDisplayMode>(() =>
     getProxyBadgeMode(),
   );
-  useEffect(() => subscribeProxyBadgeMode(() => setBadgeModeState(getProxyBadgeMode())), []);
+  useEffect(
+    () => subscribeProxyBadgeMode(() => setBadgeMode(getProxyBadgeMode())),
+    [],
+  );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [regionSelectOpen, setRegionSelectOpen] = useState(false);
 
@@ -179,12 +180,10 @@ const ProxyPage = () => {
     return listAvailableRegionsFromProxyGroups(proxiesData?.groups ?? []);
   }, [proxiesData?.groups, regionGroupsSignature]);
 
-  useEffect(() => {
-    if (!regionFilter) return;
-    if (!availableRegions.some((item) => item.flag === regionFilter)) {
-      setRegionFilter("");
-    }
-  }, [availableRegions, regionFilter]);
+  const effectiveRegionFilter =
+    regionFilter && availableRegions.some((item) => item.flag === regionFilter)
+      ? regionFilter
+      : "";
 
   const onChangeMode = useLockFn(async (mode: Mode) => {
     const previous = uiMode;
@@ -378,7 +377,7 @@ const ProxyPage = () => {
             >
               <FormControl size="small" sx={{ minWidth: 112 }}>
                 <Select
-                  value={regionFilter}
+                  value={effectiveRegionFilter}
                   displayEmpty
                   onOpen={() => setRegionSelectOpen(true)}
                   onClose={() => setRegionSelectOpen(false)}
@@ -572,7 +571,7 @@ const ProxyPage = () => {
               healthCheckConcurrency={healthCheckConcurrency}
               onDelayConcurrencyChange={(value) => {
                 setDelayCheckConcurrency(value);
-                setHealthCheckConcurrencyState(getDelayCheckConcurrency());
+                setHealthCheckConcurrency(getDelayCheckConcurrency());
               }}
               onFlushFakeIp={() => void handleFlushFakeIp()}
               checkingUpdate={checkingUpdate}
@@ -587,7 +586,7 @@ const ProxyPage = () => {
         mode={uiMode}
         isChainMode={false}
         chainConfigData={null}
-        regionFilter={regionFilter || undefined}
+        regionFilter={effectiveRegionFilter || undefined}
         searchQuery={searchQuery}
         hideUnavailableNodes={hideUnavailableNodes}
         showProxyDetail={showProxyDetail}

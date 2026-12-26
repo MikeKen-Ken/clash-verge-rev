@@ -12,7 +12,11 @@ interface RuntimeRuleProviderData {
 function extractUrls(rp: Record<string, unknown>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, cfg] of Object.entries(rp)) {
-    if (cfg && typeof cfg === "object" && typeof (cfg as { url?: string }).url === "string") {
+    if (
+      cfg &&
+      typeof cfg === "object" &&
+      typeof (cfg as { url?: string }).url === "string"
+    ) {
       out[name] = (cfg as { url: string }).url;
     }
   }
@@ -22,13 +26,18 @@ function extractUrls(rp: Record<string, unknown>): Record<string, string> {
 /**
  * 从 rules 数组中解析 RULE-SET 名称的首次出现顺序（与配置中 rules 顺序一致）
  */
-function extractRulesetOrderFromRules(config: Record<string, unknown>): string[] {
+function extractRulesetOrderFromRules(
+  config: Record<string, unknown>,
+): string[] {
   const raw = config["rules"];
   if (raw == null) return [];
   const lines: string[] = Array.isArray(raw)
     ? raw
     : typeof raw === "string"
-      ? raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      ? raw
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
       : [];
   const order: string[] = [];
   const seen = new Set<string>();

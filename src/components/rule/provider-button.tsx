@@ -1,4 +1,8 @@
-import { OpenInNewRounded, RefreshRounded, StorageOutlined } from "@mui/icons-material";
+import {
+  OpenInNewRounded,
+  RefreshRounded,
+  StorageOutlined,
+} from "@mui/icons-material";
 import {
   Box,
   Button,
@@ -44,7 +48,9 @@ const toRepoUrl = (url: string): string => {
 
     // 处理 GitHub Raw: raw.githubusercontent.com/owner/repo/branch/path...
     if (u.hostname === "raw.githubusercontent.com") {
-      const [owner, repo, branch, ...rest] = u.pathname.replace(/^\/+/, "").split("/");
+      const [owner, repo, branch, ...rest] = u.pathname
+        .replace(/^\/+/, "")
+        .split("/");
       if (!owner || !repo) return url;
       if (!branch || rest.length === 0) {
         return `https://github.com/${owner}/${repo}`;

@@ -138,14 +138,20 @@ export async function saveGroupRegionFilterMap(
 }
 
 const UNSUPPORTED_GOOGLE_TEXT_FALLBACKS: Array<[RegExp, string]> = [
-  [/香港|\bHong\s*Kong\b|(?:^|[^A-Za-z])HK(?:G|T|BN|IX)?(?:$|[^A-Za-z])/i, "🇭🇰"],
+  [
+    /香港|\bHong\s*Kong\b|(?:^|[^A-Za-z])HK(?:G|T|BN|IX)?(?:$|[^A-Za-z])/i,
+    "🇭🇰",
+  ],
   [/澳门|\b(?:Macau|Macao)\b/i, "🇲🇴"],
   [/(?:^|[^A-Za-z/-])MO(?:$|[^A-Za-z])/, "🇲🇴"],
   [
     /中国(?!台湾|台北|高雄|台中|台南|新北|桃园|新竹|基隆|嘉义)|大陆|回国|\b(?:China|Mainland)\b|(?:^|[^A-Za-z])CN(?!2)(?:$|[^A-Za-z])/i,
     "🇨🇳",
   ],
-  [/俄罗斯|莫斯科|圣彼得堡|克里米亚|\b(?:Russia|Moscow|Crimea)\b|(?:^|[^A-Za-z])RU(?:$|[^A-Za-z])/i, "🇷🇺"],
+  [
+    /俄罗斯|莫斯科|圣彼得堡|克里米亚|\b(?:Russia|Moscow|Crimea)\b|(?:^|[^A-Za-z])RU(?:$|[^A-Za-z])/i,
+    "🇷🇺",
+  ],
   [/白俄罗斯|明斯克|\b(?:Belarus|Minsk)\b/i, "🇧🇾"],
   [/伊朗|德黑兰|\b(?:Iran|Tehran)\b/i, "🇮🇷"],
   [/朝鲜|北韩|\b(?:North\s*Korea|DPRK)\b/i, "🇰🇵"],
@@ -760,7 +766,11 @@ export async function syncCompanionTemplateEditsToPrimary(
       string,
       any
     > | null;
-    if (!editedDoc || typeof editedDoc !== "object" || Array.isArray(editedDoc)) {
+    if (
+      !editedDoc ||
+      typeof editedDoc !== "object" ||
+      Array.isArray(editedDoc)
+    ) {
       return false;
     }
     const primaryRaw = await readProfileFile(primaryUid);

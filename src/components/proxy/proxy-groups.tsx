@@ -57,8 +57,8 @@ import { selectNodeForGroup } from "@/services/proxy-select-node";
 import { closeConnectionsForProxyGroup } from "@/utils/close-connections";
 import { debugLog } from "@/utils/debug";
 
-import { GroupSubscriptionDialog } from "../profile/group-subscription-dialog";
 import { ScrollTopButton } from "../layout/scroll-top-button";
+import { GroupSubscriptionDialog } from "../profile/group-subscription-dialog";
 
 import { ProxyChain } from "./proxy-chain";
 import {
@@ -720,9 +720,7 @@ export const ProxyGroups = (props: Props) => {
           .map((g) => ({
             name: g.name,
             type: g.type,
-            members: memberNamesFromGroupAll(
-              (g as { all?: IProxyItem[] }).all,
-            ),
+            members: memberNamesFromGroupAll((g as { all?: IProxyItem[] }).all),
           }));
         await applyLiveConnectivityOrderForGroups(
           liveOrderGroups,
@@ -948,9 +946,7 @@ export const ProxyGroups = (props: Props) => {
             );
           }
         }
-        pingDelayCheckNotice(
-          "正在将连通性排序应用到运行中的代理组…",
-        );
+        pingDelayCheckNotice("正在将连通性排序应用到运行中的代理组…");
         await stopDelayTestEarlyPickers(earlyPickers);
         await reorderGroupsAfterDelayTest({
           groups: orderTargets,
@@ -960,9 +956,7 @@ export const ProxyGroups = (props: Props) => {
         // 测速后重载会重建出站（延迟全变成超时）并重置 DNS/TUN，流量会一直失败直到重启。
         await applyManualConnectivityProxyOrder();
         debugLog(`[ProxyGroups] 所有分组延迟测试完成`);
-        pingDelayCheckNotice(
-          "测速与切换已完成，正在刷新代理数据并收尾…",
-        );
+        pingDelayCheckNotice("测速与切换已完成，正在刷新代理数据并收尾…");
       } catch (error) {
         delayTestFailed = true;
         console.error(`[ProxyGroups] 测试所有分组延迟出错`, error);

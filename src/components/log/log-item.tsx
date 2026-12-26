@@ -2,7 +2,9 @@ import { styled, Box, useTheme } from "@mui/material";
 import { memo, type ReactNode } from "react";
 
 import type { SearchState } from "@/components/base";
-import { buildRegex, escapeRegex } from "@/utils/search-matcher";
+import { escapeRegex } from "@/utils/search-matcher";
+
+import { compileLogHighlightRegex } from "./log-highlight";
 import { LogProcessIcon } from "./log-process-icon";
 
 const Item = styled(Box)(({ theme: { palette, typography } }) => ({
@@ -92,26 +94,6 @@ const DIAL_MATCH_RULESET_REGEX =
   /\s*\(?\s*match\s+(?:RULE-SET|RuleSet)\s*[/\s]\s*([^\s)]+)\s*\)?\s*/gi;
 const WHITESPACE_SPLIT_REGEX = /\s+/;
 
-export const compileLogHighlightRegex = (
-  searchState?: SearchState,
-): RegExp | null => {
-  if (!searchState?.text.trim()) {
-    return null;
-  }
-
-  const searchText = searchState.text;
-  let pattern: string;
-  if (searchState.useRegularExpression) {
-    pattern = buildRegex(searchText) ? searchText : escapeRegex(searchText);
-  } else {
-    const escaped = escapeRegex(searchText);
-    pattern = searchState.matchWholeWord ? `\\b${escaped}\\b` : escaped;
-  }
-
-  const flags = searchState.matchCase ? "g" : "gi";
-  return buildRegex(pattern, flags);
-};
-
 const highlightSearchInString = (
   text: string,
   regex: RegExp | null,
@@ -160,7 +142,10 @@ const highlightSearchInString = (
 const formatMaxConnectTimesLog = (raw: string): string | null => {
   if (!raw.startsWith("[APP] max-connect-times ")) return null;
 
-  const parts = raw.split("\t").map((item) => item.trim()).filter(Boolean);
+  const parts = raw
+    .split("\t")
+    .map((item) => item.trim())
+    .filter(Boolean);
   if (parts.length === 0) return null;
 
   const head = parts[0];
@@ -346,8 +331,7 @@ const LogItem = memo(({ value, searchState, searchRegex }: Props) => {
       const className =
         match.type === "destination"
           ? "destination"
-          : match.type === "rule-detail-value" ||
-            match.type === "ruleset-name"
+          : match.type === "rule-detail-value" || match.type === "ruleset-name"
             ? "rule-detail-value"
             : "log-warning";
       const color = match.type === "warning" ? warningColor : primaryColor;
