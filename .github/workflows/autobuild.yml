@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
-      - uses: pnpm/action-setup@v4.2.0
+      - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v6
         with:
           node-version: '24.13.0'
@@ -104,7 +104,7 @@ jobs:
         run: bash ./scripts/extract_update_logs.sh
         shell: bash
 
-      - uses: pnpm/action-setup@v4.2.0
+      - uses: pnpm/action-setup@v5
         name: Install pnpm
         with:
           run_install: false
@@ -129,7 +129,7 @@ jobs:
         shell: bash
 
       - name: Upload Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: "Clash Verge Rev ${{ env.TAG_CHANNEL }}"
@@ -177,7 +177,7 @@ jobs:
           cache-all-crates: true
           cache-workspace-crates: true
 
-      - uses: pnpm/action-setup@v4.2.0
+      - uses: pnpm/action-setup@v5
         name: Install pnpm
         with:
           run_install: false
@@ -352,7 +352,7 @@ jobs:
 
       - name: Upload version artifact
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: autobuild-version
           path: version.txt
@@ -386,7 +386,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download version
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: autobuild-version
 
