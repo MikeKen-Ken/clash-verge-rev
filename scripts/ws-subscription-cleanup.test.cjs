@@ -51,6 +51,7 @@ function createReactMock() {
   const states = [];
   const refs = [];
   const cleanups = [];
+  const prevDeps = [];
   let stateIdx = 0;
   let refIdx = 0;
   let effectIdx = 0;
@@ -96,11 +97,19 @@ function createReactMock() {
     },
     flushEffects() {
       for (const eff of pendingEffects) {
+        const last = prevDeps[eff.idx];
+        const depsChanged =
+          !last ||
+          !eff.deps ||
+          last.length !== eff.deps.length ||
+          eff.deps.some((d, i) => !Object.is(d, last[i]));
+        if (!depsChanged) continue;
         if (typeof cleanups[eff.idx] === "function") {
           cleanups[eff.idx]();
         }
         const ret = eff.fn();
         cleanups[eff.idx] = typeof ret === "function" ? ret : undefined;
+        prevDeps[eff.idx] = eff.deps;
       }
       pendingEffects = [];
     },
@@ -184,7 +193,14 @@ test("useMihomoWsSubscription evicts stale $sub$ key from SWR cache on refresh",
     false,
     "stale $sub$ key should be evicted from SWR cache after refresh",
   );
+  swrCache.set(second.subscriptionCacheKey, [{ id: "latest" }]);
+  renderOnce(false);
   r.cleanupAll();
+  assert.equal(
+    swrCache.has(second.subscriptionCacheKey),
+    false,
+    "last $sub$ key should be evicted on unmount even after key turned null",
+  );
 });
 
 test("useLogData cleanup releases buffered log objects even while handler closure is retained", async () => {

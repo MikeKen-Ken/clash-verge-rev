@@ -12,6 +12,7 @@ interface TrafficPair {
 }
 
 const MAX_SEEN_CLOSED_IDS = 4096;
+const SEEN_CLOSED_EVICT_BATCH = 1024;
 
 const isDirectConnection = (conn: IConnectionsItem): boolean =>
   Boolean(conn.chains?.includes?.("DIRECT"));
@@ -149,8 +150,18 @@ export class ConnectionSummaryTracker {
   }
 
   private trackSeenClosedId(id: string): void {
+    if (this.seenClosedIds.has(id)) {
+      this.seenClosedIds.delete(id);
+      this.seenClosedIds.add(id);
+      return;
+    }
     if (this.seenClosedIds.size >= MAX_SEEN_CLOSED_IDS) {
-      this.seenClosedIds.clear();
+      let evicted = 0;
+      for (const oldest of this.seenClosedIds) {
+        this.seenClosedIds.delete(oldest);
+        evicted += 1;
+        if (evicted >= SEEN_CLOSED_EVICT_BATCH) break;
+      }
     }
     this.seenClosedIds.add(id);
   }

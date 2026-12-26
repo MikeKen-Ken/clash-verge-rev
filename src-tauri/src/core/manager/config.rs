@@ -46,6 +46,17 @@ impl CoreManager {
         self.perform_config_update().await
     }
 
+    /// 跳过去抖但仍保留完整配置校验的立即更新入口（供后台定时任务落盘白名单后使用）。
+    pub async fn update_config_immediate(&self) -> Result<(bool, String)> {
+        if handle::Handle::global().is_exiting() {
+            return Ok((true, String::new()));
+        }
+
+        let _update_guard = self.update_lock.lock().await;
+        self.set_last_update(Instant::now());
+        self.perform_config_update().await
+    }
+
     /// Persist and apply a mode change as one serialized transaction.
     pub async fn change_clash_mode(&self, mode: ClashMode) -> Result<()> {
         if handle::Handle::global().is_exiting() {

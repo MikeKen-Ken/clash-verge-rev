@@ -214,3 +214,22 @@ rules:
   assert.deepEqual(plain(extractRulesFromYaml("")), []);
   assert.deepEqual(plain(extractRulesFromYaml("mixed-port: 7890")), []);
 });
+
+test("unsupported rule types are reported as unknown instead of silently returning false", () => {
+  const { evaluateLocalRules } = loadModule();
+  const rules = [
+    "SRC-IP-CIDR,192.168.1.0/24,LAN",
+    "IN-TYPE,TUN,TunGroup",
+    "PROCESS-NAME-WILDCARD,chrome*,Browser",
+    "DOMAIN,hit.example.com,Target",
+  ];
+  const res = evaluateLocalRules(rules, { host: "hit.example.com" });
+  assert.equal(res.matched, true);
+  assert.equal(res.line, 4);
+  assert.equal(res.target, "Target");
+  assert.deepEqual(
+    plain(res.skippedExternalRules.map((item) => item.type)),
+    ["SRC-IP-CIDR", "IN-TYPE", "PROCESS-NAME-WILDCARD"],
+  );
+  assert.ok(res.warning && res.warning.includes("3"));
+});

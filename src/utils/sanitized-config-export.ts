@@ -15,6 +15,7 @@ const SENSITIVE_TOP_LEVEL_KEYS = new Set([
 ]);
 
 const SENSITIVE_PROVIDER_KEYS = new Set([
+  "path",
   "header",
   "headers",
   "authorization",
@@ -217,6 +218,33 @@ export function redactRuleProviderUrl(rawUrl: string): {
   }
 }
 
+function redactDnsValue(
+  value: unknown,
+  onRedacted: () => void,
+): unknown {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+      const redacted = redactRuleProviderUrl(value);
+      if (redacted.changed) onRedacted();
+      return redacted.url;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDnsValue(item, onRedacted));
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (UNSAFE_KEYS.has(k)) continue;
+      out[k] = redactDnsValue(v, onRedacted);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function sanitizeConfigForShare(
   rawYamlOrObject: string | Record<string, unknown>,
   options: SanitizeConfigOptions = {},
@@ -360,6 +388,13 @@ export function sanitizeConfigForShare(
         nextRuleProviders[providerName] = nextProvider;
       }
       output["rule-providers"] = nextRuleProviders;
+      continue;
+    }
+
+    if (key === "dns" && isPlainObject(value)) {
+      output.dns = redactDnsValue(value, () => {
+        redactedRuleProviderUrls += 1;
+      });
       continue;
     }
 

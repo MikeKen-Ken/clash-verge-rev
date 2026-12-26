@@ -111,3 +111,46 @@ test("ConnectionSummaryTracker seedFromFullData and reset preserve continuity", 
     nonDirectUpload: 0,
   });
 });
+
+test("ConnectionSummaryTracker evicts oldest seenClosedIds in a sliding window instead of clearing recent IDs", () => {
+  const { ConnectionSummaryTracker } = loadTracker();
+  const base = Date.UTC(2026, 0, 1, 0, 0, 10);
+  const tracker = new ConnectionSummaryTracker(base);
+
+  const makeClosed = (id) => ({
+    ...connection(id),
+    chains: ["ProxyA"],
+    start: new Date(base + 1000).toISOString(),
+    download: 10,
+    upload: 5,
+  });
+
+  // Fill up to MAX_SEEN_CLOSED_IDS (4096).
+  const initialBatch = [];
+  for (let i = 1; i <= 4096; i++) {
+    initialBatch.push(makeClosed(i));
+  }
+  const filled = tracker.ingest({ connections: [], recentClosed: initialBatch });
+  assert.deepEqual({ ...filled }, {
+    activeConnCount: 0,
+    nonDirectDownload: 4096 * 10,
+    nonDirectUpload: 4096 * 5,
+  });
+
+  // Trigger eviction with 1 new entry, while replaying recent entries (#4090..#4096).
+  const replayRecent = [];
+  for (let i = 4090; i <= 4096; i++) {
+    replayRecent.push(makeClosed(i));
+  }
+  replayRecent.push(makeClosed(4097));
+
+  const afterOverflow = tracker.ingest({
+    connections: [],
+    recentClosed: replayRecent,
+  });
+  assert.deepEqual({ ...afterOverflow }, {
+    activeConnCount: 0,
+    nonDirectDownload: 4097 * 10,
+    nonDirectUpload: 4097 * 5,
+  });
+});

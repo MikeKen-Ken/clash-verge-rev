@@ -302,11 +302,47 @@ pub fn save_google_check_disk_state(state: &GoogleCheckDiskState) -> Result<(), 
     save_google_check_disk_state_at(&path, state)
 }
 
+/// 在同一文件锁内读取磁盘最新状态、应用增量修改并原子写回，避免长耗时后台任务覆盖并发修改。
+pub fn update_google_check_disk_state<F>(mutate: F) -> Result<GoogleCheckDiskState, String>
+where
+    F: FnOnce(&mut GoogleCheckDiskState),
+{
+    let path =
+        google_check_state_path().ok_or_else(|| "cannot resolve app home dir".to_string())?;
+    update_google_check_disk_state_at(&path, mutate)
+}
+
+fn update_google_check_disk_state_at<F>(
+    path: &Path,
+    mutate: F,
+) -> Result<GoogleCheckDiskState, String>
+where
+    F: FnOnce(&mut GoogleCheckDiskState),
+{
+    let _guard = STATE_FILE_LOCK.lock();
+    let mut state = match std::fs::read_to_string(path) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str::<GoogleCheckDiskState>(&raw).unwrap_or_default()
+        }
+        _ => GoogleCheckDiskState::default(),
+    };
+    mutate(&mut state);
+    write_google_check_disk_state_unlocked(path, &state)?;
+    Ok(state)
+}
+
 fn save_google_check_disk_state_at(
     path: &Path,
     state: &GoogleCheckDiskState,
 ) -> Result<(), String> {
     let _guard = STATE_FILE_LOCK.lock();
+    write_google_check_disk_state_unlocked(path, state)
+}
+
+fn write_google_check_disk_state_unlocked(
+    path: &Path,
+    state: &GoogleCheckDiskState,
+) -> Result<(), String> {
     if let Some(ref report) = state.report {
         let report_path = google_check_report_path_for(path);
         let report_bytes = serde_json::to_vec(report).map_err(|e| e.to_string())?;

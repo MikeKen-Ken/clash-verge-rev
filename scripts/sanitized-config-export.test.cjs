@@ -297,3 +297,45 @@ test("rejects non-object YAML and preserves public rule-provider URLs with benig
   assert.equal(fallback.url.includes("secret123"), false);
   assert.equal(fallback.url.includes("ok=1"), true);
 });
+
+test("strips local provider paths and redacts DNS DoH URL credentials", () => {
+  const { sanitizeConfigForShare } = loadModule();
+  const yamlInput = `
+dns:
+  enable: true
+  nameserver:
+    - https://user:secret@dns.example.com/dns-query?token=dnstok123&edns=0
+  nameserver-policy:
+    "rule-set:c-pxy":
+      - https://doh.example.com/query?api_key=key456
+proxy-providers:
+  sub:
+    type: http
+    url: https://sub.example.com/a
+    path: C:\\Users\\Alice\\AppData\\Roaming\\clash\\sub.yaml
+rule-providers:
+  rules:
+    type: http
+    url: https://raw.githubusercontent.com/org/repo/main/a.yaml
+    path: /Users/alice/.config/clash/rules/a.yaml
+`;
+  const result = sanitizeConfigForShare(yamlInput);
+  assert.equal(result.yaml.includes("Alice"), false);
+  assert.equal(result.yaml.includes("/Users/alice"), false);
+  assert.equal(result.yaml.includes("secret@"), false);
+  assert.equal(result.yaml.includes("dnstok123"), false);
+  assert.equal(result.yaml.includes("key456"), false);
+
+  const parsed = YAML.load(result.yaml);
+  assert.equal(parsed["proxy-providers"].sub.path, undefined);
+  assert.equal(parsed["rule-providers"].rules.path, undefined);
+  assert.equal(
+    parsed.dns.nameserver[0],
+    "https://REDACTED:REDACTED@dns.example.com/dns-query?edns=0&token=REDACTED",
+  );
+  assert.equal(
+    parsed.dns["nameserver-policy"]["rule-set:c-pxy"][0],
+    "https://doh.example.com/query?api_key=REDACTED",
+  );
+  assert.equal(result.summary.redactedRuleProviderUrls, 2);
+});

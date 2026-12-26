@@ -558,7 +558,7 @@ function evaluateCondition(
     }
 
     default:
-      return { state: false, noResolve: parsed.noResolve };
+      return { state: "unknown", noResolve: parsed.noResolve };
   }
 }
 
@@ -579,9 +579,9 @@ function buildSkippedWarning(
 ): string | null {
   if (skipped.length === 0) return null;
   if (matched) {
-    return `命中前已跳过 ${skipped.length} 条外部规则（RULE-SET / GEOIP / GEOSITE / IP-ASN），本地测试结果不等同于内核实时路由。`;
+    return `命中前已跳过 ${skipped.length} 条外部或未支持规则（如 RULE-SET / GEOIP / GEOSITE / IP-ASN / SRC-IP-CIDR / IN-TYPE），本地测试结果不等同于内核实时路由。`;
   }
-  return `共跳过 ${skipped.length} 条外部规则（RULE-SET / GEOIP / GEOSITE / IP-ASN），本地测试无法判断这些规则是否命中。`;
+  return `共跳过 ${skipped.length} 条外部或未支持规则（如 RULE-SET / GEOIP / GEOSITE / IP-ASN / SRC-IP-CIDR / IN-TYPE），本地测试无法判断这些规则是否命中。`;
 }
 
 export function evaluateLocalRules(

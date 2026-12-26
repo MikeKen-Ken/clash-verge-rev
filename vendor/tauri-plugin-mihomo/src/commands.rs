@@ -300,5 +300,7 @@ pub(crate) async fn ws_disconnect(
 
 #[command]
 pub(crate) async fn clear_all_ws_connections(state: State<'_, RwLock<Mihomo>>) -> Result<()> {
-    state.write().await.clear_all_ws_connections().await
+    // Mihomo::clear_all_ws_connections 仅需 &self 且内部自带 connection_manager 写锁，
+    // 这里申请读锁即可，避免被长耗时 HTTP 读锁级联阻塞并饥饿其他命令。
+    state.read().await.clear_all_ws_connections().await
 }

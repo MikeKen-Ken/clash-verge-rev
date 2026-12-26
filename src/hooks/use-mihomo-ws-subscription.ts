@@ -188,6 +188,15 @@ export const useMihomoWsSubscription = <T>(
     }
   }, [cache, subscriptionCacheKey]);
 
+  useEffect(() => {
+    return () => {
+      if (prevNonNullCacheKeyRef.current) {
+        (cache as Map<string, unknown>).delete(prevNonNullCacheKeyRef.current);
+        prevNonNullCacheKeyRef.current = null;
+      }
+    };
+  }, [cache]);
+
   const refresh = useCallback(() => {
     setDate(Date.now());
   }, [setDate]);
